@@ -170,10 +170,14 @@ def mark_stale(db_path: str, timeout_seconds: float = 600.0) -> int:
         ensure_table(db_path)
         conn = sqlite3.connect(db_path, timeout=30)
         try:
+            # W129 防误判：进度已打满(done>=total>0，扫描主体已完成、只是收尾
+            # 落库慢/失败)的 running 记录不判中断，避免把跑完的全市场扫描误杀。
+            # 只真正"无进度"(total=0 或 done<total)且超时的才判中断。
             cur = conn.execute(
                 "UPDATE bg_task_log SET status='interrupted', "
                 "error=CASE WHEN error='' OR error IS NULL THEN ? ELSE error END, "
-                "updated_at=? WHERE status='running' AND updated_at < ?",
+                "updated_at=? WHERE status='running' AND updated_at < ? "
+                "AND NOT (total > 0 AND done >= total)",
                 (msg, _ts(), cutoff))
             conn.commit()
             return cur.rowcount or 0

@@ -108,8 +108,15 @@ def launch(db_path: str, task_id: str, scan_kind: str, *,
         cmd = [shutil.which("systemd-run"), "--user",
                f"--unit={unit_name(task_id)}", "--collect",
                f"--setenv=MYSTERY_DB_PATH={db_path}",
-               f"--property=WorkingDirectory={workdir}",
-               "/bin/bash", "-c", inner]
+               f"--property=WorkingDirectory={workdir}"]
+        # W124: systemd transient unit 不继承调用进程环境，需显式透传
+        # shim 配置（MYSTERY_SQL_*），否则 O1 前端拉起的独立扫描 CLI
+        # 拿不到 SQL API/token → Connection refused → 任务卡在 0/0。
+        for _k in ("MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN",
+                   "MYSTERY_LOCAL_DB_PATTERNS"):
+            if _k in child_env:
+                cmd.append(f"--setenv={_k}={child_env[_k]}")
+        cmd += ["/bin/bash", "-c", inner]
         mode = "systemd-run"
         stdout = subprocess.DEVNULL
         stderr = subprocess.DEVNULL

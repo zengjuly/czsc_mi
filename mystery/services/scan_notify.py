@@ -108,7 +108,7 @@ def compose_text(title: str, job_id: int, *, n_ok: Optional[int] = None,
                  n_fail: Optional[int] = None, extra_lines: Optional[list] = None,
                  report_link: str = "") -> str:
     """拼装通知正文（纯函数）。含详情链接；有报告直链则附下载行。"""
-    lines = [title, f"任务 #{job_id}"]
+    lines = [title] + ([f"任务 #{job_id}"] if job_id else [])
     if n_ok is not None or n_fail is not None:
         lines.append(f"扫描成功 {n_ok if n_ok is not None else '—'} 只"
                      f"（失败 {n_fail if n_fail is not None else '—'}）")
@@ -116,7 +116,10 @@ def compose_text(title: str, job_id: int, *, n_ok: Optional[int] = None,
         if ln:
             lines.append(str(ln))
     try:
-        lines.append(f"🔗 报告详情：{detail_url(job_id)}")
+        if job_id:
+            lines.append(f"🔗 报告详情：{detail_url(job_id)}")
+        else:
+            lines.append(f"🔗 扫描记录：{web_base_url()}/")
     except Exception as e:  # 详情链接生成失败不影响通知主体
         logger.warning("[scan_notify] 详情链接生成失败: %s", str(e)[:100])
     if report_link:
@@ -134,7 +137,10 @@ def notify_scan_result(job_id: int, *, title: str, n_ok: Optional[int] = None,
     """
     from . import feishu as _feishu
 
-    excel = find_job_excel(job_id, report_dir=report_dir)
+    # W128: 自选扫描不写 scan_jobs（job_id 为空），回退找最新日报 Excel
+    excel = find_job_excel(job_id, report_dir=report_dir) if job_id else ""
+    if not excel:
+        excel = find_latest_daily_excel(report_dir=report_dir)
     link = report_url(excel)
     text = compose_text(title, job_id, n_ok=n_ok, n_fail=n_fail,
                         extra_lines=extra_lines, report_link=link)

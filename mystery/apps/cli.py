@@ -350,22 +350,44 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     _btl.log_finish(db_path, tid, "done",
                     job_id=job_id,
                     n_results=(nres[0] if nres else 0))
-    # W122：后台扫描成功完成 → 飞书通知（详情链接 + O2 Excel 下载直链）。
-    # 通知失败绝不影响扫描结果（内部已吞异常，此处再包一层双保险）。
-    if rc == 0 and job_id:
+    # W128：后台扫描成功完成 → 同步 Excel 到 O2 + 飞书通知。
+    # 分离部署后 CLI 跑在 O1，报表生成在 O1，但下载直链走 O2 的 /reports/，
+    # 故先把 Excel scp 到 O2 output；自选扫描无 job_id 也要通知。
+    # 通知/同步失败绝不影响扫描结果（内部吞异常，此处再包双保险）。
+    if rc == 0:
         try:
-            from ..services.scan_notify import notify_scan_result
+            from ..services.scan_notify import (notify_scan_result,
+                                                 find_job_excel,
+                                                 find_latest_daily_excel)
             _kind = "全市场" if getattr(args, "market", False) else (
                 "自选" if getattr(args, "watchlist", False) else "板块")
+            # 找本次 Excel（有 job_id 找 job 报表，否则找最新日报）
+            _excel = (find_job_excel(int(job_id)) if job_id else "") \
+                or find_latest_daily_excel()
+            # 同步到 O2（下载直链的真相源），失败仅告警不影响通知
+            if _excel:
+                try:
+                    import subprocess as _sp
+                    _o2 = "ubuntu@129.146.81.231:/home/ubuntu/stock/output/"
+                    _key = os.path.expanduser("~/.ssh/id_ed25519_o2sync")
+                    _sp.run(["scp", "-o", "StrictHostKeyChecking=no",
+                             "-o", "ConnectTimeout=10", "-i", _key,
+                             _excel, _o2], check=True, timeout=60,
+                            stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+                    print(f"[W128] Excel 已同步 O2: {os.path.basename(_excel)}",
+                          flush=True)
+                except Exception as se:  # noqa: BLE001
+                    print(f"[W128] Excel 同步 O2 失败(不影响通知): "
+                          f"{str(se)[:100]}", file=sys.stderr)
             _r = notify_scan_result(
-                int(job_id),
+                int(job_id) if job_id else 0,
                 title=f"📊 后台扫描完成（{_kind}）",
                 n_ok=(nres[0] if nres else None),
             )
-            print(f"[W122] 飞书通知: text={_r.get('text_ok')} "
+            print(f"[W128] 飞书通知: text={_r.get('text_ok')} "
                   f"report={_r.get('report_url') or '无'}", flush=True)
         except Exception as e:  # noqa: BLE001 通知失败不影响扫描
-            print(f"[W122] 飞书通知跳过: {str(e)[:120]}", file=sys.stderr)
+            print(f"[W128] 飞书通知跳过: {str(e)[:120]}", file=sys.stderr)
     return rc
 
 
