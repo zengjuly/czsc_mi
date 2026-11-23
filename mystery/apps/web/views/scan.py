@@ -410,6 +410,19 @@ def _acc_cell(row: dict) -> str:
     return str(_rf.accumulation_text(row))
 
 
+def _five_week_cell(row: dict) -> str:
+    '''W139: 5周线状态（站上/跌破/未知）。'''
+    v = row.get('above_5w')
+    return '站上' if v is True else ('跌破' if v is False else '—')
+
+
+def _macd_state_cell(row: dict, freq: str) -> str:
+    '''W139: 从 payload 的 macd 字典读某周期状态（金叉/死叉/—）。'''
+    m = (row.get('macd') or {}).get(freq) or {}
+    st = m.get('state')
+    return str(st) if st else '—'
+
+
 def _acc_stage_cell(row: dict) -> str:
     """W86：吸筹阶段单元格；指数取 index_analysis.accumulation.stage。"""
     if row.get('is_index'):
@@ -633,6 +646,9 @@ def _scan_table_data(rows: list, nav_key: str = "") -> list:
             '建议': row.get('advice', ''),
             '年线滤网': _sig_flag(row, '年线滤网'),
             '周线锚定': _sig_flag(row, '周线锚定'),
+            '5周线': _five_week_cell(row),
+            'MACD30': _macd_state_cell(row, '30m'),
+            'MACD60': _macd_state_cell(row, '60m'),
             '破五反五': _sig_flag(row, '破五反五'),
             '主升浪8项': _main_wave_count(row),
             '筹码低位': '是' if row.get('chip_low') else '否',

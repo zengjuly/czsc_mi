@@ -349,6 +349,33 @@ def _candlestick_result(daily, weekly) -> Dict[str, Any]:
         return {}
 
 
+_MIN30_REPO = None
+
+
+def _shared_min30_repo():
+    """W139：进程级 Min30Repo 单例（读状态表零 HTTP，避免每票重建连接）。"""
+    global _MIN30_REPO
+    if _MIN30_REPO is None:
+        from ..store._repos.min30_repo import Min30Repo
+        _MIN30_REPO = Min30Repo()
+    return _MIN30_REPO
+
+
+def _above_5w_of(weekly) -> Optional[bool]:
+    """W139：由已重采样的周K判断最新收盘是否站上5周均线(MA5周)。
+
+    零额外取数：复用 analyze 里已算好的 weekly（resample_bars(daily,1w)）。
+    数据不足返回 None。仅展示不进评分。
+    """
+    try:
+        closes = [b.close for b in weekly.bars if b.close is not None]
+        if len(closes) < 5:
+            return None
+        return bool(closes[-1] > (sum(closes[-5:]) / 5.0))
+    except Exception:
+        return None
+
+
 def _minute_macd_of(symbol: str) -> Dict[str, Any]:
     """W103：读该票已缓存的 30/60min MACD 状态（独立表，零拉取成本）。
 
@@ -357,11 +384,12 @@ def _minute_macd_of(symbol: str) -> Dict[str, Any]:
     才启用，默认返回空 dict（全市场扫描零开销、零回归）。
     """
     import os as _os
-    if str(_os.environ.get("MYSTERY_STOCK_MACD", "0")).strip() not in ("1", "true", "True"):
+    # W139：默认展示（开关默认开）；显式设 0 才关闭。全市场扫描每票都要读，
+    # 用进程级 repo 单例避免 5588 只每只重建连接/重复 ensure_schema。
+    if str(_os.environ.get("MYSTERY_STOCK_MACD", "1")).strip() not in ("1", "true", "True"):
         return {}
     try:
-        from ..store._repos.min30_repo import Min30Repo
-        repo = Min30Repo()
+        repo = _shared_min30_repo()
         out = {}
         for freq in ("30m", "60m"):
             st = repo.get_state(symbol, freq)
@@ -408,6 +436,7 @@ def _result_from_payload(data: dict) -> AnalysisResult:
         data_source=data.get('data_source', ''),
         candlestick=data.get('candlestick') or {},
         macd=data.get('macd') or {},
+        above_5w=data.get('above_5w'),
     )
 
 
@@ -630,6 +659,10 @@ class AnalysisService:
                     res.data_source = daily.source
                     # W103：分钟MACD状态存独立表，缓存命中也实时填充（不影响缓存键）
                     res.macd = _minute_macd_of(daily.symbol)
+                    # W139：旧缓存 payload 无 above_5w，按当前日K重采样补齐
+                    if res.above_5w is None:
+                        res.above_5w = _above_5w_of(
+                            self.market.resample_bars(daily, '1w'))
                     return res
             except Exception as e:
                 logger.debug(f"[cache] 读缓存失败({symbol}): {str(e)[:80]}")
@@ -690,6 +723,8 @@ class AnalysisService:
             candlestick=_candlestick_result(daily, weekly),
             # W103：30/60分钟MACD状态（仅展示，读独立状态表，不触发拉取）
             macd=_minute_macd_of(internal),
+            # W139：是否站上5周均线（复用已算好的 weekly，零额外取数）
+            above_5w=_above_5w_of(weekly),
         )
         # ---- 缓存写（W23）----
         if ck is not None:

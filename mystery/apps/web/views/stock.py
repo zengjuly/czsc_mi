@@ -12,12 +12,15 @@ def render_stock(d: dict):
     _src = d.get('data_source') or '-'
     _rv = d.get('rule_ver') or '-'
     st.caption(f"数据指纹 {_fp} · 来源 {_src} · 口径 {_rv}")
-    c1, c2, c3, c4, c5 = st.columns(5)
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("综合评分", _fmt(d.get('score')))
     c2.metric("操作建议", d.get('advice', '-'))
     c3.metric("最新价", _fmt(d.get('price')))
     c4.metric("真三振", "✅" if d.get('true_resonance') else "❌")
     c5.metric("行业", d.get('sector', {}).get('行业名称', '-'))
+    _a5 = d.get('above_5w')
+    _a5_txt = '站上' if _a5 is True else ('跌破' if _a5 is False else '—')
+    c6.metric('5周线', _a5_txt)
 
     # 缠论卡（只读 chan；W3-A：czsc 已装且 chan 非空 → plotly 缠论图）
     chan = d.get('chan', {}) or {}
@@ -204,6 +207,10 @@ def render_stock(d: dict):
                         f"DIF={_ms.get('dif', '—')} · DEA={_ms.get('dea', '—')} · "
                         f"柱={_ms.get('hist', '—')}")
                     st.caption(f"更新 {_ms.get('ts', '—')} · 仅展示不进综合分")
+            _a5b = d.get('above_5w')
+            _a5b_txt = ('✅ 站上5周线' if _a5b is True else
+                        ('❌ 跌破5周线' if _a5b is False else '— 5周线数据不足'))
+            st.markdown(f'**5周线（MA5周）**：{_a5b_txt}')
             st.caption("状态由盘中定时任务每30分钟更新；首次运行建立基线，后续仅推送金叉/死叉变更。")
 
     # ---------- W86 主力建仓 / 吸筹研判（四层证据链，仅展示不进分） ----------

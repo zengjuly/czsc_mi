@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sqlite3
 import sys
 import urllib.request
@@ -27,6 +28,12 @@ from pathlib import Path
 _STOCK_DIR = Path(__file__).resolve().parents[2]
 _DEFAULT_DB = os.fspath(_STOCK_DIR / "data/db/mystery_cache.db")
 _WEBHOOK_FILE = Path.home() / ".config" / "czsc_mi" / "feishu_webhook"
+
+
+def _server_name() -> str:
+    """W139：通知里的服务器标识（MYSTERY_SERVER_NAME > hostname）。"""
+    return (os.environ.get("MYSTERY_SERVER_NAME", "").strip()
+            or socket.gethostname())
 
 
 def _webhook() -> str:
@@ -152,10 +159,11 @@ def _send(text: str) -> bool:
     if not url:
         print("未配置飞书 webhook（FEISHU_WEBHOOK 或 ~/.config/czsc_mi/feishu_webhook），跳过发送")
         print("---- 消息预览 ----")
-        print(text)
+        print(f"【{_server_name()}】{text}")
         print("------------------")
         return False
-    payload = json.dumps({"msg_type": "text", "content": {"text": text}},
+    tagged = f"【{_server_name()}】{text}"
+    payload = json.dumps({"msg_type": "text", "content": {"text": tagged}},
                           ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=payload,
                                  headers={"Content-Type": "application/json"})
