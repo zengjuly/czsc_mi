@@ -394,12 +394,19 @@ def merged_ledger_rows(logs, jobs, limit: int = 30) -> list:
 
     rows = []
     linked = set()
+    seen_job = set()  # W143b：同一 job 的多次后台留痕只显示一条（logs 已按时间倒序）
     for lg in (logs or []):
         jid = lg.get("job_id")
         try:
             jid = int(jid) if jid else None
         except (TypeError, ValueError):
             jid = None
+        # 同一 job_id 被多次启动写入多条台账（重试/重复触发）时，仅保留最新一条，
+        # 避免统一表格里出现数行完全相同的扫描 job。
+        if jid is not None and jid in seen_job:
+            continue
+        if jid is not None:
+            seen_job.add(jid)
         stt = str(lg.get("status") or "")
         if stt == "running":
             status = f"⏳ 运行中 {lg.get('done') or 0}/{lg.get('total') or 0}"

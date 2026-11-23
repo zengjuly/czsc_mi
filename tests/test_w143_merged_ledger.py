@@ -82,6 +82,23 @@ def test_dedup_by_job_id():
     assert {r["job_id"] for r in rows} == {303, 404, 505}
 
 
+def test_same_job_multiple_logs_dedup():
+    """同一 job_id 被多次启动写入多条台账时只显示一条（保留最新）。"""
+    logs = [
+        _log("new", job_id=111, label="全部股票", created="2026-11-15 14:00:00"),
+        _log("old1", job_id=111, label="全部股票", created="2026-11-14 10:00:00"),
+        _log("old2", job_id=111, label="全部股票", created="2026-11-13 08:00:00"),
+        _log("other", status="error", label="失败任务", created="2026-11-15 15:00:00"),
+    ]
+    jobs = [_job(111, started="2026-11-15 14:00:00")]
+    rows = merged_ledger_rows(logs, jobs)
+    # job 111 只 1 行 + 失败任务 1 行 = 2 行
+    assert len(rows) == 2, rows
+    job111 = [r for r in rows if r["job_id"] == 111]
+    assert len(job111) == 1
+    assert job111[0]["key"] == "bg_new"  # 保留最新的那条
+
+
 def test_sorted_by_started_desc():
     """按启动时间倒序。"""
     logs = [_log("a", job_id=1, created_at="2026-11-23 08:00:00")]
