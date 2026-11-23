@@ -349,6 +349,142 @@ def _render_running_tasks(db_path: str):
                         text=f"{line} · {int(float(pct) * 100)}%"
                              f"（{t.get('done')}/{t.get('total')}）")
 
+def merged_ledger_rows(logs, jobs, limit: int = 30) -> list:
+    """W143：把「后台任务台账」(bg_task_log) 与「最近扫描任务」(scan_jobs) 合并成一张统一台账。
+
+    两表通过 ``bg_task_log.job_id == scan_jobs.id`` 关联：
+      * 有 job_id 的后台任务 —— 合并扫描维度（交易日/范围/成功/失败/耗时），带详情/Excel；
+      * 无 job_id 的后台任务（失败/中断/并发被拒）—— 只显示状态与错误，无详情；
+      * 未被台账关联的 scan_job（前台扫描 / CLI 直接扫描）—— 补进来，状态视为完成，带详情/Excel。
+
+    这是纯函数（不碰 st / 不读库），便于离线单测。返回按 started 倒序，每行字段：
+      key, job_id, task, status, date, scope, ok, fail, elapsed, started, note, has_result
+    """
+    try:
+        from mystery.services.scan import _SCOPE_CN
+    except Exception:  # noqa: BLE001 单测无完整环境时兜底
+        _SCOPE_CN = {}
+    try:
+        from mystery.services.bg_task_log import status_label as _btl_status_label
+    except Exception:  # noqa: BLE001
+        def _btl_status_label(s):
+            return s or "-"
+
+    job_by_id = {}
+    for j in (jobs or []):
+        try:
+            job_by_id[int(j[0])] = j
+        except (TypeError, ValueError, IndexError):
+            continue
+
+    def _job_fields(j):
+        jid, trade_date, started, n_ok, n_fail = j[:5]
+        scan_type = j[5] if len(j) > 5 else ""
+        scope = (j[6] if len(j) > 6 and j[6] else scan_type) or "market"
+        duration = j[7] if len(j) > 7 else None
+        return {
+            "job_id": int(jid),
+            "date": trade_date or "—",
+            "scope": _SCOPE_CN.get(scope, scope or "market"),
+            "ok": n_ok if n_ok is not None else "—",
+            "fail": n_fail if n_fail is not None else "—",
+            "elapsed": (f"{round(float(duration), 1)}s" if duration is not None else "—"),
+            "started": str(started)[:19] if started else "",
+        }
+
+    rows = []
+    linked = set()
+    for lg in (logs or []):
+        jid = lg.get("job_id")
+        try:
+            jid = int(jid) if jid else None
+        except (TypeError, ValueError):
+            jid = None
+        stt = str(lg.get("status") or "")
+        if stt == "running":
+            status = f"⏳ 运行中 {lg.get('done') or 0}/{lg.get('total') or 0}"
+        else:
+            status = _btl_status_label(stt)
+        row = {
+            "key": f"bg_{lg.get('id')}",
+            "job_id": jid,
+            "task": lg.get("label") or "后台任务",
+            "status": status,
+            "date": "—", "scope": "—", "ok": "—", "fail": "—",
+            "elapsed": "—", "started": (lg.get("created_at") or "")[5:19],
+            "note": (lg.get("error") or lg.get("stage") or "")[:40],
+            "has_result": False,
+        }
+        jf = job_by_id.get(jid) if jid else None
+        if jf is not None:
+            linked.add(jid)
+            row.update(_job_fields(jf))
+            row["has_result"] = True
+            row["started"] = row["started"] or (lg.get("created_at") or "")[5:19]
+        elif stt == "done" and lg.get("n_results"):
+            row["ok"] = lg.get("n_results")
+        rows.append(row)
+
+    # 未被台账关联的 scan_job（前台扫描 / CLI 直接扫描）补进统一台账
+    for jid, j in job_by_id.items():
+        if jid in linked:
+            continue
+        row = {"key": f"job_{jid}", "task": f"扫描 #{jid}",
+               "status": "✅ 完成", "note": "", "has_result": True}
+        row.update(_job_fields(j))
+        rows.append(row)
+
+    rows.sort(key=lambda r: r.get("started") or "", reverse=True)
+    return rows[:max(1, int(limit))]
+
+
+def _render_merged_ledger(logs, jobs, limit: int = 30):
+    """渲染 W143 统一台账表格（状态 + 扫描维度 + 详情↗ + Excel 下载）。"""
+    from mystery.apps.web.auth import make_auth_token
+    from .scan import job_detail_url, _job_excel_bytes
+
+    rows = merged_ledger_rows(logs, jobs, limit=limit)
+    if not rows:
+        st.caption("暂无任务记录（前台/后台扫描后出现）")
+        return
+    at_tok = make_auth_token()
+    widths = [0.9, 1.0, 0.85, 0.85, 0.5, 0.5, 0.6, 1.2, 0.7, 0.7]
+    heads = ["任务", "状态", "交易日", "范围", "成功", "失败",
+             "耗时", "启动时间", "详情", "Excel"]
+    for col, txt in zip(st.columns(widths), heads):
+        col.markdown(f"**{txt}**")
+    st.divider()
+    for r in rows:
+        cells = st.columns(widths)
+        vals = [r["task"], r["status"], r["date"], r["scope"],
+                str(r["ok"]), str(r["fail"]), r["elapsed"], r["started"]]
+        for col, txt in zip(cells[:8], vals):
+            col.caption(txt)
+        if r["note"]:
+            cells[0].caption(f"⚠ {r['note'][:18]}")
+        jid = r["job_id"] if r["has_result"] else None
+        with cells[8]:
+            if jid:
+                st.markdown(
+                    f'<a href="{job_detail_url(int(jid), at_tok)}" target="_blank">详情↗</a>',
+                    unsafe_allow_html=True)
+            else:
+                st.caption("—")
+        with cells[9]:
+            if jid:
+                data, fname = _job_excel_bytes(int(jid))
+                if data is not None:
+                    st.download_button(
+                        "⬇", data=data,
+                        file_name=fname or f"扫描报告_job{jid}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"w143_xlsx_{r['key']}", width="stretch")
+                else:
+                    st.caption("无报告")
+            else:
+                st.caption("—")
+
+
 def _render_bg_tasks():
     """后台任务：实时进度 + 完成/失败态 + 持久化台账（W77）+ 查看结果。
 
@@ -380,8 +516,7 @@ def _render_bg_tasks():
                         if r.get("status") == "done" and r.get("job_id")), None)
     if latest_done:
         st.caption(f"最近完成：{latest_done.get('label') or '-'} · "
-                   f"job #{latest_done['job_id']}（在下方「最近扫描任务与结果」"
-                   f"选择该 job 查看全量落库结果）")
+                   f"job #{latest_done['job_id']}（可在下方台账「详情↗」查看全量落库结果）")
     view_id = st.session_state.get('bg_view_id')
     if view_id:
         with _bg_lock():
@@ -393,26 +528,19 @@ def _render_bg_tasks():
             from .scan import _render_scan_table
             _render_scan_table(t["results"], key=f"bg_{view_id}")
 
-    # W77：持久化台账（本次问题核心——「最近任务」看不到后台扫描记录）。
-    st.caption("📋 后台任务台账：每次启动即留痕，失败/中断也记录；持久化于生产库，"
-               "服务重启后仍可查。带 job # 的任务可在下方「最近扫描任务与结果」查看结果。")
-    if not logs:
-        st.caption("暂无历史任务记录（点击上方「🚀 后台扫描」后出现）")
+    # W143：统一台账——「后台任务台账」(bg_task_log) 与「最近扫描任务」(scan_jobs)
+    # 合并成一张表：后台状态/失败留痕 + 扫描维度(交易日/范围/成功/失败/耗时)
+    # + 详情↗/Excel 入口。两类来源按 job_id 关联，前台/CLI 扫描也一并显示。
+    st.caption("📋 任务台账（后台任务 + 最近扫描任务已合并）：每次启动即留痕，"
+               "失败/中断也记录；带 job 的行可点「详情↗」查看全量结果、点「Excel⬇」"
+               "下载随扫描生成的报告。持久化于生产库，服务重启后仍可查。")
+    jobs = _recent_jobs(limit=50)
+    if not logs and not jobs:
+        st.caption("暂无任务记录（前台/后台扫描后出现）")
         return
-    st.dataframe(
-        [{
-            '任务': r.get('label') or '-',
-            '状态': _btl.status_label(r.get('status')),
-            '进度': (f"{r.get('done') or 0}/{r.get('total') or 0}"
-                     if r.get('status') == 'running' else
-                     (f"{r.get('n_results') or 0} 只" if r.get('status') == 'done' else '-')),
-            '扫描 job': (f"#{r['job_id']}" if r.get('job_id') else '-'),
-            '开始': (r.get('created_at') or '')[5:19],
-            '更新': (r.get('updated_at') or '')[5:19],
-            '备注': ((r.get('error') or r.get('stage') or '')[:60]),
-        } for r in logs],
-        hide_index=True, use_container_width=True)
-    st.caption(f"共显示最近 {len(logs)} 条（台账最多保留 200 条，超出自动裁剪）")
+    _render_merged_ledger(logs, jobs, limit=30)
+    st.caption(f"共显示最近 30 条 · 后台台账 {len(logs)} 条（最多保留 200 条，超出自动裁剪）"
+               f" · 扫描 job {len(jobs)} 条")
 
 def _sig_text(v) -> str:
     """±1/0 信号 → 文本（1=金叉/突破，-1=死叉/破位，0=无）。"""

@@ -492,19 +492,14 @@ def view_scan():
             st.rerun()
     _render_bg_tasks()
 
+    # W143：「最近扫描任务」已合并进上方「任务台账」统一表格（后台任务状态 +
+    # 扫描 job 的详情↗/Excel 在一处呈现），此处不再重复列出同一批 job。
     st.divider()
-    st.subheader("最近扫描任务")
-    # W77：任务完成后 fragment 会自动触发全页刷新；此按钮供手动兜底。
-    if st.button("🔄 刷新记录", key="scan_job_refresh"):
+    st.caption("ℹ️ 最近扫描任务已合并到上方「任务台账」表格：后台启动/失败/中断"
+               "与扫描结果（详情↗、Excel）统一展示，无需在此重复查看。"
+               "任务完成后页面会自动刷新，也可手动刷新：")
+    if st.button("🔄 刷新任务台账", key="scan_job_refresh"):
         st.rerun()
-    jobs = _recent_jobs(limit=50)
-    if not jobs:
-        st.caption("暂无扫描记录（前台或后台扫描后出现）")
-        return
-    st.caption(f"共 {len(jobs)} 条历史扫描 job（每种类型保留最近若干份）。"
-               f"点「查看详情」在新标签页打开该任务结果；「下载 Excel」秒取"
-               f"随扫描同步生成的报告。后台启动/失败记录见上方「后台任务台账」。")
-    _render_job_list_table(jobs)
 
     rows = st.session_state.get('scan_results')
     if rows:
@@ -580,7 +575,7 @@ def view_scan_job_detail():
         job_id = int(raw_id)
     except (TypeError, ValueError):
         st.error("缺少有效的任务编号（scan_job）")
-        st.caption("请从「全市场扫描 → 最近扫描任务」点「查看详情」进入。")
+        st.caption("请从「全市场扫描 → 任务台账」点「详情↗」进入。")
         return
 
     # 范围/耗时/三浪口径

@@ -473,35 +473,15 @@ def view_system():
         "data_source.fallback": (cfg.get("data_source") or {}).get("fallback", []),
         "行情降级顺序": "db → ths_official → tdx_api → tdx_local",
     }, expanded=True)
-    st.subheader("最近扫描任务与结果")
-    # W77：任务完成后 fragment 自动刷新全页；此按钮供手动兜底。
-    if st.button("🔄 刷新记录", key="sys_job_refresh"):
+    # W143：原「最近扫描任务与结果」下拉已合并进下方「任务台账」统一表格——
+    # 后台任务状态 + 扫描 job 的详情↗/Excel 在一处呈现；结果查看（含信号过滤）
+    # 统一走详情页，避免同页两套任务列表。
+    st.subheader("任务台账")
+    if st.button("🔄 刷新任务台账", key="sys_job_refresh"):
         st.rerun()
-    jobs = _recent_jobs(limit=50)
-    if jobs:
-        st.caption(f"共 {len(jobs)} 条历史扫描 job（每种类型保留最近若干份）；"
-                   f"后台任务的启动/失败/中断记录见下方「后台任务台账」。")
-        opts = {_job_label(j): j[0] for j in jobs}
-        pick = st.selectbox("选择扫描任务查看结果", list(opts.keys()),
-                            key="sys_job_pick")
-        job_id = opts[pick]
-        # W79：范围/耗时/三浪口径一行摘要（系统状态页）。
-        _jm = scan_job_meta(job_id)
-        if _jm.get("label"):
-            st.caption(f"📐 job #{job_id}：{_jm['label']}")
-        sig = st.radio("信号过滤", ["全部", "真三振", "VAP-ATR突破", "筹码低位", "回踩确认突破", "假突破"],
-                       horizontal=True, key="sys_job_sig")
-        sig_map = {"全部": None, "真三振": "true_resonance", "回踩确认突破": "breakout_confirm",
-               "假突破": "false_breakout",
-                   "VAP-ATR突破": "vap_atr", "筹码低位": "chip_low"}
-        rows = scan_results_of(job_id, signal=sig_map[sig], slim=True)
-        st.caption(f"job #{job_id}（{sig}）共 {len(rows)} 只")
-        if rows:
-            _render_scan_table(rows, key="sysjob", job_id=job_id)
-        else:
-            st.info("该任务无满足条件的标的")
-    else:
-        st.caption("尚无扫描记录（czsc-mi scan 或页面扫描后出现）")
+    st.caption("ℹ️ 最近扫描任务已合并到下方统一台账：后台启动/失败/中断与扫描"
+               "结果（详情↗、Excel）在一处呈现；点「详情↗」进入任务详情页可查看"
+               "全量结果与信号过滤。")
     _render_bg_tasks()
 
 def view_true_resonance():
