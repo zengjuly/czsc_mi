@@ -32,10 +32,18 @@ _CLOSE_HOUR, _CLOSE_MINUTE = 15, 30
 
 
 def _fetch_online_calendar() -> List[str]:
-    """akshare 全市场交易日历（含过去+未来），失败返回空列表。"""
+    """akshare 全市场交易日历（含过去+未来），失败返回空列表。
+
+    W144: akshare 1.20.45+ 将 tool_trade_date_hist_sina 更名为
+    calendar_trade_date_hist_sina，旧名已删除。优先用新名，回退旧名兼容老版本。
+    """
     try:
         import akshare as ak
-        df = ak.tool_trade_date_hist_sina()
+        # W144: 新 API 优先，旧 API 兜底（列名均为 trade_date）
+        if hasattr(ak, 'calendar_trade_date_hist_sina'):
+            df = ak.calendar_trade_date_hist_sina()
+        else:
+            df = ak.tool_trade_date_hist_sina()
         dates = sorted(str(d) for d in df['trade_date'])
         if dates:
             logger.debug(f"📅 在线交易日历获取成功: {len(dates)} 条 "
