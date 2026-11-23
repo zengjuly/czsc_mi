@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 import time
@@ -46,12 +47,46 @@ from mystery.apps.web.views.system import *  # noqa: E402,F403
 from mystery.apps.web.views.cron import *  # noqa: E402,F403  # W108：定时任务配置
 from mystery.apps.web.views.components import *  # noqa: E402,F403
 
+
+# ---- W120：czsc 后台预热 -------------------------------------------------
+# 首次打开个股缠论图时，_build_czsc 里 `from czsc import CZSC, Freq,
+# format_standard_kline` 是一次冷 import，实测约 7.6s，全部由第一个点图的
+# 用户承担（官方 lightweight 图同样受影响）。这里在进程加载 app.py 时起一个
+# daemon 线程提前 import，等用户点开图时 czsc 已在内存，首次出图从 ~8s 降到
+# ~0.2s。线程与主线程并发 import 同一模块由 Python import 锁保证只执行一次，
+# 安全；失败静默、不影响 Web。CI/integration 冒烟可设 MYSTERY_SKIP_CZSC_WARMUP=1
+# 关闭（测试环境通常未装 czsc，且无需预热）。
+def _warmup_czsc():
+    try:
+        t0 = time.perf_counter()
+        import czsc  # noqa: F401
+        from czsc import CZSC, Freq, format_standard_kline  # noqa: F401
+        logger.info("czsc 预热完成，耗时 %.2fs（首次缠论图不再冷启动）",
+                    time.perf_counter() - t0)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("czsc 预热失败（不影响其它功能）: %s", str(e)[:120])
+
+
+if os.environ.get("MYSTERY_SKIP_CZSC_WARMUP", "0") != "1":
+    threading.Thread(target=_warmup_czsc, name="czsc-warmup",
+                     daemon=True).start()
+
 def main():
     # W42 v0.10.15: 访问鉴权门（~/.config/czsc_mi/web_auth.json 存在即启用；
     # 未配置 = 关闭，CI/integration 冒烟零影响）。失败即停，不渲染业务内容。
     from mystery.apps.web.auth import require_login
     if not require_login():
         st.stop()
+
+    # W119：扫描任务详情新标签页直达（?scan_job=ID&sig=...&at=token）。
+    # 详情不在全市场扫描页内联加载——带 at token 的新标签页 require_login 已放行，
+    # 这里检测 scan_job 参数即派发到独立详情页（query 由详情页读取后清除）。
+    try:
+        if st.query_params.get("scan_job"):
+            view_scan_job_detail()
+            return
+    except Exception:
+        pass  # 非标准 runtime 无 query_params → 走正常导航
 
     page = st.sidebar.radio("导航", ["个股分析", "自选股", "全市场扫描", "板块钻取",
                                     "真三振池", "系统状态", "板块强度表", "定时任务"],

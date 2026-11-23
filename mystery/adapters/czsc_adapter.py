@@ -98,9 +98,15 @@ def _build_chan_figure(c, series: BarSeries, tail_bars: Optional[int],
     （ZG-ZD 填充实线框、GG-DD 虚线外框）；
     副图1：成交量；副图2：MACD(12,26,9,×2)。
     MA/MACD 在全集 K 线上计算再截取尾窗，保证长周期均线有暖机值。
+
+    W120 提速：一次性构造所有 trace + go.Figure(data=traces)（不再逐条
+    add_trace(row,col)）。plotly 逐条 add_trace 会对每个数据元素做属性校验
+    （to_scalar_or_list 数万次 + deepcopy），是稳态耗时 ~85% 的来源；
+    改为一次构造后，绘图本身从约 350ms 降到约 30ms。三子图 domain 精确
+    复刻 make_subplots(rows=3, row_heights=[0.62,0.13,0.25], spacing=0.03,
+    shared_xaxes=True) 的取值，视觉与旧版一致。
     """
     import plotly.graph_objects as go  # noqa: PLC0415
-    from plotly.subplots import make_subplots  # noqa: PLC0415
 
     colors = _THEME_COLORS.get(theme, _THEME_COLORS["light"])
     bars_all = list(c.bars_raw)
@@ -114,35 +120,32 @@ def _build_chan_figure(c, series: BarSeries, tail_bars: Optional[int],
     start_idx = 0 if cutoff is None else next(
         i for i, b in enumerate(bars_all) if b.dt >= cutoff)
     bars = bars_all[start_idx:]
-    times = [b.dt for b in bars]
+    # W120：x 轴用 numpy datetime64，避免 plotly 对 datetime 对象逐个
+    # 深拷贝/校验（400 个 datetime list 比 datetime64 慢约 2 倍）。
+    times = np.asarray([b.dt for b in bars], dtype="datetime64[ns]")
     closes = np.asarray([float(b.close) for b in bars_all], dtype=float)
 
-    fig = make_subplots(rows=3, cols=1, shared_xaxes=True,
-                        vertical_spacing=0.03, row_heights=[0.62, 0.13, 0.25],
-                        subplot_titles=("", "成交量", "MACD(12,26,9)"))
-
-    fig.add_trace(go.Candlestick(
+    traces: List = []
+    # ---- 主图：K线 ----
+    traces.append(go.Candlestick(
         x=times,
-        open=[float(b.open) for b in bars],
-        high=[float(b.high) for b in bars],
-        low=[float(b.low) for b in bars],
-        close=[float(b.close) for b in bars],
+        open=np.asarray([float(b.open) for b in bars], dtype=float),
+        high=np.asarray([float(b.high) for b in bars], dtype=float),
+        low=np.asarray([float(b.low) for b in bars], dtype=float),
+        close=np.asarray([float(b.close) for b in bars], dtype=float),
         name="K线", increasing_line_color=colors["up"],
         increasing_fillcolor=colors["up"], decreasing_line_color=colors["down"],
         decreasing_fillcolor=colors["down"],
-    ), row=1, col=1)
+    ))
 
     # MA（全集滚动均值 → 截窗）
-    ma_series = pd.Series(closes).rolling
     for n, color in zip(ma_periods, colors["ma"]):
-        vals = ma_series(n).mean().to_numpy()
-        fig.add_trace(go.Scatter(
-            x=times,
-            y=[None if pd.isna(vals[i]) else float(vals[i])
-               for i in range(start_idx, len(bars_all))],
-            name=f"MA{n}", mode="lines", line=dict(color=color, width=1.1),
+        vals = pd.Series(closes).rolling(n).mean().to_numpy()[start_idx:]
+        traces.append(go.Scatter(
+            x=times, y=vals, name=f"MA{n}", mode="lines",
+            line=dict(color=color, width=1.1),
             hovertemplate=f"MA{n} %{{y:.2f}}<extra></extra>",
-        ), row=1, col=1)
+        ))
 
     # 分型虚线（同 time 去重保首）
     fx_pts = [(fx.dt, float(fx.fx)) for fx in c.fx_list
@@ -155,12 +158,13 @@ def _build_chan_figure(c, series: BarSeries, tail_bars: Optional[int],
             seen.add(t)
             fx_dedup.append((t, v))
     if fx_dedup:
-        fig.add_trace(go.Scatter(
-            x=[p[0] for p in fx_dedup], y=[p[1] for p in fx_dedup],
-            name="分型", mode="lines", line=dict(color=colors["fx"], width=1,
-                                                dash="dot"),
+        traces.append(go.Scatter(
+            x=np.asarray([p[0] for p in fx_dedup], dtype="datetime64[ns]"),
+            y=np.asarray([p[1] for p in fx_dedup], dtype=float),
+            name="分型", mode="lines",
+            line=dict(color=colors["fx"], width=1, dash="dot"),
             hovertemplate="分型 %{y:.2f}<extra></extra>",
-        ), row=1, col=1)
+        ))
 
     # 笔实线（端点折线，同 time 去重保后）
     bi_pts: List = []
@@ -173,63 +177,83 @@ def _build_chan_figure(c, series: BarSeries, tail_bars: Optional[int],
         bi_dedup[t] = v
     bi_line = sorted(bi_dedup.items(), key=lambda p: p[0])
     if bi_line:
-        fig.add_trace(go.Scatter(
-            x=[p[0] for p in bi_line], y=[p[1] for p in bi_line],
+        traces.append(go.Scatter(
+            x=np.asarray([p[0] for p in bi_line], dtype="datetime64[ns]"),
+            y=np.asarray([p[1] for p in bi_line], dtype=float),
             name="笔", mode="lines", line=dict(color=colors["bi"], width=1.6),
             hovertemplate="笔 %{y:.2f}<extra></extra>",
-        ), row=1, col=1)
+        ))
 
-    # 中枢区间：ZG-ZD 填充框 + GG-DD 虚线外框 + 标注
+    # 中枢区间：ZG-ZD 填充框 + GG-DD 虚线外框（shape）+ 标注（annotation）
+    shapes: List = []
+    annotations: List = []
     for zs in c.zs_list:
         if cutoff is not None and str(zs.edt)[:10] < str(cutoff)[:10]:
             continue
         x0, x1 = pd.to_datetime(zs.sdt), pd.to_datetime(zs.edt)
-        fig.add_shape(type="rect", x0=x0, x1=x1, y0=float(zs.zd),
-                      y1=float(zs.zg), fillcolor=colors["zs_fill"],
-                      line=dict(color=colors["zs_edge"], width=1), row=1, col=1)
-        fig.add_shape(type="rect", x0=x0, x1=x1, y0=float(zs.dd),
-                      y1=float(zs.gg), fillcolor="rgba(0,0,0,0)",
-                      line=dict(color=colors["zs_outer"], width=1, dash="dot"),
-                      row=1, col=1)
-        fig.add_annotation(x=x0, y=float(zs.zg),
-                           text=f"中枢 {len(getattr(zs, 'bis', []) or [])}笔",
-                           showarrow=False,
-                           font=dict(size=10, color=colors["zs_edge"]),
-                           xanchor="left", yanchor="bottom", row=1, col=1)
+        shapes.append(dict(type="rect", xref="x", yref="y", x0=x0, x1=x1,
+                           y0=float(zs.zd), y1=float(zs.zg),
+                           fillcolor=colors["zs_fill"],
+                           line=dict(color=colors["zs_edge"], width=1)))
+        shapes.append(dict(type="rect", xref="x", yref="y", x0=x0, x1=x1,
+                           y0=float(zs.dd), y1=float(zs.gg),
+                           fillcolor="rgba(0,0,0,0)",
+                           line=dict(color=colors["zs_outer"], width=1, dash="dot")))
+        annotations.append(dict(
+            xref="x", yref="y", x=x0, y=float(zs.zg),
+            text=f"中枢 {len(getattr(zs, 'bis', []) or [])}笔", showarrow=False,
+            font=dict(size=10, color=colors["zs_edge"]),
+            xanchor="left", yanchor="bottom"))
 
-    # 成交量
-    vol_colors = [colors["up"] if float(b.close) >= float(b.open)
-                  else colors["down"] for b in bars]
-    fig.add_trace(go.Bar(x=times, y=[float(b.vol) for b in bars],
-                         name="成交量", marker_color=vol_colors, opacity=0.75,
-                         hovertemplate="量 %{y:,.0f}<extra></extra>"),
-                  row=2, col=1)
+    # ---- 副图2：成交量（x2/y2） ----
+    # W120：涨跌色改用 0/1 + colorscale（字符串颜色 list 会被 plotly
+    # 逐元素校验/深拷贝，400 根约 84ms；数值+colorscale 仅约 2ms）。
+    vol_up = np.asarray(
+        [1.0 if float(b.close) >= float(b.open) else 0.0 for b in bars])
+    traces.append(go.Bar(
+        x=times, y=np.asarray([float(b.vol) for b in bars], dtype=float),
+        name="成交量",
+        marker=dict(color=vol_up,
+                    colorscale=[[0, colors["down"]], [1, colors["up"]]],
+                    showscale=False),
+        opacity=0.75, hovertemplate="量 %{y:,.0f}<extra></extra>",
+        xaxis="x2", yaxis="y2"))
 
-    # MACD（全集计算 → 截窗；柱 ×2，涨红跌绿）
+    # ---- 副图3：MACD（x3/y3，全集计算 → 截窗；柱 ×2，涨红跌绿） ----
     diff, dea, macd = _macd_czsc(closes)
     sl = slice(start_idx, len(bars_all))
-    fig.add_trace(go.Scatter(x=times, y=[float(v) for v in diff[sl]],
-                             name="DIFF", line=dict(color=colors["macd_diff"],
-                                                    width=1),
-                             hovertemplate="DIFF %{y:.3f}<extra></extra>"),
-                  row=3, col=1)
-    fig.add_trace(go.Scatter(x=times, y=[float(v) for v in dea[sl]],
-                             name="DEA", line=dict(color=colors["macd_dea"],
-                                                    width=1),
-                             hovertemplate="DEA %{y:.3f}<extra></extra>"),
-                  row=3, col=1)
-    macd_vals = [float(v) for v in macd[sl]]
-    fig.add_trace(go.Bar(
+    macd_vals = macd[sl]
+    traces.append(go.Scatter(
+        x=times, y=diff[sl], name="DIFF",
+        line=dict(color=colors["macd_diff"], width=1),
+        hovertemplate="DIFF %{y:.3f}<extra></extra>", xaxis="x3", yaxis="y3"))
+    traces.append(go.Scatter(
+        x=times, y=dea[sl], name="DEA",
+        line=dict(color=colors["macd_dea"], width=1),
+        hovertemplate="DEA %{y:.3f}<extra></extra>", xaxis="x3", yaxis="y3"))
+    macd_up = (np.asarray(macd_vals) >= 0).astype(float)
+    traces.append(go.Bar(
         x=times, y=macd_vals, name="MACD",
-        marker_color=[colors["up"] if v >= 0 else colors["down"]
-                      for v in macd_vals],
-        hovertemplate="MACD %{y:.3f}<extra></extra>"), row=3, col=1)
+        marker=dict(color=macd_up,
+                    colorscale=[[0, colors["down"]], [1, colors["up"]]],
+                    showscale=False),
+        hovertemplate="MACD %{y:.3f}<extra></extra>", xaxis="x3", yaxis="y3"))
+
+    # subplot 标题（复刻 make_subplots subplot_titles）
+    annotations.append(dict(
+        xref="x2 domain", yref="y2 domain", x=0.5, y=1.0, text="成交量",
+        showarrow=False, font=dict(size=12), xanchor="center", yanchor="bottom"))
+    annotations.append(dict(
+        xref="x3 domain", yref="y3 domain", x=0.5, y=1.0,
+        text="MACD(12,26,9)", showarrow=False, font=dict(size=12),
+        xanchor="center", yanchor="bottom"))
 
     freq_label = _FREQ_LABEL.get(series.freq, series.freq)
     # W41 #12：周/月 K 由日 K 自然周(W-FRI)/自然月重采样，末根可能是未完成周期
     _partial = "，含未完成周/月" if series.freq in ("1w", "1M") else ""
     # W41 #10：图 MACD 用 czsc 口径（首值种子 EMA + 柱×2），规则分用
     # Mystery 口径（pandas ewm adjust=False）——两套数值可不同，不强行对齐。
+    fig = go.Figure(data=traces)
     fig.update_layout(
         title=(f"{series.symbol} 缠论结构（{freq_label}{_partial}）"
                f"<span style='font-size:11px; color:#888'>　MACD: czsc 口径"
@@ -238,14 +262,29 @@ def _build_chan_figure(c, series: BarSeries, tail_bars: Optional[int],
         paper_bgcolor=colors["bg"], plot_bgcolor=colors["bg"],
         font=dict(color=colors["text"], size=12),
         legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0),
-        xaxis_rangeslider_visible=False, hovermode="x unified",
+        hovermode="x unified",
+        # 三子图 domain：精确复刻 make_subplots(rows=3,
+        # row_heights=[0.62,0.13,0.25], vertical_spacing=0.03, shared_xaxes)
+        xaxis=dict(domain=(0.0, 1.0), anchor="y", matches="x3",
+                   showticklabels=False, type="date", showgrid=True,
+                   gridcolor=colors["grid"]),
+        yaxis=dict(domain=(0.4172, 1.0), anchor="x",
+                   gridcolor=colors["grid"], zerolinecolor=colors["grid"]),
+        xaxis2=dict(domain=(0.0, 1.0), anchor="y2", matches="x3",
+                    showticklabels=False, type="date", showgrid=True,
+                    gridcolor=colors["grid"]),
+        yaxis2=dict(domain=(0.265, 0.3872), anchor="x2",
+                    gridcolor=colors["grid"], zerolinecolor=colors["grid"]),
+        xaxis3=dict(domain=(0.0, 1.0), anchor="y3", type="date",
+                    showgrid=True, gridcolor=colors["grid"]),
+        yaxis3=dict(domain=(0.0, 0.235), anchor="x3",
+                    gridcolor=colors["grid"], zerolinecolor=colors["grid"]),
+        xaxis_rangeslider_visible=False,
+        shapes=shapes,
+        annotations=annotations,
     )
-    for r in (1, 2, 3):
-        fig.update_xaxes(type="date", showgrid=True, gridcolor=colors["grid"],
-                         row=r, col=1)
-        fig.update_yaxes(gridcolor=colors["grid"],
-                         zerolinecolor=colors["grid"], row=r, col=1)
     return fig
+
 
 
 class CzscAdapter:

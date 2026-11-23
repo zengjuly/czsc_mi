@@ -16,6 +16,101 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# W119：扫描任务「详情链接 + Excel 报告」（详情不在当前页加载）
+#
+# 背景：原「最近扫描任务与结果」用下拉框选中 job 后在当前页内联渲染 130+
+# 列大表 + 大盘研判，任务多时首屏很重。改为精简任务表格：每行给出
+# 「查看详情」（新标签页直达 ?scan_job=ID&sig=...&at=token）与「下载 Excel」
+# 按钮（优先 W98 同步落盘的 扫描报告_job{ID}_*.xlsx，零重算）。
+# ---------------------------------------------------------------------------
+
+# 信号过滤选项（label -> service signal key）。None = 不过滤；"__market_mismatch__"
+# 为纯展示层六门闩过滤（不走 DB 列），与旧 sig_map 完全等价。
+SCAN_SIG_OPTIONS = {
+    "全部": None,
+    "真三振": "true_resonance",
+    "VAP-ATR突破": "vap_atr",
+    "筹码低位": "chip_low",
+    "回踩确认突破": "breakout_confirm",
+    "假突破": "false_breakout",
+    "仅大盘不匹配": "__market_mismatch__",
+}
+_SIGNAL_TO_LABEL = {v: k for k, v in SCAN_SIG_OPTIONS.items()}
+
+
+def _sig_key_to_service(sig_key: str | None) -> tuple[str | None, bool]:
+    """把详情链接里的 sig_key 翻译成 (service signal, 是否纯展示层大盘过滤)。
+
+    纯函数，便于离线单测；未知 key 一律退回「全部」。
+    """
+    if sig_key is None or sig_key == "":
+        return None, False
+    if sig_key == "__market_mismatch__":
+        return None, True
+    label = _SIGNAL_TO_LABEL.get(sig_key)
+    if label is None:
+        return None, False
+    return SCAN_SIG_OPTIONS[label], False
+
+
+def job_detail_url(job_id: int, at_tok: str = "", sig_key: str = "") -> str:
+    """构造扫描任务详情页 URL（新标签页直达 + 跨标签鉴权 token）。
+
+    `at_tok` 由 auth.make_auth_token() 生成；未启用鉴权时为空串，链接不带 at。
+    `sig_key` 为空表示「全部」。纯函数，便于离线单测。
+    """
+    from urllib.parse import quote
+    q = f"scan_job={int(job_id)}"
+    if sig_key:
+        q += f"&sig={quote(sig_key, safe='')}"
+    if at_tok:
+        q += f"&at={quote(at_tok, safe='')}"
+    return f"?{q}"
+
+
+def job_list_table_rows(jobs: list) -> list:
+    """把 _recent_jobs 的 10 元组转成精简任务表格行（纯函数）。
+
+    列：job / 交易日 / 范围 / 股票池 / 成功 / 失败 / 耗时(s) / 三浪 / 启动时间。
+    缺失列按默认兜底，兼容老库 6 元组。
+    """
+    from mystery.services.scan import _SCOPE_CN
+    out = []
+    for j in jobs:
+        jid, trade_date, started, n_ok, n_fail, scan_type = j[:6]
+        scope = (j[6] if len(j) > 6 and j[6] else scan_type) or "market"
+        duration = j[7] if len(j) > 7 else None
+        w3 = j[8] if len(j) > 8 else 0
+        universe = j[9] if len(j) > 9 else None
+        out.append({
+            "job": f"#{jid}",
+            "任务ID": jid,
+            "交易日": trade_date or "—",
+            "范围": _SCOPE_CN.get(scope, scope or "market"),
+            "股票池": universe if universe else "—",
+            "成功": n_ok if n_ok is not None else "—",
+            "失败": n_fail if n_fail is not None else "—",
+            "耗时(s)": round(float(duration), 1) if duration is not None else "—",
+            "三浪": "开" if w3 else "关",
+            "启动时间": str(started)[:19] if started else "—",
+        })
+    return out
+
+
+def _job_excel_bytes(job_id: int) -> tuple[bytes | None, str | None]:
+    """读取 W98 同步落盘的 Excel；返回 (bytes, 文件名) 或 (None, None)。"""
+    path = _report_path_of(job_id) if job_id else None
+    if not path or not os.path.isfile(path):
+        return None, None
+    try:
+        with open(path, "rb") as f:
+            return f.read(), os.path.basename(path)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("W119 读取任务 Excel 失败 job=%s: %s", job_id, str(exc)[:120])
+        return None, None
+
+
+# ---------------------------------------------------------------------------
 # W92：大盘指数 / 行业板块的完整分析区块（纯展示层）
 #
 # 背景：W84 把 8 大指数以 ``is_index=True`` 并入 ``scan_results``，但它们被
@@ -385,7 +480,7 @@ def view_scan():
     _render_bg_tasks()
 
     st.divider()
-    st.subheader("最近扫描任务与结果")
+    st.subheader("最近扫描任务")
     # W77：任务完成后 fragment 会自动触发全页刷新；此按钮供手动兜底。
     if st.button("🔄 刷新记录", key="scan_job_refresh"):
         st.rerun()
@@ -393,36 +488,10 @@ def view_scan():
     if not jobs:
         st.caption("暂无扫描记录（前台或后台扫描后出现）")
         return
-    st.caption(f"共 {len(jobs)} 条历史扫描 job（每种类型保留最近若干份）；"
-               f"后台任务的启动/失败/中断记录见上方「后台任务台账」。")
-    opts = {_job_label(j): j[0] for j in jobs}
-    pick = st.selectbox("选择扫描任务查看结果", list(opts.keys()), key="scan_job_pick")
-    job_id = opts[pick]
-    # W79：显示该 job 的扫描范围/耗时/三浪口径，避免自选扫描被误当成全市场。
-    _jm = scan_job_meta(job_id)
-    if _jm.get("label"):
-        st.caption(f"📐 job #{job_id}：{_jm['label']}")
-    sig = st.radio("信号过滤", ["全部", "真三振", "VAP-ATR突破", "筹码低位", "回踩确认突破", "假突破", "仅大盘不匹配"],
-                   horizontal=True, key="scan_job_sig")
-    sig_map = {"全部": None, "真三振": "true_resonance", "回踩确认突破": "breakout_confirm",
-               "假突破": "false_breakout",
-               "VAP-ATR突破": "vap_atr", "筹码低位": "chip_low",
-               "仅大盘不匹配": None}  # W99：前端按六门闩筛，不走 DB 列过滤
-    rows = scan_results_of(job_id, signal=sig_map[sig], slim=True)
-    if sig == "仅大盘不匹配":
-        # 纯展示层过滤：个股✓ + 行业✓ + (大盘向下 或 高位否决)，
-        # 复用 resonance_diag 权威判据，不改判信号、不动库。
-        from mystery.apps.reports.resonance_diag import only_market_mismatch
-        rows = only_market_mismatch(rows)
-    st.caption(f"job #{job_id}（{sig}）共 {len(rows)} 只")
-    if rows:
-        # W92：先展示完整的大盘指数 / 行业板块研判，再把纯个股结果交给大表
-        # （指数行不再混进 130+ 列个股表造成「分析内容都是空的」）。
-        ctx = _render_market_overview(rows, key="scanjob")
-        _render_scan_table(ctx["stock_rows"], key="scanjob", market_ctx=ctx,
-                           job_id=job_id)
-    else:
-        st.info("该任务无满足条件的标的")
+    st.caption(f"共 {len(jobs)} 条历史扫描 job（每种类型保留最近若干份）。"
+               f"点「查看详情」在新标签页打开该任务结果；「下载 Excel」秒取"
+               f"随扫描同步生成的报告。后台启动/失败记录见上方「后台任务台账」。")
+    _render_job_list_table(jobs)
 
     rows = st.session_state.get('scan_results')
     if rows:
@@ -430,6 +499,109 @@ def view_scan():
         st.subheader("前台扫描结果")
         ctx = _render_market_overview(rows, key="scan")
         _render_scan_table(ctx["stock_rows"], key="scan", market_ctx=ctx)
+
+
+def _render_job_list_table(jobs: list):
+    """W119：精简任务表格——每行「查看详情」新标签页链接 + 「下载 Excel」按钮。
+
+    不在当前页加载任务结果大表：点详情走 ?scan_job=ID&at=token 直达独立详情页；
+    Excel 优先 W98 同步落盘文件（秒取）；仅老任务无落盘时才现场生成。
+    """
+    from mystery.apps.web.auth import make_auth_token
+    at_tok = make_auth_token()
+    rows = job_list_table_rows(jobs)
+    # 表头
+    h = st.columns([0.6, 1.0, 1.2, 0.8, 0.7, 0.7, 0.8, 0.6, 1.4, 1.0, 1.1])
+    heads = ["任务", "交易日", "范围", "股票池", "成功", "失败",
+             "耗时(s)", "三浪", "启动时间", "详情", "Excel"]
+    for col, txt in zip(h, heads):
+        col.markdown(f"**{txt}**")
+    st.divider()
+    for r in rows:
+        jid = int(r["任务ID"])
+        cells = st.columns([0.6, 1.0, 1.2, 0.8, 0.7, 0.7, 0.8, 0.6, 1.4, 1.0, 1.1])
+        vals = [r["job"], r["交易日"], r["范围"], str(r["股票池"]),
+                str(r["成功"]), str(r["失败"]), str(r["耗时(s)"]),
+                r["三浪"], r["启动时间"]]
+        for col, txt in zip(cells[:9], vals):
+            col.caption(txt)
+        # 详情链接（新标签页，带跨标签鉴权 token）
+        with cells[9]:
+            st.markdown(
+                f'<a href="{job_detail_url(jid, at_tok)}" target="_blank">查看详情↗</a>',
+                unsafe_allow_html=True)
+        # Excel 直接下载（优先 W98 落盘文件）
+        with cells[10]:
+            data, fname = _job_excel_bytes(jid)
+            if data is not None:
+                st.download_button(
+                    "⬇ Excel", data=data, file_name=fname or f"扫描报告_job{jid}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"w119_job_xlsx_{jid}", width="stretch")
+            else:
+                st.caption("无落盘报告")
+    st.caption("提示：老任务或前台扫描无同步落盘报告时，进入「查看详情」页可现场生成 Excel。")
+
+
+def view_scan_job_detail():
+    """W119：扫描任务详情页（?scan_job=ID&sig=... 直达，新标签页打开）。
+
+    结果不在全市场扫描页内联加载——本页单独渲染某个 job 的信号过滤、
+    大盘研判、结果大表与 Excel 下载。鉴权由 app.py require_login 的 ?at= token
+    自动放行；进入后即时清掉 query，避免刷新重复派发。
+    """
+    st.header("扫描任务详情")
+    try:
+        qp = st.query_params
+        raw_id = qp.get("scan_job")
+        if isinstance(raw_id, (list, tuple)):
+            raw_id = raw_id[0] if raw_id else ""
+        sig_key = qp.get("sig", "")
+        if isinstance(sig_key, (list, tuple)):
+            sig_key = sig_key[0] if sig_key else ""
+        st.query_params.clear()
+    except Exception:
+        raw_id, sig_key = None, ""
+
+    try:
+        job_id = int(raw_id)
+    except (TypeError, ValueError):
+        st.error("缺少有效的任务编号（scan_job）")
+        st.caption("请从「全市场扫描 → 最近扫描任务」点「查看详情」进入。")
+        return
+
+    # 范围/耗时/三浪口径
+    jm = scan_job_meta(job_id)
+    if jm.get("label"):
+        st.caption(f"📐 job #{job_id}：{jm['label']}")
+    else:
+        st.caption(f"📐 job #{job_id}")
+
+    # 信号过滤（每个选项链接都保留 at token，切换即新标签页直达）
+    from mystery.apps.web.auth import make_auth_token
+    at_tok = make_auth_token()
+    st.markdown("**信号过滤**（点击切换）：")
+    sig_links = " | ".join(
+        (f"[{label}]({job_detail_url(job_id, at_tok, key)})"
+         if key else f"**{label}**")
+        for label, key in SCAN_SIG_OPTIONS.items())
+    st.markdown(sig_links)
+    active_label = _SIGNAL_TO_LABEL.get(sig_key, "全部")
+    st.caption(f"当前：{active_label}")
+
+    service_sig, only_mm = _sig_key_to_service(sig_key)
+    rows = scan_results_of(job_id, signal=service_sig, slim=True)
+    if only_mm:
+        from mystery.apps.reports.resonance_diag import only_market_mismatch
+        rows = only_market_mismatch(rows)
+    st.caption(f"job #{job_id}（{active_label}）共 {len(rows)} 只")
+    if not rows:
+        st.info("该任务在此过滤条件下无满足条件的标的")
+        return
+    ctx = _render_market_overview(rows, key="jobdetail")
+    _render_scan_table(ctx["stock_rows"], key="jobdetail", market_ctx=ctx,
+                       job_id=job_id)
+
 
 def _scan_table_data(rows: list, nav_key: str = "") -> list:
     """扫描结果表格数据（纯函数，渲染与计算分离）。
@@ -569,6 +741,24 @@ def _scan_table_column_config() -> dict:
     }
 
 
+def paginate_table_data(table_data: list, page: int, page_size: int) -> tuple:
+    """W122 P2b：把表格数据按页切片（纯函数，便于单测）。
+
+    返回 ``(page_rows, total_pages)``：
+    - ``table_data`` 的「序号」列是构建时的**全局编号**，分页只切展示窗口，
+      不改序号值（保证跨页序号连续、与详情页导航 idx 一致）；
+    - ``page`` 从 1 开始，越界自动收敛到 [1, total_pages]；
+    - ``page_size <= 0`` 表示不分页，返回全量（total_pages=1）。
+    """
+    total = len(table_data)
+    if page_size <= 0:
+        return table_data, 1
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(int(page), total_pages))
+    start = (page - 1) * page_size
+    return table_data[start:start + page_size], total_pages
+
+
 def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
                        job_id: int | None = None):
     """扫描结果表格（股票名称可点击进入详情，名称列冻结）+ 加入自选。
@@ -593,9 +783,27 @@ def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
     # 构建表格数据（纯函数字段不变）→ W90 渲染层把详情链接挂到名称列
     table_data = _name_link_rows(_scan_table_data(rows, nav_key=nav_key))
 
+    # W122 P2b：大表分页展示，避免首屏一次性序列化全部行（scan_results 可达 4万+ 行）。
+    # 序号列仍是全局编号，导航/下载/加入自选均用全量 rows，不受分页影响。
+    _page_size = int(os.environ.get("MYSTERY_SCAN_PAGE_SIZE", "200"))
+    if _page_size > 0 and len(table_data) > _page_size:
+        _total_pages = max(1, (len(table_data) + _page_size - 1) // _page_size)
+        _page = st.number_input(
+            f"表格分页（共 {len(table_data)} 只 / {_total_pages} 页，每页 {_page_size}）",
+            min_value=1, max_value=_total_pages, value=1, step=1,
+            key=f"{key}_page",
+        )
+        _shown, _ = paginate_table_data(table_data, int(_page), _page_size)
+        st.caption(f"显示第 {int(_page)}/{_total_pages} 页 · "
+                   f"第 {(int(_page)-1)*_page_size + 1}–"
+                   f"{min(int(_page)*_page_size, len(table_data))} 只"
+                   f"（序号为全局编号）")
+    else:
+        _shown = table_data
+
     # 显示表格：名称列 = 冻结 + 详情链接（display_text 正则回显股票名）
     df = st.dataframe(
-        table_data,
+        _shown,
         use_container_width=True,
         hide_index=True,
         key=f"{key}_table",
@@ -810,6 +1018,13 @@ def _main_wave_count(row: dict):
 
 __all__ = [
     'view_scan',
+    'view_scan_job_detail',
+    '_render_job_list_table',
+    'job_detail_url',
+    'job_list_table_rows',
+    '_sig_key_to_service',
+    'SCAN_SIG_OPTIONS',
+    '_job_excel_bytes',
     '_scan_table_data',
     '_render_scan_table',
     '_enrich_scan_rows',

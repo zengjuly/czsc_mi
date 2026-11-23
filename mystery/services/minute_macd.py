@@ -5,7 +5,8 @@
 - 只分析 MACD，不跑缠论/共振/评分等重逻辑，避免资源浪费；
 - 只上报「金叉/死叉变更」：与上次状态比对，状态翻转才通知；首次运行
   全部上报当前状态（用户选「首次全部上报」）。
-- 30min K线存独立表（最近20天）；60min 由 30min 聚合，不落盘。
+- 30min K线存独立表（最近20天）；60min 由 30min 本地聚合后存独立表（W122：
+  不再单独请求 hour 数据源，请求减半；实测聚合 MACD 与原生 hour 完全一致）。
 - 通知走统一飞书 webhook（mystery.services.feishu，纯标准库），不依赖 Hermes/gateway。
 - W113：通知按优先级分组——持仓死叉 > 持仓金叉 > 强势自选(站上5周均线)金叉 >
   其他自选金叉 > 其他自选死叉；5周均线由日K重采样派生，不读滞后的周线表。
@@ -15,6 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Dict, List, Optional
 
@@ -38,41 +40,86 @@ def _name_of(symbol: str, db=None) -> str:
         return ""
 
 
+_MIN30_WORKERS = int(os.environ.get("MYSTERY_MIN30_WORKERS", "8"))
+
+
+def _sync_one(repo: "Min30Repo", code: str) -> tuple:
+    """同步单只自选股：拉 1 次 30m → 本地聚合 60m → 增量写两表。
+
+    W122 P1/P2a：
+    - 只发 **1 次** HTTP（minute30），60m 用 ``ms.aggregate_60min`` 本地派生，
+      不再单独请求 hour —— 网络请求减半（249 只：498→249 次）。
+    - 实测（200 根 30m → 100 根 60m）MACD 的 dif/dea/hist/state 与原生 hour
+      完全一致，且聚合 dt 末根时间戳与原生 hour 同格式（``YYYY-MM-DD HH:MM``），
+      故 ``last_dt`` 增量语义不变。
+    - repo 自带 RLock + 每操作新连接，线程池并发写库安全。
+
+    返回 ``(got_any: bool, written: int)``。
+    """
+    got_any = False
+    written = 0
+    bars30 = ms.fetch_minute_bars(code, "minute30")
+    if not bars30:
+        return False, 0
+    # 30m 增量写
+    last30 = repo.last_dt(code, "30m")
+    inc30 = [b for b in bars30 if not last30 or b["dt"] > last30]
+    written += repo.upsert_bars(code, inc30, "30m")
+    got_any = True
+    # 60m：由完整 30m（未裁剪）聚合，保证 ~100 根 > MACD 所需 ~80 根
+    bars60 = ms.aggregate_60min(bars30)
+    if bars60:
+        last60 = repo.last_dt(code, "60m")
+        inc60 = [b for b in bars60 if not last60 or b["dt"] > last60]
+        written += repo.upsert_bars(code, inc60, "60m")
+    return got_any, written
+
+
 def sync_watchlist_min30(repo: Optional[Min30Repo] = None,
                          codes: Optional[List[str]] = None,
                          verbose: bool = True) -> Dict:
-    """同步自选股 30min K线到独立表（增量：只写 last_dt 之后的新bar）。"""
+    """同步自选股 30min K线到独立表（增量：只写 last_dt 之后的新bar）。
+
+    W122 P1：线程池并发抓取（默认 8，``MYSTERY_MIN30_WORKERS`` 可调），249 只
+    从 ~112s 降到 ~15-25s；P2a：每只只拉 1 次 30m，60m 本地聚合，请求减半。
+    返回结构保持兼容（新增 ``workers`` 字段），异常隔离到单只不影响整轮。
+    """
     repo = repo or Min30Repo()
     if codes is None:
         from . import watchlist as wl
         codes = wl.load_watchlist()
     ok, fail, written = 0, 0, 0
     t0 = time.time()
-    for code in codes:
+
+    def _safe_sync(code: str) -> tuple:
         try:
-            got_any = False
-            # 30m（保留20天）+ 60m（保留40天，MACD需~80根）
-            for period, freq in (("30m", "minute30"), ("60m", "hour")):
-                bars = ms.fetch_minute_bars(code, freq)
-                if not bars:
-                    continue
-                last = repo.last_dt(code, period)
-                if last:
-                    bars = [b for b in bars if b["dt"] > last]
-                written += repo.upsert_bars(code, bars, period)
-                got_any = True
-            if got_any:
-                ok += 1
-            else:
-                fail += 1
-        except Exception as e:
+            return _sync_one(repo, code)
+        except Exception as e:  # pragma: no cover
             logger.debug(f"[min30] sync {code} 失败: {str(e)[:80]}")
+            return None, 0  # None = 异常（区别于 got_any=False 的空数据）
+
+    workers = max(1, min(_MIN30_WORKERS, len(codes) or 1))
+    if workers == 1:
+        results = [_safe_sync(c) for c in codes]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = {ex.submit(_safe_sync, c): c for c in codes}
+            results = [f.result() for f in as_completed(futures)]
+
+    for got, w in results:
+        written += w
+        if got is None:
             fail += 1
+        elif got:
+            ok += 1
+        else:
+            fail += 1
+
     pruned30 = repo.prune(period="30m")
     pruned60 = repo.prune(period="60m")
     return {"codes_total": len(codes), "ok": ok, "fail": fail,
             "bars_written": written, "bars_pruned": pruned30 + pruned60,
-            "elapsed_s": round(time.time() - t0, 1)}
+            "elapsed_s": round(time.time() - t0, 1), "workers": workers}
 
 
 def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:

@@ -132,17 +132,18 @@ def _build_ok_message() -> str:
     except Exception:
         pass
 
-    # 最新日报 xlsx → GitHub raw 链接（可点击下载；与旧 daily_stock_report.sh 口径一致）
+    # W122：扫描任务详情链接 + O2 静态直链下载（不再依赖飞书 app 凭证 / 已失效的 GitHub raw）。
     try:
-        from urllib.parse import quote
-        files = sorted(Path(_report_dir()).glob("每日股票分析报告_*.xlsx"),
-                       key=lambda p: p.stat().st_mtime, reverse=True)
-        if files:
-            url = ("https://raw.githubusercontent.com/zengjuly/misteryresult/main/"
-                   + quote(files[0].name))
-            lines.append(f"📥 xlsx 报告下载: {url}")
-    except Exception:
-        pass
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from mystery.services.scan_notify import (
+            detail_url, find_latest_daily_excel, report_url)
+        lines.append(f"🔗 报告详情: {detail_url(int(job_id))}")
+        daily = find_latest_daily_excel(report_dir=_report_dir())
+        link = report_url(daily)
+        if link:
+            lines.append(f"📥 Excel 报告下载: {link}")
+    except Exception as e:
+        print(f"[feishu_notify] 详情/下载链接跳过: {str(e)[:100]}")
     return "\n".join(lines)
 
 
@@ -191,7 +192,12 @@ def main() -> int:
         print("未配置飞书 webhook，跳过发送（消息预览）：")
         print(text)
         return 0
-    return 0 if _send(text) else 1
+    ok = _send(text)
+
+    # W122：Excel 改为 O2 静态直链（已随正文消息一起发出），不再发飞书文件消息、
+    # 不再需要自建应用凭证。保留此注释说明与 W121 方案的差异。
+
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

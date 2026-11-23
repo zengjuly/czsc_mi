@@ -346,9 +346,26 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     except BaseException as e:  # noqa: BLE001 台账只记，不改变原有退出行为
         _btl.log_finish(db_path, tid, "error", error=str(e)[:300])
         raise
+    job_id = holder[0] if holder else None
     _btl.log_finish(db_path, tid, "done",
-                    job_id=(holder[0] if holder else None),
+                    job_id=job_id,
                     n_results=(nres[0] if nres else 0))
+    # W122：后台扫描成功完成 → 飞书通知（详情链接 + O2 Excel 下载直链）。
+    # 通知失败绝不影响扫描结果（内部已吞异常，此处再包一层双保险）。
+    if rc == 0 and job_id:
+        try:
+            from ..services.scan_notify import notify_scan_result
+            _kind = "全市场" if getattr(args, "market", False) else (
+                "自选" if getattr(args, "watchlist", False) else "板块")
+            _r = notify_scan_result(
+                int(job_id),
+                title=f"📊 后台扫描完成（{_kind}）",
+                n_ok=(nres[0] if nres else None),
+            )
+            print(f"[W122] 飞书通知: text={_r.get('text_ok')} "
+                  f"report={_r.get('report_url') or '无'}", flush=True)
+        except Exception as e:  # noqa: BLE001 通知失败不影响扫描
+            print(f"[W122] 飞书通知跳过: {str(e)[:120]}", file=sys.stderr)
     return rc
 
 
