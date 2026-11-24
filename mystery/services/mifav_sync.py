@@ -252,11 +252,42 @@ def sync_to_repo(cfg: Dict[str, Any], dry_run: bool = False,
             "error": f"push 失败: {push_err}"}
 
 
+class _SyncLock:
+    """W149 跨进程互斥：让「改后立即同步」与每小时 cron 串行，避免并发 push 冲突。
+
+    用 /tmp 下的 flock 文件按 instance 区分；拿不到 fcntl 的平台退化为无锁。
+    """
+    def __init__(self, instance: str):
+        self.path = os.path.join("/tmp", f"mifav_sync_{instance or 'default'}.lock")
+        self.fh = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+            self.fh = open(self.path, "a+")
+            fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX)
+        except Exception:  # noqa: BLE001
+            self.fh = None
+        return self
+
+    def __exit__(self, *_exc):
+        if self.fh is not None:
+            try:
+                import fcntl
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+            finally:
+                self.fh.close()
+                self.fh = None
+        return False
+
+
 def cmd_mifav_sync(args) -> int:
     """CLI: czsc-mi mifav-sync"""
     cfg = load_sync_config(getattr(args, "config", None))
-    result = sync_to_repo(cfg, dry_run=getattr(args, "dry_run", False),
-                          instance=getattr(args, "instance", None))
+    inst = getattr(args, "instance", None) or os.environ.get("MI_FAV_INSTANCE") or ""
+    with _SyncLock(inst):
+        result = sync_to_repo(cfg, dry_run=getattr(args, "dry_run", False),
+                              instance=getattr(args, "instance", None))
     if not result.get("ok"):
         print(f"[mifav-sync] 失败: {result.get('error')}", file=sys.stderr)
         return 1
@@ -274,5 +305,6 @@ def register(subparsers) -> None:
     p.add_argument("--config", help="同步清单路径（默认 config/mifav_sync.yaml）")
     p.add_argument("--dry-run", action="store_true", help="只预览变更，不写仓库")
     p.add_argument("--instance", help="覆盖 MI_FAV_INSTANCE（调试用）")
+    p.add_argument("--reason", default="", help="触发来源标注（仅日志，W149）")
     p.add_argument("--json", action="store_true", help="输出结构化 JSON")
     p.set_defaults(func=cmd_mifav_sync)

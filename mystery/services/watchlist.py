@@ -75,7 +75,7 @@ def _load_items() -> List[Dict]:
     """读 watchlist.json → 对象列表。旧字符串数组自动升级为 manual 并写回。"""
     if not os.path.exists(_DEFAULT_WATCHLIST):
         items = _default_items()
-        _write_items(items)
+        _write_items(items, notify=False)  # W149: 读时初始化，不触发同步
         return items
     try:
         with open(_DEFAULT_WATCHLIST, encoding='utf-8') as f:
@@ -95,7 +95,7 @@ def _load_items() -> List[Dict]:
                 continue
             items.append({"symbol": sym, "name": "", "source": "manual",
                           "source_file": "", "added_at": _today(), "held": False})
-        _write_items(items)
+        _write_items(items, notify=False)  # W149: 读时升级，不触发同步
         return items
     items = []
     for it in raw:
@@ -105,10 +105,18 @@ def _load_items() -> List[Dict]:
     return items
 
 
-def _write_items(items: List[Dict]) -> None:
+def _write_items(items: List[Dict], notify: bool = True) -> None:
     os.makedirs(os.path.dirname(_DEFAULT_WATCHLIST), exist_ok=True)
     with open(_DEFAULT_WATCHLIST, 'w', encoding='utf-8') as f:
         json.dump(items, f, ensure_ascii=False, indent=1)
+    # W149: 用户显式修改自选股后异步触发 mi_fav 同步（改后立即 commit+push）。
+    # 读时升级写回传 notify=False，避免首次加载误推默认 6 只覆盖远端真相源。
+    if notify:
+        try:
+            from .mifav_autosync import maybe_trigger
+            maybe_trigger(_DEFAULT_WATCHLIST, reason="watchlist_changed")
+        except Exception as _e:  # noqa: BLE001
+            logger.debug(f"mifav autosync hook 不可用（已忽略）: {_e}")
 
 
 def load_watchlist_items() -> List[Dict]:
