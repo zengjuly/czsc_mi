@@ -125,6 +125,34 @@ if [ "${RUN_MARKET_SCAN:-0}" = "1" ]; then
   czsc-mi scan --limit "${SCAN_LIMIT:-100}"
 fi
 
+# W156 定制观测条件检测：评估启用规则（MA/MACD/BIAS + AND/OR），命中且当日首次
+# 时飞书通知（附条件与观测理由）。默认开（RUN_WATCH_CHECK=0 关闭）；不阻塞主流程。
+WATCH_OK=skip
+if [ "${RUN_WATCH_CHECK:-1}" = "1" ]; then
+  echo "[daily_pipeline] 5.5/5 定制观测条件检测（watch check）..."
+  WATCH_LOG="$(dirname "${STATUS_JSON}")/watch_check_$(date '+%F').log"
+  if timeout "${WATCH_CHECK_TIMEOUT:-600}" czsc-mi watch check > "${WATCH_LOG}" 2>&1; then
+    WATCH_OK=ok
+    grep -E "命中|成立|通知|检测" "${WATCH_LOG}" | tail -20 | sed 's/^/[watch] /' || true
+  else
+    WATCH_OK=fail
+    echo "[daily_pipeline] ⚠️ watch check 失败/超时（不阻塞主流程），日志: ${WATCH_LOG}"
+  fi
+  # 回写 watch_check 字段供 Web/飞书观测（与主 STATUS_JSON 同一文件）
+  if [ -f "${STATUS_JSON}" ]; then
+    "${VENV:-$VENV_BASE}/bin/python" - "${STATUS_JSON}" "${WATCH_OK}" <<'PYEOF' 2>/dev/null || true
+import json, sys
+p, val = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(open(p, encoding="utf-8"))
+    d["watch_check"] = val
+    json.dump(d, open(p, "w", encoding="utf-8"), ensure_ascii=False)
+except Exception:
+    pass
+PYEOF
+  fi
+fi
+
 # W101 定时清理历史数据（默认随管线每日跑，失败不阻塞主流程）。
 # 放在扫描之后：确保只清理"已完成"的旧 job，刚写的 job 在保留期内不会被删。
 # 策略 env：MYSTERY_CLEAN_SCAN_DAYS(30)/REPLAY_DAYS(180)/CACHE_DAYS(30)/
