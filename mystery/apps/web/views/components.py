@@ -445,51 +445,112 @@ def merged_ledger_rows(logs, jobs, limit: int = 30) -> list:
     return rows[:max(1, int(limit))]
 
 
+def merged_ledger_html(rows, at_tok: str = "", excel_resolver=None) -> str:
+    """W147：把合并台账行渲染成真正的 HTML ``<table>``（纯函数，便于单测）。
+
+    W143 原实现用 st.columns + st.caption 一行行拼出「伪表格」：详情是 markdown
+    小链接、Excel 是列内小按钮，视觉上没有表格形态，也没有表格内的链接列。本函数
+    改为输出标准 HTML 表格，末两列是可点击链接：
+
+      * 报告详情↗ → ``?scan_job=ID&at=TOKEN``（新标签页直达结果详情）；
+      * Excel下载  → ``excel_resolver(jid)`` 返回 (url, label)；缺省回退详情页。
+
+    参数 ``excel_resolver`` 为纯函数 ``(jid:int) -> (url:str, label:str) | None``，
+    由渲染层注入（查落盘报告决定静态直链 or 详情页），便于离线单测。
+    """
+    import html as _html
+    from urllib.parse import quote
+
+    heads = ["任务", "状态", "交易日", "范围", "成功", "失败",
+             "耗时", "启动时间", "报告详情", "Excel下载"]
+
+    def _detail_url(jid):
+        q = f"scan_job={int(jid)}"
+        if at_tok:
+            q += f"&at={quote(str(at_tok), safe='')}"
+        return "?" + q
+
+    ths = "".join(
+        f'<th style="padding:6px 8px;border:1px solid rgba(128,128,128,.35);'
+        f'background:rgba(128,128,128,.12);text-align:left;white-space:nowrap;">'
+        f'{_html.escape(h)}</th>' for h in heads)
+
+    body = []
+    for r in rows:
+        jid = r.get("job_id") if r.get("has_result") else None
+        task = _html.escape(str(r.get("task") or "—"))
+        if r.get("note"):
+            task += ('<br><small style="color:#e8912d">⚠ '
+                     + _html.escape(str(r["note"])[:22]) + '</small>')
+        vals = [task,
+                _html.escape(str(r.get("status") or "—")),
+                _html.escape(str(r.get("date") or "—")),
+                _html.escape(str(r.get("scope") or "—")),
+                _html.escape(str(r.get("ok") if r.get("ok") is not None else "—")),
+                _html.escape(str(r.get("fail") if r.get("fail") is not None else "—")),
+                _html.escape(str(r.get("elapsed") or "—")),
+                _html.escape(str(r.get("started") or "—"))]
+        td_style = ('padding:6px 8px;border:1px solid rgba(128,128,128,.25);'
+                    'white-space:nowrap;')
+        tds = "".join(f'<td style="{td_style}">{v}</td>' for v in vals)
+
+        if jid:
+            durl = _html.escape(_detail_url(jid), quote=True)
+            cell_detail = (f'<a href="{durl}" target="_blank" '
+                           f'title="新标签页打开扫描报告详情">报告详情↗</a>')
+        else:
+            cell_detail = "—"
+
+        if jid:
+            resolved = excel_resolver(int(jid)) if excel_resolver else None
+            if resolved:
+                eurl, elabel = resolved
+            else:
+                eurl, elabel = _detail_url(jid), "生成Excel↗"
+            eurl = _html.escape(eurl, quote=True)
+            extra = ' download' if eurl.lower().endswith('.xlsx') else ' target="_blank"'
+            cell_excel = (f'<a href="{eurl}"{extra} '
+                          f'title="下载扫描报告Excel">{_html.escape(str(elabel))}</a>')
+        else:
+            cell_excel = "—"
+
+        body.append(
+            '<tr>' + tds +
+            f'<td style="{td_style}">{cell_detail}</td>'
+            f'<td style="{td_style}">{cell_excel}</td></tr>')
+
+    return ('<div style="overflow-x:auto;">'
+            '<table style="width:100%;border-collapse:collapse;font-size:0.85rem;">'
+            f'<thead><tr>{ths}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+            '</div>')
+
+
 def _render_merged_ledger(logs, jobs, limit: int = 30):
-    """渲染 W143 统一台账表格（状态 + 扫描维度 + 详情↗ + Excel 下载）。"""
+    """渲染 W147 统一台账：真正的 HTML 表格（含详情/Excel 两个链接列）。"""
     from mystery.apps.web.auth import make_auth_token
-    from .scan import job_detail_url, _job_excel_bytes
+    from .scan import _report_path_of
 
     rows = merged_ledger_rows(logs, jobs, limit=limit)
     if not rows:
         st.caption("暂无任务记录（前台/后台扫描后出现）")
         return
     at_tok = make_auth_token()
-    widths = [0.9, 1.0, 0.85, 0.85, 0.5, 0.5, 0.6, 1.2, 0.7, 0.7]
-    heads = ["任务", "状态", "交易日", "范围", "成功", "失败",
-             "耗时", "启动时间", "详情", "Excel"]
-    for col, txt in zip(st.columns(widths), heads):
-        col.markdown(f"**{txt}**")
-    st.divider()
-    for r in rows:
-        cells = st.columns(widths)
-        vals = [r["task"], r["status"], r["date"], r["scope"],
-                str(r["ok"]), str(r["fail"]), r["elapsed"], r["started"]]
-        for col, txt in zip(cells[:8], vals):
-            col.caption(txt)
-        if r["note"]:
-            cells[0].caption(f"⚠ {r['note'][:18]}")
-        jid = r["job_id"] if r["has_result"] else None
-        with cells[8]:
-            if jid:
-                st.markdown(
-                    f'<a href="{job_detail_url(int(jid), at_tok)}" target="_blank">详情↗</a>',
-                    unsafe_allow_html=True)
-            else:
-                st.caption("—")
-        with cells[9]:
-            if jid:
-                data, fname = _job_excel_bytes(int(jid))
-                if data is not None:
-                    st.download_button(
-                        "⬇", data=data,
-                        file_name=fname or f"扫描报告_job{jid}.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        key=f"w143_xlsx_{r['key']}", width="stretch")
-                else:
-                    st.caption("无报告")
-            else:
-                st.caption("—")
+
+    def _excel_resolver(jid: int):
+        """优先落盘报告的静态直链（/reports/）；无落盘则回退详情页现场生成。"""
+        path = _report_path_of(int(jid))
+        if path:
+            import os
+            from urllib.parse import quote
+            return f"/reports/{quote(os.path.basename(path))}", "Excel⬇"
+        from urllib.parse import quote
+        q = f"scan_job={int(jid)}"
+        if at_tok:
+            q += f"&at={quote(str(at_tok), safe='')}"
+        return "?" + q, "生成Excel↗"
+
+    st.markdown(merged_ledger_html(rows, at_tok, _excel_resolver),
+                unsafe_allow_html=True)
 
 
 def _render_bg_tasks():
