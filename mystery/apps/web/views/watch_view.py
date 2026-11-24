@@ -19,6 +19,33 @@ def _db():
     return MysteryDB()
 
 
+# ---------- 股票代码选择（与「添加自选股」输入框一致：名称/代码/拼音首字母联想） ----------
+def _stock_pick(label: str, key: str, default_code: str = "") -> tuple:
+    """全市场股票 selectbox，选项「名称（代码） · 首字母」。
+
+    复用自选股页同一套选项源（components._stock_pick_options，带 W104 拼音后缀），
+    Streamlit selectbox 大小写不敏感子串过滤 → 输入 gzmt 命中贵州茅台、输入
+    600519 命中代码。返回 (symbol, name)；default_code 用于编辑时预选。
+    """
+    from mystery.core.pinyin import parse_option as _parse_option
+    from mystery.apps.web.views.components import _stock_pick_options
+
+    options = list(_stock_pick_options())
+    default_idx = 0
+    if default_code:
+        for i, opt in enumerate(options):
+            if _parse_option(opt)[0] == default_code:
+                default_idx = i
+                break
+        else:
+            # 规则里存的代码不在全市场列表（退市/自定义）→ 追加候选，避免丢失
+            options.insert(0, f"未知（{default_code}）")
+            default_idx = 0
+    pick = st.selectbox(label, options, index=default_idx, key=key)
+    code, name = _parse_option(pick)
+    return code, name
+
+
 _METRICS = ["ma", "macd", "bias"]
 _PERIODS = ["daily", "weekly", "30m", "60m"]
 _MA_OPS = ["above", "below", "golden", "death"]
@@ -107,7 +134,9 @@ def view_watch_rules_page():
                "条件成立时飞书通知并附上条件与观测理由。每日每规则首次成立通知一次。")
 
     with st.expander("➕ 新增观测规则", expanded=False):
-        symbol = st.text_input("股票代码（如 sh600519）", key="wr_symbol")
+        # W158：与「添加自选股」一致的选择器——支持名称/代码/拼音首字母联想
+        symbol, stock_name = _stock_pick("选择股票（输入名称/代码/拼音，如 gzmt）", key="wr_symbol_pick")
+        st.caption(f"已选：{stock_name or '—'}（{symbol or '—'}）")
         name = st.text_input("规则名称", key="wr_name")
         logic = st.radio("条件关系", ["AND", "OR"], horizontal=True, key="wr_logic")
         reason = st.text_area("观测理由（随通知发出）", key="wr_reason", height=60)
@@ -119,12 +148,12 @@ def view_watch_rules_page():
             st.markdown(f"**条件 {i+1}**")
             conds.append(_cond_editor(f"wr_c{i}"))
         if st.button("保存规则", type="primary", key="wr_save"):
-            if not symbol.strip():
-                st.warning("请填股票代码")
+            if not symbol:
+                st.warning("请选择股票")
             else:
-                rid = db.add_rule(symbol.strip(), name.strip(), logic, reason.strip(),
+                rid = db.add_rule(symbol, name.strip(), logic, reason.strip(),
                                   enabled, notify, conds)
-                st.success(f"已保存规则 #{rid}")
+                st.success(f"已保存规则 #{rid}（{stock_name or symbol}）")
                 st.rerun()
 
     st.subheader("规则列表")
@@ -148,6 +177,9 @@ def view_watch_rules_page():
                 db.delete_rule(r["id"])
                 st.rerun()
             if st.session_state.get(f"wr_editing_{r['id']}"):
+                # W158：编辑同样用带拼音联想的选择器，默认预选当前股票
+                new_symbol, _new_sn = _stock_pick("修改股票", key=f"wr_es_{r['id']}",
+                                                  default_code=r["symbol"])
                 new_name = st.text_input("名称", value=r["name"], key=f"wr_en_{r['id']}")
                 new_reason = st.text_area("观测理由", value=r["reason"], key=f"wr_er_{r['id']}")
                 new_logic = st.radio("关系", ["AND", "OR"],
@@ -155,7 +187,8 @@ def view_watch_rules_page():
                                      key=f"wr_el_{r['id']}")
                 e1, e2 = st.columns(2)
                 if e1.button("保存修改", key=f"wr_us_{r['id']}"):
-                    db.update_rule(r["id"], name=new_name, reason=new_reason, logic=new_logic)
+                    db.update_rule(r["id"], symbol=new_symbol, name=new_name,
+                                   reason=new_reason, logic=new_logic)
                     st.session_state.pop(f"wr_editing_{r['id']}", None)
                     st.rerun()
                 if e2.button("取消", key=f"wr_uc_{r['id']}"):
