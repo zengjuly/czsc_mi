@@ -2,7 +2,8 @@
 """守卫：daily_pipeline.sh 必含 W156 watch check 步骤，且不阻塞主流程。"""
 from pathlib import Path
 
-ROOT = Path("/home/ai/ai_runner/stock/czsc_mi")
+# 从测试文件自身位置推导仓库根（tests/ 的上一级），兼容 zz/O1/O2/ALT 任意布局
+ROOT = Path(__file__).resolve().parents[1]
 PIPE = ROOT / "scripts" / "daily_pipeline.sh"
 
 def test_pipeline_has_watch_check():
