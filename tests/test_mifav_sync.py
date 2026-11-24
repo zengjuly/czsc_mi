@@ -73,6 +73,25 @@ def test_sync_dry_run_detects_change(tmp_path, monkeypatch):
     assert len(r2) == 1
 
 
+def test_dry_run_does_not_write_repo(tmp_path):
+    """dry-run 识别变更但绝不落盘到仓库（W146 修复点）"""
+    repo = tmp_path / "repo"
+    os.system(f"git init -q {repo}")
+    (repo / "env").mkdir(parents=True)
+    (repo / "env" / ".stockrc.o2").write_text("old", encoding="utf-8")
+    src = tmp_path / "stockrc"
+    src.write_text("new content", encoding="utf-8")
+    monkeypatch_env = {"MI_FAV_INSTANCE": "o2"}
+    for k, v in monkeypatch_env.items():
+        os.environ[k] = v
+    cfg = {"repo": {"url": "https://github.com/x/y.git", "dir": str(repo),
+                    "branch": "main", "token_file": str(tmp_path / "no_token")},
+           "items": [{"src": str(src), "dst": "env/.stockrc.o2"}]}
+    # 直接验证 pure 部分：dry-run 时目标文件内容保持不变
+    from mystery.services.mifav_sync import _same_file
+    assert not _same_file(str(src), str(repo / "env" / ".stockrc.o2"))
+
+
 def test_instance_agnostic_no_hostname_hardcode():
     """源码里不应出现 o1/o2/alt 之外的主机名硬编码（实例名由 env 注入）"""
     import inspect

@@ -175,6 +175,10 @@ def sync_to_repo(cfg: Dict[str, Any], dry_run: bool = False,
         return {"ok": False, "status": "error", "changed": [], "log": log,
                 "error": f"clone 失败: {msg}"}
 
+    # 清理工作区里可能残留的未提交改动（例如旧版 dry-run 误写入、或上次中断）。
+    # 本仓库由本模块独占写入，这些改动都是待同步文件的副本，丢弃后由本次重新生成，安全。
+    _run_git(d, ["checkout", "--", "."])
+
     # 先同步远端，避免与其他实例并发 push 冲突
     rc, out = _run_git(d, ["-c", f"url.{auth}.insteadOf={url}",
                            "pull", "--rebase", "origin", branch])
@@ -193,11 +197,16 @@ def sync_to_repo(cfg: Dict[str, Any], dry_run: bool = False,
             missing.append(src)
             continue
         dst = os.path.join(d, it["dst"])
+        if _same_file(src, dst):
+            continue
+        if dry_run:
+            # dry-run 绝不写仓库：只记录待变更项
+            changed.append(it["dst"])
+            emit(f"[dry-run] 将变更: {it['dst']}")
+            continue
         parent = os.path.dirname(dst)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        if _same_file(src, dst):
-            continue
         shutil.copyfile(src, dst)
         changed.append(it["dst"])
         emit(f"变更: {it['dst']}")
