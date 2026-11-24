@@ -92,7 +92,9 @@ def sync_after_change(db, reason: str = "watch_rule_changed") -> bool:
             return False
         # 未配置实例（非部署环境）时 maybe_trigger 会自行跳过，无需额外判断
         from . import mifav_autosync
-        return bool(mifav_autosync.maybe_trigger(p, reason=reason))
+        # 独立 state_key，避免与同目录 watchlist 共用防抖状态
+        return bool(mifav_autosync.maybe_trigger(p, reason=reason,
+                                                state_key="watch_rules"))
     except Exception as e:  # noqa: BLE001
         logger.debug(f"[watch-sync] 触发同步异常（已忽略）: {e}")
         return False

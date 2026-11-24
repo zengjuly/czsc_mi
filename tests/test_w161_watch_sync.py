@@ -74,11 +74,11 @@ def test_write_rules_file_and_trigger(monkeypatch, tmp_path):
 
     calls = []
     monkeypatch.setattr("mystery.services.mifav_autosync.maybe_trigger",
-                        lambda p, reason="": calls.append((p, reason)) or True)
+                        lambda p, reason="", state_key="": calls.append((p, reason, state_key)) or True)
 
     triggered = watch_sync.sync_after_change(db, reason="watch_rule_added")
     assert triggered is True
-    assert calls == [(out, "watch_rule_added")]
+    assert calls == [(out, "watch_rule_added", "watch_rules")]
     saved = json.loads(open(out, encoding="utf-8").read())
     assert saved["kind"] == "czsc_mi_watch_rules" and saved["count"] == 2
 
@@ -91,6 +91,6 @@ def test_sync_no_instance_still_writes_file(monkeypatch, tmp_path):
     monkeypatch.setenv("MI_FAV_WATCH_RULES", out)
     monkeypatch.setenv("MI_FAV_INSTANCE", "")
     monkeypatch.setattr("mystery.services.mifav_autosync.maybe_trigger",
-                        lambda p, reason="": False)
+                        lambda p, reason="", state_key="": False)
     assert watch_sync.sync_after_change(db) is False
     assert json.loads(open(out, encoding="utf-8").read())["count"] == 2

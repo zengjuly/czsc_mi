@@ -110,7 +110,8 @@ def _cmd_watch_sync(args):
                          ensure_ascii=False))
         if getattr(args, "push", False):
             from ..services import mifav_autosync
-            mifav_autosync.maybe_trigger(path, reason="watch_sync_export")
+            mifav_autosync.maybe_trigger(path, reason="watch_sync_export",
+                                        state_key="watch_rules")
     elif a == "import":
         path = getattr(args, "infile", None) or watch_sync.rules_file_path()
         res = watch_sync.import_rules_file(db, path, mode=getattr(args, "mode", "replace"))

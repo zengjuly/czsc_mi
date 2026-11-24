@@ -107,9 +107,14 @@ def _log_path() -> str:
     return p
 
 
-def _state_path(watchlist_path: str) -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(watchlist_path)),
-                        ".mifav_autosync_state.json")
+def _state_path(watchlist_path: str, state_key: str = "") -> str:
+    """防抖状态文件。默认沿用目录级文件名（watchlist 历史行为不变）；
+    W161 观测规则传 state_key="watch_rules"，避免与同目录的 watchlist
+    共用 state 导致两者 hash 互相覆盖、触发判断错乱。"""
+    name = ".mifav_autosync_state.json"
+    if state_key:
+        name = f".mifav_autosync_state.{state_key}.json"
+    return os.path.join(os.path.dirname(os.path.abspath(watchlist_path)), name)
 
 
 def _fingerprint(watchlist_path: str) -> str:
@@ -135,7 +140,7 @@ def _write_state(path: str, state: dict) -> None:
         pass
 
 
-def maybe_trigger(watchlist_path: str, reason: str = "") -> bool:
+def maybe_trigger(watchlist_path: str, reason: str = "", state_key: str = "") -> bool:
     """自选股写盘后调用。返回是否真的拉起了一个后台同步进程。
 
     永不抛异常——调用方（watchlist 写盘主流程）完全无感。
@@ -156,7 +161,7 @@ def maybe_trigger(watchlist_path: str, reason: str = "") -> bool:
         fp = _fingerprint(watchlist_path)
         if not fp:
             return False
-        state_path = _state_path(watchlist_path)
+        state_path = _state_path(watchlist_path, state_key)
         state = _read_state(state_path)
         if state.get("hash") == fp:
             return False
