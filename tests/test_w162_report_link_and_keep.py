@@ -81,7 +81,8 @@ def test_ledger_excel_links_to_daily_report(monkeypatch, tmp_path):
     html = C.merged_ledger_html([_row()], at_tok="tok", excel_resolver=_resolver)
     href = _excel_resolver_from_html(html)
     assert href is not None and href.startswith("/reports/"), href
-    assert "每日股票分析报告" in href
+    from urllib.parse import unquote
+    assert "每日股票分析报告" in unquote(href)
     assert "scan_job=" not in href, "Excel 列不应回退到报告详情页"
     assert " download" in html, "静态 xlsx 直链应带 download 属性"
 
