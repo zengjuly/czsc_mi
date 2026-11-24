@@ -979,8 +979,12 @@ _SLIM_SCALARS = ("symbol", "name", "trade_date", "price", "score", "advice",
                  "true_resonance", "turnover_20", "price_pos", "chip_low",
                  "chip_low_unknown", "chip_quiet", "vap_atr_break", "is_index",
                  "bars_fingerprint", "data_source", "labels", "stage",
-                 "high_120")
-_SLIM_OBJECTS = ("wave3", "wave3_portfolio", "accumulation", "index_analysis")
+                 "high_120",
+                 # W159: 5周线状态，报告详情表格 _five_week_cell 需要该标量
+                 "above_5w")
+_SLIM_OBJECTS = ("wave3", "wave3_portfolio", "accumulation", "index_analysis",
+                 # W159: 分钟 MACD（30m/60m），报告详情 _macd_state_cell 需要该对象
+                 "macd")
 _SLIM_MYSTERY = ("signal", "resonance", "checklist8", "stage", "vap_atr",
                  "main_wave", "platform", "technical")
 _SLIM_CANDLE = ("summary_daily", "summary_weekly", "focus",
@@ -1024,7 +1028,13 @@ def _compact_row(t: tuple) -> Dict[str, Any]:
         i += 1
         if v is None:
             continue
-        d[k] = _maybe_json(v) if k == "labels" else v
+        # W159: json_extract 把布尔 above_5w 还原为 int 1/0，而
+        # _five_week_cell 用 `is True`/`is False` 判断，必须转回 bool，
+        # 否则即使字段进了白名单仍显示 '—'。
+        if k == "above_5w":
+            d[k] = bool(v)
+        else:
+            d[k] = _maybe_json(v) if k == "labels" else v
     for k in _SLIM_OBJECTS:
         v = t[i]
         i += 1
