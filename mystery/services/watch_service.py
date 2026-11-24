@@ -16,6 +16,9 @@ from datetime import date
 import logging
 from typing import Any, Dict, List, Optional
 
+import pandas as pd
+
+from ..adapters import codes as _codes
 from . import feishu
 from .watch_engine import evaluate_rule
 
@@ -24,11 +27,63 @@ logger = logging.getLogger(__name__)
 _VALID_PERIODS = ("daily", "weekly", "30m", "60m")
 
 
+def _minute_df(db, symbol: str, period: str):
+    """W160：从分钟K线表 stock_kline_min30 读取 30m/60m，返回英文列 DataFrame。
+
+    分钟K线与日线不同库表：code 用内部格式（600150.SH）、列名为 dt，
+    而 db.load_kline 只查 stock_kline_data（code 为 sh.600150、列名为 date）。
+    直接用当前 db 的连接读，既不引入 Min30Repo 建表副作用，也保证多实例库一致。
+    """
+    conn = db._connect()
+    try:
+        rows = conn.execute(
+            "SELECT dt, close FROM stock_kline_min30 "
+            "WHERE code=? AND period=? ORDER BY dt", (symbol, period)).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return None
+    return pd.DataFrame({"date": [r[0] for r in rows],
+                         "close": [r[1] for r in rows]})
+
+
+def _weekly_from_daily(daily):
+    """W160：weekly 表缺该票时，由日 K 按自然周重采样出 MA5周样本。"""
+    if daily is None or len(daily) == 0 or "date" not in daily.columns:
+        return None
+    try:
+        d = daily.copy()
+        d["date"] = pd.to_datetime(d["date"])
+        d = d.set_index("date").sort_index()
+        w = d["close"].resample("W-FRI").last().dropna()
+        return pd.DataFrame({"date": [x.strftime("%Y-%m-%d") for x in w.index],
+                             "close": w.tolist()})
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[watch] 周线重采样失败: {str(e)[:80]}")
+        return None
+
+
 def _bars(db, symbol: str, period: str):
+    """W160：按周期正确取数（修正原实现直接用原始 symbol 查库导致恒空）。
+
+    - daily/weekly：stock_kline_data 的 code 为 ``sh.600150``（db_code_of 格式），
+      原始规则 symbol 为 ``600150.SH`` / ``sh600150``，必须归一化再查。
+    - 30m/60m：数据在 stock_kline_min30 表，需走 Min30Repo（内部 code 格式）。
+    - weekly 缺该票时由 daily 重采样兜底，避免"无K线"误报。
+    """
     if period not in _VALID_PERIODS:
         return None
     try:
-        return db.load_kline(symbol, period=period)
+        internal = _codes.normalize_symbol(symbol)  # 600150.SH / sh600150 → 600150.SH
+        if period in ("30m", "60m"):
+            return _minute_df(db, internal, period)
+        db_code = _codes.db_code_of(symbol)  # → sh.600150
+        df = db.load_kline(db_code, period=period)
+        if period == "weekly" and (df is None or len(df) == 0):
+            # 日线重采样兜底：部分票无独立 weekly 表记录
+            daily = db.load_kline(db_code, period="daily")
+            df = _weekly_from_daily(daily)
+        return df
     except Exception as e:
         logger.warning(f"[watch] 取K线失败 {symbol}/{period}: {str(e)[:80]}")
         return None
