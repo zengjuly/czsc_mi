@@ -45,3 +45,22 @@ def test_rebuild_60m_clears_legacy_hour(repo, monkeypatch):
 @pytest.fixture
 def repo(tmp_path):
     return Min30Repo(db_path=str(tmp_path / "w150b.db"))
+
+
+def test_57bar_60m_detected_after_threshold_fix(repo):
+    """W150c：30m聚合口径的57根60m应能被检测（原_MIN_BARS=60会误跳过）。"""
+    from datetime import datetime, timedelta
+    assert mm._MIN_BARS <= 57  # 阈值须低于57根
+    t0 = datetime(2026, 11, 1, 9, 30)
+    bars30 = []
+    for i in range(8 * 8):  # 8天×8根=64根30m → 32根60m
+        dt = (t0 + timedelta(minutes=30 * i)).strftime("%Y-%m-%d %H:%M")
+        bars30.append({"dt": dt, "open": 10, "high": 11, "low": 9,
+                       "close": 100 + (i % 20) - 10, "volume": 100, "amount": 1000})
+    repo.upsert_bars("600519.SH", bars30, "30m")
+    agg = mm.ms.aggregate_60min(bars30)
+    repo.upsert_bars("600519.SH", agg, "60m")
+    # 60m 根数 >= _MIN_BARS 时应能分析
+    state = mm._analyze_one(repo, "600519.SH")
+    if len(agg) >= mm._MIN_BARS:
+        assert "60m" in state

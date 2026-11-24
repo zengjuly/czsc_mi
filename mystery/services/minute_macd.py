@@ -27,7 +27,7 @@ from ..store._repos.min30_repo import Min30Repo
 
 logger = logging.getLogger(__name__)
 
-_MIN_BARS = 60  # MACD 最少根数（<60 跳过，避免预热不足误报）
+_MIN_BARS = 40  # MACD 最少根数（W150c：40根足够12/26/9预热+判断；原60过高致30m聚合的57根60m被跳过）
 
 
 def _name_of(symbol: str, db=None) -> str:
