@@ -952,6 +952,9 @@ def _cmd_minute_macd(args: argparse.Namespace) -> int:
     if action == "sync":
         result = mm.sync_watchlist_min30()
         print(json.dumps(result, ensure_ascii=False, default=str))
+    elif action == "rebuild":
+        result = mm.rebuild_history(limit=getattr(args, "limit", None))
+        print(json.dumps(result, ensure_ascii=False, default=str))
     elif action == "detect":
         result = mm.detect_crosses(first_run_all=not getattr(args, "no_first_all", False))
         # 只输出变更事件（详情不打印，避免刷屏）
@@ -1224,6 +1227,9 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("minute-macd", help="W103：自选股30min K线同步 + 30/60min MACD金叉死叉监控（Hermes通知）")
     msub = p.add_subparsers(dest="mm_action")
     msub.add_parser("sync", help="同步自选股30min K线（最近20天，增量）")
+    prb = msub.add_parser("rebuild", help="W150：清洗历史污染，全量覆盖自选股30/60m K线")
+    prb.add_argument("--limit", type=int, default=None,
+                     help="重拉根数（默认 MYSTERY_MIN30_BAR_LIMIT=200，约25天）")
     pd = msub.add_parser("detect", help="检测MACD金叉死叉变更并通知")
     pd.add_argument("--no-first-all", action="store_true",
                     help="首次运行不全部上报（默认首次全报建基线）")

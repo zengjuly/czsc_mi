@@ -41,7 +41,7 @@ def _num(v) -> Optional[float]:
         return None
 
 
-def fetch_minute_bars(symbol: str, freq: str = "minute30") -> List[Dict]:
+def fetch_minute_bars(symbol: str, freq: str = "minute30", limit: Optional[int] = None) -> List[Dict]:
     """拉某票分钟K线，返回 [{dt,open,high,low,close,volume,amount}] 升序。
 
     freq: 'minute30'（30分钟）或 'hour'（60分钟）。当前只用 minute30，
@@ -51,7 +51,7 @@ def fetch_minute_bars(symbol: str, freq: str = "minute30") -> List[Dict]:
     url = f"{_TDX_WEB}/api/kline-history"
     try:
         r = requests.get(url, params={"code": code, "type": freq,
-                                      "limit": _BAR_LIMIT}, timeout=_TIMEOUT)
+                                      "limit": limit if limit is not None else _BAR_LIMIT}, timeout=_TIMEOUT)
         r.raise_for_status()
         payload = r.json()
     except Exception as e:

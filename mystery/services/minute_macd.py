@@ -42,6 +42,11 @@ def _name_of(symbol: str, db=None) -> str:
 
 _MIN30_WORKERS = int(os.environ.get("MYSTERY_MIN30_WORKERS", "8"))
 
+# W150：回写窗口——每次同步用 API 最新值覆盖最近 N 根 bar，根治盘中
+# 未收盘快照被固化后永不修正的问题（O2/ALT 通知数值不一致的根因）。
+# 30m 一天约8根，16根≈2天；60m 由30m聚合同理。可用环境变量调整。
+_REWRITE_TAIL = int(os.environ.get("MYSTERY_MIN30_REWRITE_TAIL", "16"))
+
 
 def _sync_one(repo: "Min30Repo", code: str) -> tuple:
     """同步单只自选股：拉 1 次 30m → 本地聚合 60m → 增量写两表。
@@ -61,17 +66,20 @@ def _sync_one(repo: "Min30Repo", code: str) -> tuple:
     bars30 = ms.fetch_minute_bars(code, "minute30")
     if not bars30:
         return False, 0
-    # 30m 增量写
-    last30 = repo.last_dt(code, "30m")
-    inc30 = [b for b in bars30 if not last30 or b["dt"] > last30]
-    written += repo.upsert_bars(code, inc30, "30m")
+    # W150：增量 + 回写最近 N 根。
+    # 纯增量（只写 dt > last_dt）会把盘中未收盘快照永久固化：该 bar 的 dt
+    # 已不大于 last_dt，收盘后的定稿值再也不会写回，导致 MACD 数值漂移、
+    # 多机通知不一致。这里始终用 API 当前值覆盖最近 _REWRITE_TAIL 根，
+    # 保证收盘后一轮同步即把半成品刷新为定稿值。upsert 用 INSERT OR REPLACE，
+    # 同 dt 覆盖安全，且窗口外历史不动，成本可控（每票每轮多写 <=16 行）。
+    tail30 = bars30[-_REWRITE_TAIL:]
+    written += repo.upsert_bars(code, tail30, "30m")
     got_any = True
     # 60m：由完整 30m（未裁剪）聚合，保证 ~100 根 > MACD 所需 ~80 根
     bars60 = ms.aggregate_60min(bars30)
     if bars60:
-        last60 = repo.last_dt(code, "60m")
-        inc60 = [b for b in bars60 if not last60 or b["dt"] > last60]
-        written += repo.upsert_bars(code, inc60, "60m")
+        tail60 = bars60[-_REWRITE_TAIL:]
+        written += repo.upsert_bars(code, tail60, "60m")
     return got_any, written
 
 
@@ -120,6 +128,59 @@ def sync_watchlist_min30(repo: Optional[Min30Repo] = None,
     return {"codes_total": len(codes), "ok": ok, "fail": fail,
             "bars_written": written, "bars_pruned": pruned30 + pruned60,
             "elapsed_s": round(time.time() - t0, 1), "workers": workers}
+
+
+def rebuild_history(repo: Optional[Min30Repo] = None,
+                    codes: Optional[List[str]] = None,
+                    limit: Optional[int] = None) -> Dict:
+    """W150：清洗历史污染——对全部自选股用 API 最新值全量覆盖入库。
+
+    与增量同步不同，rebuild 不依赖 last_dt 判断，直接把 tdx-web 返回的
+    最近 ``limit`` 根（默认 MYSTERY_MIN30_BAR_LIMIT）全部 upsert 覆盖，
+    用于修正历史上已固化的盘中半成品 bar。30m/60m 均重建。
+    返回结构与 sync_watchlist_min30 兼容。
+    """
+    repo = repo or Min30Repo()
+    if codes is None:
+        from . import watchlist as wl
+        codes = wl.load_watchlist()
+    ok, fail, written = 0, 0, 0
+    t0 = time.time()
+
+    def _rebuild_one(code: str) -> tuple:
+        try:
+            bars30 = ms.fetch_minute_bars(
+                code, "minute30", limit=limit) if limit else ms.fetch_minute_bars(code, "minute30")
+            if not bars30:
+                return False, 0
+            written = repo.upsert_bars(code, bars30, "30m")
+            bars60 = ms.aggregate_60min(bars30)
+            if bars60:
+                written += repo.upsert_bars(code, bars60, "60m")
+            return True, written
+        except Exception as e:  # pragma: no cover
+            logger.debug(f"[min30] rebuild {code} 失败: {str(e)[:80]}")
+            return None, 0
+
+    workers = max(1, min(_MIN30_WORKERS, len(codes) or 1))
+    if workers == 1:
+        results = [_rebuild_one(c) for c in codes]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futures = {ex.submit(_rebuild_one, c): c for c in codes}
+            results = [f.result() for f in as_completed(futures)]
+
+    for got, w in results:
+        written += w
+        if got is None:
+            fail += 1
+        elif got:
+            ok += 1
+        else:
+            fail += 1
+    return {"codes_total": len(codes), "ok": ok, "fail": fail,
+            "bars_written": written, "elapsed_s": round(time.time() - t0, 1),
+            "rebuild": True}
 
 
 def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:
