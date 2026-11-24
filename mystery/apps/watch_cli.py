@@ -10,7 +10,7 @@ import json
 import sys
 from typing import Any, Dict
 
-from ..services import watch_service
+from ..services import watch_service, watch_sync
 
 
 def _db(args):
@@ -64,6 +64,7 @@ def _cmd_watch(args):
         conds = [_cond_from_str(c) for c in (args.cond or [])]
         rid = db.add_rule(args.symbol, args.name or "", args.logic, args.reason or "",
                           not args.disabled, not args.no_notify, conds)
+        watch_sync.sync_after_change(db, reason="watch_rule_added")
         print(json.dumps({"ok": True, "id": rid, "conditions": len(conds)}, ensure_ascii=False))
     elif a == "list":
         print(json.dumps(db.list_rules(args.symbol), ensure_ascii=False, indent=2))
@@ -79,15 +80,41 @@ def _cmd_watch(args):
             fields["notify"] = args.notify == 1
         if getattr(args, "cond", None):
             fields["conditions"] = [_cond_from_str(c) for c in args.cond]
-        print(json.dumps({"ok": db.update_rule(int(args.id), **fields)}, ensure_ascii=False))
+        ok = db.update_rule(int(args.id), **fields)
+        watch_sync.sync_after_change(db, reason="watch_rule_updated")
+        print(json.dumps({"ok": ok}, ensure_ascii=False))
     elif a == "delete":
-        print(json.dumps({"ok": db.delete_rule(int(args.id))}, ensure_ascii=False))
+        ok = db.delete_rule(int(args.id))
+        watch_sync.sync_after_change(db, reason="watch_rule_deleted")
+        print(json.dumps({"ok": ok}, ensure_ascii=False))
     elif a == "check":
         res = watch_service.evaluate_all(db, symbols=[args.symbol] if args.symbol else None,
                                          notify=not args.no_notify)
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif a == "status":
         print(json.dumps(watch_service.list_rules_with_status(db), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_watch_sync(args):
+    """W161：观测规则导出/回灌（供手动双向同步与定时拉取）。"""
+    db = _db(args)
+    a = args.action
+    if a == "export":
+        path = watch_sync.write_rules_file(db, getattr(args, "out", None) or None)
+        if not path:
+            print("导出失败", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": True, "path": path,
+                          "count": len(watch_sync.export_rules(db)["rules"])},
+                         ensure_ascii=False))
+        if getattr(args, "push", False):
+            from ..services import mifav_autosync
+            mifav_autosync.maybe_trigger(path, reason="watch_sync_export")
+    elif a == "import":
+        path = getattr(args, "infile", None) or watch_sync.rules_file_path()
+        res = watch_sync.import_rules_file(db, path, mode=getattr(args, "mode", "replace"))
+        print(json.dumps({"ok": True, **res}, ensure_ascii=False))
     return 0
 
 
@@ -134,3 +161,14 @@ def register(sub: argparse._SubParsersAction) -> None:
     q.set_defaults(func=_cmd_watch)
     q = s.add_parser("status", help="汇总表格状态（不重算）")
     q.set_defaults(func=_cmd_watch)
+
+    p = sub.add_parser("watch-sync", help="W161：观测规则导出/回灌（mi_fav 同步）")
+    s = p.add_subparsers(dest="action", required=True)
+    q = s.add_parser("export", help="导出规则到 JSON 文件（供 mifav-sync 推送）")
+    q.add_argument("--out", help="输出路径（默认 MI_FAV_WATCH_RULES / data/watch_rules.json）")
+    q.add_argument("--push", action="store_true", help="导出后立即触发 mi_fav 推送")
+    q.set_defaults(func=_cmd_watch_sync)
+    q = s.add_parser("import", help="从 JSON 回灌规则到本地 DB（双向拉取）")
+    q.add_argument("--infile", help="输入路径（默认 MI_FAV_WATCH_RULES）")
+    q.add_argument("--mode", choices=["replace", "merge"], default="replace")
+    q.set_defaults(func=_cmd_watch_sync)

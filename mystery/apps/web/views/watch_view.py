@@ -19,6 +19,15 @@ def _db():
     return MysteryDB()
 
 
+def _sync_rules(db, reason: str):
+    """W161：规则增删改后导出 + 触发 mi_fav 推送（异常隔离，绝不影响保存）。"""
+    try:
+        from mystery.services import watch_sync
+        watch_sync.sync_after_change(db, reason=reason)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ---------- 股票代码选择（与「添加自选股」输入框一致：名称/代码/拼音首字母联想） ----------
 def _stock_pick(label: str, key: str, default_code: str = "") -> tuple:
     """全市场股票 selectbox，选项「名称（代码） · 首字母」。
@@ -153,6 +162,7 @@ def view_watch_rules_page():
             else:
                 rid = db.add_rule(symbol, name.strip(), logic, reason.strip(),
                                   enabled, notify, conds)
+                _sync_rules(db, "watch_rule_added")
                 st.success(f"已保存规则 #{rid}（{stock_name or symbol}）")
                 st.rerun()
 
@@ -175,6 +185,7 @@ def view_watch_rules_page():
                 st.session_state[f"wr_editing_{r['id']}"] = True
             if c2.button("删除", key=f"wr_del_{r['id']}"):
                 db.delete_rule(r["id"])
+                _sync_rules(db, "watch_rule_deleted")
                 st.rerun()
             if st.session_state.get(f"wr_editing_{r['id']}"):
                 # W158：编辑同样用带拼音联想的选择器，默认预选当前股票
@@ -189,6 +200,7 @@ def view_watch_rules_page():
                 if e1.button("保存修改", key=f"wr_us_{r['id']}"):
                     db.update_rule(r["id"], symbol=new_symbol, name=new_name,
                                    reason=new_reason, logic=new_logic)
+                    _sync_rules(db, "watch_rule_updated")
                     st.session_state.pop(f"wr_editing_{r['id']}", None)
                     st.rerun()
                 if e2.button("取消", key=f"wr_uc_{r['id']}"):

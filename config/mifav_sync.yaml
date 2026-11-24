@@ -26,6 +26,12 @@ items:
   - src: ${MI_FAV_WATCHLIST}
     dst: watchlist/watchlist.${MI_FAV_INSTANCE}.json
 
+  # W161: 定制观测条件——规则导出为 JSON，按实例名后缀存各自文件，互不覆盖；
+  #       src 由 watch_sync.sync_after_change 在规则增删改后写出。
+  - src: ${MI_FAV_WATCH_RULES}
+    dst: watch/watch_rules.${MI_FAV_INSTANCE}.json
+    optional: true
+
   # 各机专属环境变量：按实例名后缀区分，互不覆盖
   - src: ${MI_FAV_STOCKRC}
     dst: env/.stockrc.${MI_FAV_INSTANCE}
