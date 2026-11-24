@@ -18,14 +18,16 @@ class _FakePopen:
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
-    monkeypatch.setenv("MI_FAV_INSTANCE", "o1")
-    monkeypatch.setenv("MI_FAV_AUTOSYNC", "1")
+    # 故意不设置 MI_FAV_INSTANCE 环境变量，模拟 O2 的 Web 进程（无 MI_FAV_*），
+    # 验证钩子能自己从 .stockrc 解析出实例名。
+    monkeypatch.delenv("MI_FAV_INSTANCE", raising=False)
+    monkeypatch.delenv("MI_FAV_AUTOSYNC", raising=False)
     monkeypatch.setattr(ma, "_REPO_ROOT", str(tmp_path))
     monkeypatch.setattr(ma.subprocess, "Popen", _FakePopen)
     _FakePopen.calls = []
-    # 让 _find_stockrc 命中一个含 MI_FAV_INSTANCE 的假 stockrc
     rc = tmp_path / ".stockrc"
-    rc.write_text("export MI_FAV_INSTANCE=o1\n", encoding="utf-8")
+    rc.write_text("export MI_FAV_INSTANCE=o1\nexport MI_FAV_AUTOSYNC=1\n",
+                  encoding="utf-8")
     monkeypatch.setattr(ma, "_find_stockrc", lambda: str(rc))
     wl = tmp_path / "watchlist.json"
     wl.write_text('[{"symbol":"sh600000"}]', encoding="utf-8")
@@ -39,9 +41,24 @@ def test_disabled_by_env(env, monkeypatch):
 
 
 def test_skip_without_instance(env, monkeypatch):
-    monkeypatch.delenv("MI_FAV_INSTANCE")
+    # 环境变量与 .stockrc 都没有 instance 时跳过
+    monkeypatch.delenv("MI_FAV_INSTANCE", raising=False)
+    empty_rc = env.parent / "empty.stockrc"
+    empty_rc.write_text("export MYSTERY_SERVER_NAME=X\n", encoding="utf-8")
+    monkeypatch.setattr(ma, "_find_stockrc", lambda: str(empty_rc))
     assert ma.maybe_trigger(str(env)) is False
     assert not _FakePopen.calls
+
+
+def test_stockrc_env_parsing(tmp_path):
+    rc = tmp_path / ".stockrc"
+    rc.write_text('# comment\nexport MI_FAV_INSTANCE="alt"\n'
+                  'export MI_FAV_AUTOSYNC=0\nMYSTERY_SERVER_NAME=O1\n',
+                  encoding="utf-8")
+    parsed = ma._stockrc_env(str(rc))
+    assert parsed.get("MI_FAV_INSTANCE") == "alt"
+    assert parsed.get("MI_FAV_AUTOSYNC") == "0"
+    assert "MYSTERY_SERVER_NAME" not in parsed  # 只认 MI_FAV_ 前缀
 
 
 def test_trigger_spawns_background(env):

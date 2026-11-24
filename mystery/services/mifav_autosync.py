@@ -30,8 +30,39 @@ _REPO_ROOT = os.environ.get("CZSC_MI_ROOT") or os.path.dirname(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def _autosync_enabled() -> bool:
-    v = os.environ.get("MI_FAV_AUTOSYNC", "1").strip().lower()
+def _stockrc_env(stockrc_path: str) -> dict:
+    """解析 .stockrc 中的 export KEY=VALUE（去掉引号），返回键值字典。
+
+    不 source、不执行命令，纯文本解析，安全且无副作用。供无环境变量的
+    Web 进程（如 O2）自己解析出 MI_FAV_INSTANCE / MI_FAV_AUTOSYNC。
+    """
+    env = {}
+    if not stockrc_path:
+        return env
+    try:
+        for line in Path(stockrc_path).read_text(encoding="utf-8",
+                                                  errors="ignore").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k.startswith("MI_FAV_"):
+                env[k] = v
+    except OSError:
+        pass
+    return env
+
+
+def _autosync_enabled(stockrc_env: dict) -> bool:
+    # 父进程环境优先，其次 .stockrc，默认开启
+    v = os.environ.get("MI_FAV_AUTOSYNC",
+                       stockrc_env.get("MI_FAV_AUTOSYNC", "1")).strip().lower()
     return v not in ("0", "false", "no", "off", "disabled")
 
 
@@ -110,10 +141,15 @@ def maybe_trigger(watchlist_path: str, reason: str = "") -> bool:
     永不抛异常——调用方（watchlist 写盘主流程）完全无感。
     """
     try:
-        if not _autosync_enabled():
+        # 优先自己定位并解析 .stockrc，不依赖 Web 父进程是否 source 过环境
+        # （O2 的 Web 进程就没有 MI_FAV_* 环境变量，必须自给自足）。
+        stockrc = _find_stockrc()
+        rc_env = _stockrc_env(stockrc)
+        if not _autosync_enabled(rc_env):
             logger.debug("mifav autosync 关闭（MI_FAV_AUTOSYNC）")
             return False
-        inst = os.environ.get("MI_FAV_INSTANCE", "").strip()
+        inst = (os.environ.get("MI_FAV_INSTANCE", "").strip()
+                or rc_env.get("MI_FAV_INSTANCE", "").strip())
         if not inst:
             logger.debug("mifav autosync 跳过：MI_FAV_INSTANCE 未设置（非部署环境）")
             return False
@@ -124,7 +160,6 @@ def maybe_trigger(watchlist_path: str, reason: str = "") -> bool:
         state = _read_state(state_path)
         if state.get("hash") == fp:
             return False
-        stockrc = _find_stockrc()
         if not stockrc:
             logger.warning("mifav autosync 跳过：找不到含 MI_FAV_INSTANCE 的 .stockrc")
             return False
