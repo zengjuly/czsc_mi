@@ -349,8 +349,13 @@ def format_notification(events: List[Dict], first_run: bool = False,
 
 
 def send_notification(text: str, target: Optional[str] = None) -> bool:
-    """通过统一飞书 webhook 发送（不再依赖 Hermes）。target 参数保留兼容旧调用。"""
-    return _feishu_send(text, prefix="[CZSC-MI MACD]\n")
+    """通过统一飞书 webhook 发送（不再依赖 Hermes）。target 参数保留兼容旧调用。
+
+    W148：前缀带上服务器标识（MYSTERY_SERVER_NAME / hostname），多机共用同一
+    webhook 群时也能一眼分辨通知来自哪台（O1/O2/ZZ/ALT）。
+    """
+    from .feishu import server_name as _server_name
+    return _feishu_send(text, prefix=f"[CZSC-MI MACD · {_server_name()}]\n")
 
 
 def run_once(sync_first: bool = True) -> Dict:
