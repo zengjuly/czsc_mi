@@ -177,7 +177,10 @@ def sync_to_repo(cfg: Dict[str, Any], dry_run: bool = False,
 
     # 清理工作区里可能残留的未提交改动（例如旧版 dry-run 误写入、或上次中断）。
     # 本仓库由本模块独占写入，这些改动都是待同步文件的副本，丢弃后由本次重新生成，安全。
+    # checkout 处理已跟踪文件的改动；clean 删除未跟踪的同步文件副本（否则这些文件
+    # 会因 _same_file 命中而被误判为「无变化」，导致新增实例的配置永远推不上去）。
     _run_git(d, ["checkout", "--", "."])
+    _run_git(d, ["clean", "-fd"])
 
     # 先同步远端，避免与其他实例并发 push 冲突
     rc, out = _run_git(d, ["-c", f"url.{auth}.insteadOf={url}",
