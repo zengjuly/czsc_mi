@@ -20,7 +20,9 @@ VENV_BASE="$BASE_DIR/venv"
 [ ! -x "$VENV_BASE/bin/czsc-mi" ] && [ -x "$STOCK_DIR/venv/bin/czsc-mi" ] && VENV_BASE="$STOCK_DIR/venv"
 
 source "${CZSC_MI_BASHRC:-$BASE_DIR/.bashrc}"
-source "${CZSC_MI_STOCKRC:-$BASE_DIR/.stockrc}"
+# W151: .stockrc 双位置探测（zz/O1/O2 在 BASE_DIR，ALT 在 STOCK_DIR）
+if [ ! -f "$BASE_DIR/.stockrc" ] && [ -f "$STOCK_DIR/.stockrc" ]; then CFG_DIR="$STOCK_DIR/.stockrc"; fi
+source "${CZSC_MI_STOCKRC:-${CFG_DIR:-$BASE_DIR/.stockrc}}"
 source "${VENV:-$VENV_BASE}/bin/activate"
 # 解释器：默认当前 shell 的 python（venv 激活后即 venv），可用 CZSC_MI_WEB_PY 覆盖
 PY="${CZSC_MI_WEB_PY:-python}"

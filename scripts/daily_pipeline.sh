@@ -29,7 +29,9 @@ BASE_DIR="$(dirname "$STOCK_DIR")"
 VENV_BASE="$BASE_DIR/venv"
 [ ! -x "$VENV_BASE/bin/czsc-mi" ] && [ -x "$STOCK_DIR/venv/bin/czsc-mi" ] && VENV_BASE="$STOCK_DIR/venv"
 
-source "${CZSC_MI_STOCKRC:-$BASE_DIR/.stockrc}"
+# W151: .stockrc 双位置探测（zz/O1/O2 在 BASE_DIR，ALT 在 STOCK_DIR）
+if [ ! -f "$BASE_DIR/.stockrc" ] && [ -f "$STOCK_DIR/.stockrc" ]; then CFG_DIR="$STOCK_DIR/.stockrc"; fi
+source "${CZSC_MI_STOCKRC:-${CFG_DIR:-$BASE_DIR/.stockrc}}"
 source "${VENV:-$VENV_BASE}/bin/activate"
 cd "$ROOT"
 

@@ -9,7 +9,9 @@ BASE_DIR="$(dirname "$STOCK_DIR")"
 VENV_BASE="$BASE_DIR/venv"
 [ ! -x "$VENV_BASE/bin/czsc-mi" ] && [ -x "$STOCK_DIR/venv/bin/czsc-mi" ] && VENV_BASE="$STOCK_DIR/venv"
 
-source "${CZSC_MI_STOCKRC:-$BASE_DIR/.stockrc}"
+# W151: .stockrc 双位置探测（zz/O1/O2 在 BASE_DIR，ALT 在 STOCK_DIR）
+if [ ! -f "$BASE_DIR/.stockrc" ] && [ -f "$STOCK_DIR/.stockrc" ]; then CFG_DIR="$STOCK_DIR/.stockrc"; fi
+source "${CZSC_MI_STOCKRC:-${CFG_DIR:-$BASE_DIR/.stockrc}}"
 export VENV="${VENV:-$VENV_BASE}"
 export MYSTERY_DB_PATH="${MYSTERY_DB_PATH:-$STOCK_DIR/data/db/mystery_cache.db}"
 export THS_FUYAO_SCRIPT="${THS_FUYAO_SCRIPT:-$STOCK_DIR/Financial-API/python/toolkit/fuyao/scripts/fuyao.py}"
