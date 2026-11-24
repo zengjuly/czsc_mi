@@ -18,7 +18,8 @@ from ._repos.scan_repo import ScanRepoMixin
 from ._repos.sector_repo import SectorRepoMixin
 from ._repos.analysis_repo import AnalysisRepoMixin
 from ._repos.meta_repo import MetaRepoMixin
+from ._repos.watch_repo import WatchRepoMixin
 
 class MysteryDB(KlineRepoMixin, ShareRepoMixin, ScanRepoMixin, SectorRepoMixin,
-                AnalysisRepoMixin, MetaRepoMixin):
+                AnalysisRepoMixin, MetaRepoMixin, WatchRepoMixin):
     """本地库客户端（读为主，写带锁）。"""

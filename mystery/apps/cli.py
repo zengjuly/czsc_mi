@@ -1246,6 +1246,9 @@ def main(argv: Optional[list] = None) -> int:
     # W146：配置驱动的 mi_fav 配置同步（实例无关）
     from ..services import mifav_sync
     mifav_sync.register(sub)
+    # W156：个股评论 + 定制观测条件（与/或 + 飞书通知）
+    from . import watch_cli
+    watch_cli.register(sub)
 
     args = parser.parse_args(argv)
     args.cfg = load_config()

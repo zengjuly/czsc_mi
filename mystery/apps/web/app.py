@@ -71,6 +71,8 @@ if os.environ.get("MYSTERY_SKIP_CZSC_WARMUP", "0") != "1":
     threading.Thread(target=_warmup_czsc, name="czsc-warmup",
                      daemon=True).start()
 
+from mystery.apps.web.views.watch_view import view_watch_rules_page
+
 def main():
     # W42 v0.10.15: 访问鉴权门（~/.config/czsc_mi/web_auth.json 存在即启用；
     # 未配置 = 关闭，CI/integration 冒烟零影响）。失败即停，不渲染业务内容。
@@ -89,7 +91,7 @@ def main():
         pass  # 非标准 runtime 无 query_params → 走正常导航
 
     page = st.sidebar.radio("导航", ["个股分析", "自选股", "全市场扫描", "板块钻取",
-                                    "真三振池", "系统状态", "板块强度表", "定时任务"],
+                                    "真三振池", "系统状态", "板块强度表", "定时任务", "观测条件"],
                             key="nav_page",
                             on_change=_clear_subview)
     
@@ -120,6 +122,8 @@ def main():
         view_system()
     elif page == "定时任务":
         view_cron_page()
+    elif page == "观测条件":
+        view_watch_rules_page()
     elif page == "板块强度表":
         view_sector_strength()
     else:

@@ -607,6 +607,13 @@ def _render_bg_tasks():
         st.caption("暂无任务记录（前台/后台扫描后出现）")
         return
     _render_merged_ledger(logs, jobs, limit=30)
+    # W156：定制观测汇总表格（规则/状态/理由），与后台台账同页展示
+    try:
+        from .watch_view import render_watch_summary_table
+        render_watch_summary_table()
+    except Exception as _e:  # noqa: BLE001
+        st.caption(f"观测汇总加载失败：{str(_e)[:60]}")
+
     st.caption(f"共显示最近 30 条 · 后台台账 {len(logs)} 条（最多保留 200 条，超出自动裁剪）"
                f" · 扫描 job {len(jobs)} 条")
 

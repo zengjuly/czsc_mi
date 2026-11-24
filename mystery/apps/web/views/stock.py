@@ -563,6 +563,12 @@ def view_stock():
         if st.button("管理自选", use_container_width=True):
             st.session_state['subview'] = 'watchlist'
             st.rerun()
+        # W156：个股评论（增删改查）
+        try:
+            from .watch_view import render_stock_comments
+            render_stock_comments(cur)
+        except Exception as _e:  # noqa: BLE001
+            st.caption(f"评论区加载失败：{str(_e)[:60]}")
 
 def _stock_pick_select(label: str = "选择股票（输入名称搜索）",
                        key: str = "stock_pick",
