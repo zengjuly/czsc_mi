@@ -955,6 +955,9 @@ def _cmd_minute_macd(args: argparse.Namespace) -> int:
     elif action == "rebuild":
         result = mm.rebuild_history(limit=getattr(args, "limit", None))
         print(json.dumps(result, ensure_ascii=False, default=str))
+    elif action == "rebuild-60m":
+        result = mm.rebuild_60m_from_30m()
+        print(json.dumps(result, ensure_ascii=False, default=str))
     elif action == "detect":
         result = mm.detect_crosses(first_run_all=not getattr(args, "no_first_all", False))
         # 只输出变更事件（详情不打印，避免刷屏）
@@ -1230,6 +1233,7 @@ def main(argv: Optional[list] = None) -> int:
     prb = msub.add_parser("rebuild", help="W150：清洗历史污染，全量覆盖自选股30/60m K线")
     prb.add_argument("--limit", type=int, default=None,
                      help="重拉根数（默认 MYSTERY_MIN30_BAR_LIMIT=200，约25天）")
+    msub.add_parser("rebuild-60m", help="W150b：用30m聚合口径全量重建60m表，清W122历史残留")
     pd = msub.add_parser("detect", help="检测MACD金叉死叉变更并通知")
     pd.add_argument("--no-first-all", action="store_true",
                     help="首次运行不全部上报（默认首次全报建基线）")

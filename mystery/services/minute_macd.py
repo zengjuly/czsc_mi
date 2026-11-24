@@ -183,6 +183,58 @@ def rebuild_history(repo: Optional[Min30Repo] = None,
             "rebuild": True}
 
 
+def rebuild_60m_from_30m(repo: Optional[Min30Repo] = None,
+                          codes: Optional[List[str]] = None) -> Dict:
+    """W150b：用当前 30m 聚合口径全量重建 60m 表（清历史残留）。
+
+    W122 之前 60m 直接存 tdx 原生 hour（6根/天），W122 改为 30m 聚合
+    （4根/天），但历史原生 hour 根未被清除，导致库里 30m/60m 混口径，
+    两机残留数量不同 → 60m MACD 不一致。此函数对该票删除全部 60m，
+    再从当前 30m 重新聚合并写入，使口径统一为 4 根/天。
+    """
+    repo = repo or Min30Repo()
+    if codes is None:
+        from . import watchlist as wl
+        codes = wl.load_watchlist()
+    ok, fail, written = 0, 0, 0
+    t0 = time.time()
+    for code in codes:
+        try:
+            bars30 = repo.load_bars(code, "30m")
+            if not bars30:
+                # 无 30m 数据的票清空其 60m，避免残留
+                with repo._lock:
+                    conn = repo._connect()
+                    try:
+                        conn.execute(
+                            "DELETE FROM stock_kline_min30 WHERE code=? AND period='60m'",
+                            (code,))
+                        conn.commit()
+                    finally:
+                        conn.close()
+                ok += 1
+                continue
+            agg = ms.aggregate_60min(bars30)
+            with repo._lock:
+                conn = repo._connect()
+                try:
+                    conn.execute(
+                        "DELETE FROM stock_kline_min30 WHERE code=? AND period='60m'",
+                        (code,))
+                    conn.commit()
+                finally:
+                    conn.close()
+            if agg:
+                written += repo.upsert_bars(code, agg, "60m")
+            ok += 1
+        except Exception as e:  # pragma: no cover
+            logger.debug(f"[min30] rebuild60 {code} 失败: {str(e)[:80]}")
+            fail += 1
+    return {"codes_total": len(codes), "ok": ok, "fail": fail,
+            "bars_written": written, "elapsed_s": round(time.time() - t0, 1),
+            "rebuild_60m": True}
+
+
 def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:
     """对单票算 30min/60min MACD 摘要（各自读独立表，零HTTP）。数据不足返回空。"""
     out = {}
