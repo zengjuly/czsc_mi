@@ -1233,6 +1233,10 @@ def main(argv: Optional[list] = None) -> int:
     pr.add_argument("--no-sync", action="store_true", help="跳过同步，只检测+通知")
     p.set_defaults(func=_cmd_minute_macd, mm_action="run")
 
+    # W146：配置驱动的 mi_fav 配置同步（实例无关）
+    from ..services import mifav_sync
+    mifav_sync.register(sub)
+
     args = parser.parse_args(argv)
     args.cfg = load_config()
     try:

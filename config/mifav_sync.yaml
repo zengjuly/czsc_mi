@@ -1,0 +1,39 @@
+# W146: mi_fav 配置同步清单 —— 实例无关，靠环境变量注入本机差异
+#
+# 设计：czsc_mi 代码不关心有几个部署实例，只读本清单 + 环境变量：
+#   - MI_FAV_INSTANCE : 本机实例名（o1 / o2 / alt / …），用于限定 only 与 commit 前缀
+#   - MI_FAV_REPO_DIR : 本机 mi_fav clone 路径
+#   - MI_FAV_TOKEN_FILE : GitHub token 文件（600 权限），运行时注入、不落 git config
+#   - 各 src 路径 : 由 .stockrc export 的具体变量提供
+#
+# 新增一台部署实例：只需在 .stockrc 设上面三个变量 + 各 src 路径，clone 仓库、放 token、加 cron。
+# 无需改代码、无需改本清单。
+
+repo:
+  url: https://github.com/zengjuly/mi_fav.git
+  dir: ${MI_FAV_REPO_DIR}
+  branch: main
+  token_file: ${MI_FAV_TOKEN_FILE}
+
+# 同步项：src=本机文件（绝对路径，由环境变量注入），dst=仓库内相对路径。
+# only: 可选，仅当 MI_FAV_INSTANCE 在列表中才同步（用于保护真相源）。
+# optional: true = 源文件不存在时跳过而非报错。
+items:
+  # 真相源自选股：仅 O1 同步，避免 O2(249) / alt(251) 覆盖 O1(251) 真相源
+  - src: ${MI_FAV_WATCHLIST}
+    dst: watchlist/watchlist.json
+    only: [o1]
+
+  # 各机专属环境变量：按实例名后缀区分，互不覆盖
+  - src: ${MI_FAV_STOCKRC}
+    dst: env/.stockrc.${MI_FAV_INSTANCE}
+
+  # 各机 web 登录凭据：按实例名后缀区分
+  - src: ${MI_FAV_WEB_AUTH}
+    dst: tokens/web_auth.json.${MI_FAV_INSTANCE}
+    optional: true
+
+  # 各机飞书 webhook：按实例名后缀区分
+  - src: ${MI_FAV_FEISHU_WEBHOOK}
+    dst: tokens/feishu_webhook.${MI_FAV_INSTANCE}
+    optional: true
