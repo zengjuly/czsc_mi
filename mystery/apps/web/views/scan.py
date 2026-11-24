@@ -895,6 +895,24 @@ def _report_path_of(job_id: int | None) -> str | None:
         return None
 
 
+def _daily_report_path() -> str | None:
+    """W162：output 目录里 mtime 最新的正式日报 Excel（排除回放）。
+
+    后台扫描 / cron 日报落盘用的是 daily 命名（每日股票分析报告_YYYYMMDD.xlsx），
+    并非 W98 的 job 专属命名；台账 Excel 列在找不到 job 专属文件时改指向本文件，
+    保证下载链接是真 Excel 静态直链，而不是回退到报告详情页。找不到返回 None。
+    """
+    try:
+        import glob
+        from mystery.config import output_dir
+        hits = [p for p in glob.glob(
+            os.path.join(output_dir(), "每日股票分析报告_*.xlsx"))
+            if "回放" not in os.path.basename(p)]
+        return max(hits, key=os.path.getmtime) if hits else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _render_excel_download(rows: list, key: str = "scan", *,
                            market_ctx: dict | None = None,
                            job_id: int | None = None):

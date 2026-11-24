@@ -349,7 +349,7 @@ def _render_running_tasks(db_path: str):
                         text=f"{line} · {int(float(pct) * 100)}%"
                              f"（{t.get('done')}/{t.get('total')}）")
 
-def merged_ledger_rows(logs, jobs, limit: int = 30) -> list:
+def merged_ledger_rows(logs, jobs, limit: int = 10) -> list:
     """W143：把「后台任务台账」(bg_task_log) 与「最近扫描任务」(scan_jobs) 合并成一张统一台账。
 
     两表通过 ``bg_task_log.job_id == scan_jobs.id`` 关联：
@@ -525,10 +525,10 @@ def merged_ledger_html(rows, at_tok: str = "", excel_resolver=None) -> str:
             '</div>')
 
 
-def _render_merged_ledger(logs, jobs, limit: int = 30):
+def _render_merged_ledger(logs, jobs, limit: int = 10):
     """渲染 W147 统一台账：真正的 HTML 表格（含详情/Excel 两个链接列）。"""
     from mystery.apps.web.auth import make_auth_token
-    from .scan import _report_path_of
+    from .scan import _report_path_of, _daily_report_path
 
     rows = merged_ledger_rows(logs, jobs, limit=limit)
     if not rows:
@@ -537,13 +537,17 @@ def _render_merged_ledger(logs, jobs, limit: int = 30):
     at_tok = make_auth_token()
 
     def _excel_resolver(jid: int):
-        """优先落盘报告的静态直链（/reports/）；无落盘则回退详情页现场生成。"""
-        path = _report_path_of(int(jid))
-        if path:
-            import os
-            from urllib.parse import quote
-            return f"/reports/{quote(os.path.basename(path))}", "Excel⬇"
+        """Excel 下载列始终指向真实 Excel 直链（W162）。
+
+        优先级：job 专属落盘报告 → 最近的正式日报（后台扫描实际落的是
+        daily 命名）→ 详情页现场生成（两者都没有时最后兜底）。
+        避免台账「Excel下载」列点击后跳回报告详情页本身。
+        """
+        import os
         from urllib.parse import quote
+        path = _report_path_of(int(jid)) or _daily_report_path()
+        if path:
+            return f"/reports/{quote(os.path.basename(path))}", "Excel⬇"
         q = f"scan_job={int(jid)}"
         if at_tok:
             q += f"&at={quote(str(at_tok), safe='')}"
@@ -563,7 +567,7 @@ def _render_bg_tasks():
     db_path = _service().market.db.db_path
     # 进程重启残留的 running 记录标记为「中断」，不再假装还在跑。
     _btl.mark_stale(db_path, _BG_STALE_SECONDS)
-    logs = _btl.recent(db_path, limit=20)
+    logs = _btl.recent(db_path, limit=10)
     with _bg_lock():
         tasks = sorted(_bg_tasks().values(), key=lambda t: t["created"],
                        reverse=True)
@@ -602,11 +606,11 @@ def _render_bg_tasks():
     st.caption("📋 任务台账（后台任务 + 最近扫描任务已合并）：每次启动即留痕，"
                "失败/中断也记录；带 job 的行可点「详情↗」查看全量结果、点「Excel⬇」"
                "下载随扫描生成的报告。持久化于生产库，服务重启后仍可查。")
-    jobs = _recent_jobs(limit=50)
+    jobs = _recent_jobs(limit=10)
     if not logs and not jobs:
         st.caption("暂无任务记录（前台/后台扫描后出现）")
         return
-    _render_merged_ledger(logs, jobs, limit=30)
+    _render_merged_ledger(logs, jobs, limit=10)
     # W156：定制观测汇总表格（规则/状态/理由），与后台台账同页展示
     try:
         from .watch_view import render_watch_summary_table

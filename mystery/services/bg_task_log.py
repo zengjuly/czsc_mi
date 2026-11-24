@@ -52,8 +52,8 @@ STATUS_LABELS = {
     "interrupted": "⚠️ 中断",
 }
 
-# 台账保留上限（轻量行，200 条约几十 KB）；每次启动新任务时裁剪一次。
-LOG_KEEP = 200
+# 台账保留上限（W162：用户要求最多保留 10 条）；每次启动新任务时裁剪一次。
+LOG_KEEP = 10
 
 _ensured: set = set()
 _ensured_lock = threading.Lock()
