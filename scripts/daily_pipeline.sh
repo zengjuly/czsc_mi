@@ -125,13 +125,17 @@ if [ "${RUN_MARKET_SCAN:-0}" = "1" ]; then
   czsc-mi scan --limit "${SCAN_LIMIT:-100}"
 fi
 
-# W156 定制观测条件检测：评估启用规则（MA/MACD/BIAS + AND/OR），命中且当日首次
-# 时飞书通知（附条件与观测理由）。默认开（RUN_WATCH_CHECK=0 关闭）；不阻塞主流程。
+# W156 定制观测条件检测（W164 周期分频）：本步骤在收盘同步后执行（时刻不固定），显式按
+# 周期评估——每天评估 daily；仅周五（date +%u=5）额外评估 weekly（周末 K 才完整）。
+# 30m/60m 由盘中 watch_heartbeat.sh 心跳负责，避免用未收完的周K/半成品误报。
+# 命中且当日首次时飞书通知（附触发周期与观测理由）。默认开（RUN_WATCH_CHECK=0 关闭）；不阻塞主流程。
 WATCH_OK=skip
 if [ "${RUN_WATCH_CHECK:-1}" = "1" ]; then
-  echo "[daily_pipeline] 5.5/5 定制观测条件检测（watch check）..."
+  echo "[daily_pipeline] 5.5/5 定制观测条件检测（watch check：daily[+周五weekly]）..."
   WATCH_LOG="$(dirname "${STATUS_JSON}")/watch_check_$(date '+%F').log"
-  if timeout "${WATCH_CHECK_TIMEOUT:-600}" czsc-mi watch check > "${WATCH_LOG}" 2>&1; then
+  WATCH_PERIODS="--period daily"
+  case "$(date +%u)" in 5) WATCH_PERIODS="${WATCH_PERIODS} --period weekly";; esac
+  if timeout "${WATCH_CHECK_TIMEOUT:-600}" czsc-mi watch check ${WATCH_PERIODS} > "${WATCH_LOG}" 2>&1; then
     WATCH_OK=ok
     grep -E "命中|成立|通知|检测" "${WATCH_LOG}" | tail -20 | sed 's/^/[watch] /' || true
   else

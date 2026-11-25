@@ -88,9 +88,25 @@ def _cmd_watch(args):
         watch_sync.sync_after_change(db, reason="watch_rule_deleted")
         print(json.dumps({"ok": ok}, ensure_ascii=False))
     elif a == "check":
+        # W164 周期分频心跳：--schedule 由调度器算出此刻 K 已完整的周期；
+        # --period 手动指定周期（可重复）。两者均只评估相应周期的条件。
+        periods = None
+        schedule = getattr(args, "schedule", False)
+        if schedule:
+            from ..services import watch_schedule
+            periods = watch_schedule.due_periods()
+            if not periods:
+                print(json.dumps({"skipped": True, "reason": "当前非任一周期K完整触发时刻",
+                                  "due": []}, ensure_ascii=False))
+                return 0
+        elif getattr(args, "period", None):
+            periods = list(args.period)
         res = watch_service.evaluate_all(db, symbols=[args.symbol] if args.symbol else None,
-                                         notify=not args.no_notify)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+                                         notify=not args.no_notify, periods=periods)
+        payload = res
+        if schedule:
+            payload = {"schedule": True, "due": periods, **res}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif a == "status":
         print(json.dumps(watch_service.list_rules_with_status(db), ensure_ascii=False, indent=2))
     return 0
@@ -159,6 +175,10 @@ def register(sub: argparse._SubParsersAction) -> None:
     q.add_argument("--id", required=True); q.set_defaults(func=_cmd_watch)
     q = s.add_parser("check", help="执行检测并按需飞书通知")
     q.add_argument("--symbol", default=""); q.add_argument("--no-notify", action="store_true")
+    q.add_argument("--period", action="append", choices=["daily", "weekly", "30m", "60m"],
+                   help="W164 只评估指定周期的条件，可重复；缺省评估全部")
+    q.add_argument("--schedule", action="store_true",
+                   help="W164 统一心跳：按当前时刻自动选择 K 已完整的周期（非触发时刻直接跳过）")
     q.set_defaults(func=_cmd_watch)
     q = s.add_parser("status", help="汇总表格状态（不重算）")
     q.set_defaults(func=_cmd_watch)

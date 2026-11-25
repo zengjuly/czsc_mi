@@ -90,26 +90,49 @@ def _bars(db, symbol: str, period: str):
 
 
 def evaluate_all(db, symbols: Optional[List[str]] = None,
-                 notify: bool = True, *, today: Optional[str] = None) -> Dict[str, Any]:
+                 notify: bool = True, *, today: Optional[str] = None,
+                 periods: Optional[List[str]] = None) -> Dict[str, Any]:
     """评估全部启用规则，返回 {rows, notified}。
 
     rows: 汇总表格行（dict），字段：symbol/name/logic/条件摘要/状态/观测理由/最近命中。
     notified: 本次发出的飞书通知条数。
+
+    W164 周期分频：``periods`` 指定本次只评估"含这些周期条件"的规则，并且
+    只取这些周期的条件参与命中判断（避免用未收完的其它周期半成品 K 误报）。
+    为兼容 AND 语义：若规则为 AND 且其条件跨多个周期，而本次 periods 未
+    覆盖全部所需周期，则本规则本次跳过（等该周期 K 完整的心跳再评估）；
+    OR 规则只要有一个本次周期条件命中即可通知。periods=None 时保持原行为
+    （评估全部条件），供后台全量扫描/手动检测使用。
     """
     today = today or date.today().isoformat()
     rules = db.list_rules(enabled_only=True)
     if symbols:
         symset = set(symbols)
         rules = [r for r in rules if r.get("symbol") in symset]
+    pset = set(periods) if periods else None
     rows: List[Dict[str, Any]] = []
     notified = 0
     for rule in rules:
+        conds = rule.get("conditions") or []
+        if pset is not None:
+            rule_periods = {str(c.get("period", "daily")) for c in conds}
+            due_conds = [c for c in conds if str(c.get("period", "daily")) in pset]
+            if not due_conds:
+                continue  # 本规则不含本次要检测的周期
+            logic = str(rule.get("logic", "AND")).upper()
+            if logic != "OR" and not rule_periods.issubset(pset):
+                continue  # AND 规则需全部周期齐备才评估，避免半成品误判
+            conds = due_conds
         bp = {}
-        for c in rule.get("conditions") or []:
+        for c in conds:
             p = str(c.get("period", "daily"))
             if p not in bp:
                 bp[p] = _bars(db, rule["symbol"], p)
-        res = evaluate_rule(rule, bp)
+        eval_rule = rule
+        if pset is not None:
+            eval_rule = dict(rule)
+            eval_rule["conditions"] = conds
+        res = evaluate_rule(eval_rule, bp)
         hit = bool(res["hit"])
         rows.append({
             "id": rule["id"],
@@ -127,8 +150,12 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
             first_of_day = (rule.get("last_hit_date") or "") != today
             db.mark_rule_hit(rule["id"], today)
             if notify and rule.get("notify") and first_of_day:
+                period_tag = ""
+                if pset is not None:
+                    hit_periods = sorted({str(c.get("period", "daily")) for c in conds})
+                    period_tag = f"触发周期：{'/'.join(hit_periods)}\n"
                 text = (f"📌 观测条件成立｜{rule['symbol']} {rule['name']}\n"
-                        f"条件（{res['logic']}）：{res['summary']}\n"
+                        f"{period_tag}条件（{res['logic']}）：{res['summary']}\n"
                         f"观测理由：{rule.get('reason') or '（未填写）'}")
                 if feishu.send_text(text, prefix="观测提醒 "):
                     notified += 1
