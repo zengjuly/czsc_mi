@@ -11,6 +11,8 @@ from .stock import _add_watchlist_widget
 from mystery.services.wave3_scan import wave3_summary_line
 # W83：形态「重点观察」结论只读 payload（与 Excel/HTML 报告同一口径）
 from mystery.apps.reports import result_fields as _rf
+# W163：指数快照新鲜度判定（纯函数，独立模块便于单测，无 streamlit 依赖）
+from mystery.apps.web.market_freshness import fresh_indexes as _fresh_indexes
 
 logger = logging.getLogger(__name__)
 
@@ -275,9 +277,10 @@ def _render_market_overview(rows: list, key: str = "scan") -> dict:
     from mystery.apps.reports.excel_report import index_payloads
     stock_rows, index_rows = split_scan_rows(rows)
     ctx = _market_context(rows)
-    # 指数优先用本 job 已落库的快照（与所选任务一致），缓存现算兜底：
-    # 信号过滤后 rows 可能不含指数行，此时仍展示完整的各大指数研判。
-    indexes = index_payloads(index_rows) or list(ctx.get("indexes") or [])
+    # 指数优先用本 job 已落库的快照（与所选任务一致）；但快照若因历史数据源
+    # 异常停在旧日期，则回退到实时现算数据（W163），保证详情页日期不陈旧。
+    snap = index_payloads(index_rows)
+    indexes = _fresh_indexes(snap, list(ctx.get("indexes") or []))
     sectors = list(ctx.get("sectors") or [])
 
     st.subheader("📊 各大指数研判")
