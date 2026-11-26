@@ -33,6 +33,10 @@ SUMMARY_COLS = [
     ("true_resonance", "真三振"),
     ("sector_name", "行业"),
     ("price", "最新价"),
+    # W177：与 Web 扫描结果表格同口径，汇总页补 5周线 / MACD30 / MACD60
+    ("above_5w", "5周线"),
+    ("macd_30", "MACD30"),
+    ("macd_60", "MACD60"),
     ("main_wave", "主升浪状态"),
     ("checklist_n", "主升浪满足"),
     ("platform", "平台状态"),
@@ -92,6 +96,7 @@ _SECTION_PREFIX = {
     "自适应 VAP-ATR": "VAP.",
     "财务": "财务.",
     "缠论结构": "缠论.",
+    "MACD状态": "MACD.",
 }
 
 
@@ -100,6 +105,23 @@ def _flag(v) -> str:
     if v is None:
         return "-"
     return "✅" if v else "❌"
+
+
+def _five_week_text(d: Dict[str, Any]) -> str:
+    """W177：5周线状态（站上/跌破/—），只读 payload 顶层 above_5w。"""
+    v = d.get("above_5w")
+    return "站上" if v is True else ("跌破" if v is False else "—")
+
+
+def _macd_state_text(d: Dict[str, Any], freq: str) -> str:
+    """W177：某周期分钟 MACD 状态（金叉/死叉/—），只读 payload 顶层 macd。
+
+    与 Web 扫描表格 ``_macd_state_cell`` 完全同口径（``macd[freq]['state']``），
+    不取数、不重算；历史结果无 macd 字段显示 '—'。
+    """
+    m = (d.get("macd") or {}).get(freq) or {}
+    st = m.get("state")
+    return str(st) if st else "—"
 
 
 def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -120,6 +142,10 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
         "true_resonance": _flag(d.get("true_resonance")),
         "sector_name": sec.get("行业名称", "未知"),
         "price": d.get("price"),
+        # W177：5周线 + 30/60 分钟 MACD 状态（只读顶层 payload，与 Web 同口径）
+        "above_5w": _five_week_text(d),
+        "macd_30": _macd_state_text(d, "30m"),
+        "macd_60": _macd_state_text(d, "60m"),
         "main_wave": main_wave.get("主升浪状态", "-"),
         "checklist_n": f"{cl.get('满足数量', 0)}/8" if cl else "-",
         "platform": plat.get("平台状态", "-"),
@@ -303,6 +329,22 @@ def _detail_flat(d: Dict[str, Any]) -> Dict[str, Any]:
             ]
             if _focus_rows:
                 sec_rows(f"{_label}·重点观察", _focus_rows)
+
+    # W177：分钟 MACD 状态明细（30m/60m 金叉死叉 + DIF/DEA/柱/时间），
+    # 与 Web 扫描结果表格同口径；历史结果无字段显示 '—'。
+    _macd = d.get("macd") or {}
+    for _freq, _label in (("30m", "30m"), ("60m", "60m")):
+        _ms = _macd.get(_freq) or {}
+        sec_rows("MACD状态", [
+            (f"{_label}状态", _ms.get("state") or "—"),
+            (f"{_label}DIF", (_ms.get("dif")
+                              if _ms.get("dif") is not None else "—")),
+            (f"{_label}DEA", (_ms.get("dea")
+                              if _ms.get("dea") is not None else "—")),
+            (f"{_label}柱", (_ms.get("hist")
+                             if _ms.get("hist") is not None else "—")),
+            (f"{_label}时间", _ms.get("ts") or "—"),
+        ])
 
     sec_rows("财务", [
         ("PE", fin.get("PE")),
