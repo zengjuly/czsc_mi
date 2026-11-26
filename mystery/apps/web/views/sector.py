@@ -12,6 +12,41 @@ from mystery.core.pinyin import decorate_option as _decorate_option, parse_optio
 logger = logging.getLogger(__name__)
 
 
+_AUTOSYNC_TTL = 300  # 同一板块 5 分钟内不重复从行情源同步（防 Streamlit rerun 风暴）
+
+
+def _ensure_sector_stocks(s_code: str) -> list:
+    """W175：板块成分股缺失时自动从行情源同步，用户无需手动敲命令。
+
+    流程：先查本地 rel/constituents；为空则调用 ``sync_sector_constituents``
+    经 fuyao ``index-constituents`` 拉取并写入 stock_sector_rel，再回读。
+    用 session_state 按板块做 TTL 节流，避免每次 rerun 都走网络。
+    任何异常均降级为空列表，不阻塞页面。
+    """
+    svc = _service()
+    stocks = svc.market.db.get_sector_stocks(s_code)
+    if stocks:
+        return stocks
+    import time as _time
+    now = _time.time()
+    stamp_key = f"_sector_autosync_ts::{s_code}"
+    last = st.session_state.get(stamp_key, 0)
+    if now - last < _AUTOSYNC_TTL:
+        return []
+    st.session_state[stamp_key] = now
+    try:
+        from mystery.config import load_config
+        from mystery.services.sync import sync_sector_constituents
+        with st.spinner(f"自动同步 {s_code} 成分股（首次，请稍候）..."):
+            out = sync_sector_constituents(s_code, cfg=load_config())
+        logger.info("板块成分股自动同步 %s: %s", s_code, out)
+        if out.get('written'):
+            return svc.market.db.get_sector_stocks(s_code)
+    except Exception as exc:  # noqa: BLE001 自动同步失败降级，不抛给页面
+        logger.warning("板块成分股自动同步失败 %s: %s", s_code, exc)
+    return []
+
+
 def view_sector():
     st.header("板块钻取（真实指数，非成分股抽样）")
     svc = _service()
@@ -29,23 +64,23 @@ def view_sector():
     c_top, c_all = st.columns(2)
     if c_top.button("分析板块成分股 Top10", type="primary",
                     use_container_width=True):
-        stocks = svc.market.db.get_sector_stocks(s_code)[:10]
+        stocks = _ensure_sector_stocks(s_code)[:10]
         if not stocks:
             st.warning(
-                f"该板块暂无成分股数据（stock_sector_rel 未同步 {s_code}）。"
-                f"执行 `czsc-mi sector-sync --sector {s_code}` 同步后重试，"
-                "或改用板块强度表/全市场扫描。")
+                f"已尝试自动从行情源同步 {s_code} 成分股但仍为空，"
+                "可能网络临时不可用或该板块确无成分股；"
+                "可稍后重试，或改用板块强度表/全市场扫描。")
         else:
             with st.spinner(f"分析 {len(stocks)} 只成分股..."):
                 rows = scan_market(universe=stocks, include_detail=False,
                                    scan_type=f"sector:{s_name}")
                 st.session_state['sector_results'] = rows
     if c_all.button("🚀 后台扫描全部成分股", use_container_width=True):
-        stocks = svc.market.db.get_sector_stocks(s_code)
+        stocks = _ensure_sector_stocks(s_code)
         if not stocks:
             st.warning(
-                f"该板块暂无成分股数据（stock_sector_rel 未同步 {s_code}）。"
-                f"执行 `czsc-mi sector-sync --sector {s_code}` 同步后重试。")
+                f"已尝试自动从行情源同步 {s_code} 成分股但仍为空，"
+                "可能网络临时不可用或该板块确无成分股，请稍后重试。")
         else:
             _bg_launch(f"板块:{s_name}({len(stocks)})",
                        lambda cb, holder, _st=stocks, _nm=s_name: scan_market(
@@ -209,6 +244,7 @@ __all__ = [
     '_sector_change_pct',
     '_sector_strength_table',
     '_sector_drilldown_cached',
+    '_ensure_sector_stocks',
     '_render_sector_drilldown',
     'sector_drilldown_view',
     'related_stock_rows',
