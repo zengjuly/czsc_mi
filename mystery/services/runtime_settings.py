@@ -391,6 +391,86 @@ def sector_options_normalized() -> Dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------------------------
+# W178：250 日线主升浪战法参数（独立页面可全部调节 + 一键还原）
+# ---------------------------------------------------------------------------
+# 键名 = env 名 = core.yearline_wave.DEFAULTS 的键（大写前缀区分）。
+# Web 参数页 / CLI / 扫描 / 回测统一经此读取，覆盖层 + env 优先级同 wave3。
+# core 层零 IO、不依赖 service 层，此处正常导入无循环。
+try:
+    from ..core.yearline_wave import DEFAULTS as _YL_DEFAULTS  # noqa: E402
+except Exception:  # noqa: BLE001
+    _YL_DEFAULTS = {}
+
+YEARLINE_ENV_KEYS: tuple = ("MYSTERY_YEARLINE_ENABLED",) + tuple(
+    "MYSTERY_YL_" + k for k in _YL_DEFAULTS
+)
+
+# Web 参数页表单元数据直接复用 core 单一来源（PARAM_FIELDS），避免口径漂移。
+YEARLINE_DEFAULTS: Dict[str, str] = {"MYSTERY_YEARLINE_ENABLED": "1"}
+for _k, _v in _YL_DEFAULTS.items():
+    YEARLINE_DEFAULTS["MYSTERY_YL_" + _k] = str(_v)
+
+YEARLINE_OVERRIDE_PATH: Path = resolve_override_path(
+    "MYSTERY_YEARLINE_OVERRIDE", "yearline_wave_override.json")
+
+
+def load_yearline_override() -> Dict[str, str]:
+    return load_override(YEARLINE_OVERRIDE_PATH, YEARLINE_ENV_KEYS)
+
+
+def save_yearline_override(opts: Dict[str, Any]) -> None:
+    """保存网页表单：只存已知键、跳过空串（保持稀疏语义；0/false 合法要保留）。"""
+    clean: Dict[str, str] = {}
+    for k, v in (opts or {}).items():
+        if k not in YEARLINE_ENV_KEYS or v is None:
+            continue
+        s = str(v).strip()
+        if s != "":
+            clean[k] = s
+    save_override(YEARLINE_OVERRIDE_PATH, clean)
+
+
+def clear_yearline_override() -> None:
+    clear_override(YEARLINE_OVERRIDE_PATH)
+
+
+def yearline_override_exists() -> bool:
+    return YEARLINE_OVERRIDE_PATH.is_file()
+
+
+def yearline_options_effective() -> Dict[str, str]:
+    """实际生效的稀疏口径 = 覆盖层 + env（env 优先）。"""
+    out: Dict[str, str] = dict(load_yearline_override())
+    for k in YEARLINE_ENV_KEYS:
+        v = os.environ.get(k)
+        if v is not None and str(v).strip() != "":
+            out[k] = str(v).strip()
+    return out
+
+
+def yearline_options_display() -> Dict[str, str]:
+    """面板展示用完整生效值 = 代码默认 + 覆盖层 + env。"""
+    out = dict(YEARLINE_DEFAULTS)
+    out.update(yearline_options_effective())
+    return out
+
+
+def yearline_options_params() -> Dict[str, Any]:
+    """转给 core.evaluate 的稀疏参数 dict（去掉 MYSTERY_YL_ 前缀 / 开关键）。
+
+    数值键转 float/int 由 core 内部做（_p 返回原值），这里只做键名映射，
+    保持字符串值（core 里 _p/int/float 会安全转换）。布尔开关不进 params。
+    """
+    eff = yearline_options_effective()
+    out: Dict[str, Any] = {}
+    prefix = "MYSTERY_YL_"
+    for k, v in eff.items():
+        if k.startswith(prefix):
+            out[k[len(prefix):]] = v
+    return out
+
+
 __all__ = [
     "RUNTIME_OVERRIDE_DIR", "resolve_override_path",
     "load_override", "save_override", "clear_override",
@@ -408,4 +488,8 @@ __all__ = [
     "load_sector_override", "save_sector_override", "clear_sector_override",
     "sector_override_exists", "sector_options_effective",
     "sector_options_display", "sector_options_normalized",
+    "YEARLINE_ENV_KEYS", "YEARLINE_DEFAULTS", "YEARLINE_OVERRIDE_PATH",
+    "load_yearline_override", "save_yearline_override", "clear_yearline_override",
+    "yearline_override_exists", "yearline_options_effective",
+    "yearline_options_display", "yearline_options_params",
 ]

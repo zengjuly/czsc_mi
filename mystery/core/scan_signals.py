@@ -48,7 +48,7 @@ def classify(d: Dict[str, Any]) -> Dict[str, Any]:
     """返回稳定键：vap_atr_break / chip_low / chip_low_unknown / chip_quiet /
     true_resonance / turnover_20 / price_pos / labels /
     bull_engulf / gap_up / gap_breakout / gap_continuation / gap_exhaustion /
-    low_ground_volume。
+    low_ground_volume / yearline_candidate。
     """
     out: Dict[str, Any] = {
         "vap_atr_break": False,
@@ -69,8 +69,15 @@ def classify(d: Dict[str, Any]) -> Dict[str, Any]:
         "has_breakout": False,
         "breakout_confirm": False,
         "false_breakout": False,
+        "yearline_candidate": False,   # W178: 250日线战法候选
         "labels": [],
     }
+    yl = d.get("yearline_wave", {}) or {}  # W178
+    if yl and yl.get("verdict") == "候选":
+        out["yearline_candidate"] = True
+        out["labels"].append("250日线主升浪候选")
+    elif yl and yl.get("stage"):
+        out["labels"].append(f"250战法{yl.get('stage_name') or yl.get('stage')}")
     m = d.get("mystery", {}) or {}
     vap = m.get("vap_atr", {}) or {}
     plat = m.get("platform", {}) or {}
@@ -176,12 +183,16 @@ def _three_resonance_of(r: Dict[str, Any]) -> bool:
 def filter_by_signal(results: list, signal: str) -> list:
     """按信号名过滤扫描结果（signal ∈ vap_atr / chip_low / true_resonance /
     three_resonance / bull_engulf / gap / gap_breakout / gap_continuation /
-    gap_exhaustion / low_ground_volume）。
+    gap_exhaustion / low_ground_volume / yearline_candidate）。
     """
     # W72/建议7：三级共振是结果明细里的既有判定，非 classify 打平字段，
     # 单独走只读分支，避免改动 classify 的既有返回契约。
     if signal == "three_resonance":
         return [r for r in results if _three_resonance_of(r)]
+    # W178：250 战法候选直接读落库的 yearline_wave.verdict（非 classify 打平字段）
+    if signal == "yearline_candidate":
+        return [r for r in results
+                if (r.get("yearline_wave") or {}).get("verdict") == "候选"]
     key = {"vap_atr": "vap_atr_break", "chip_low": "chip_low",
            "true_resonance": "true_resonance",
            "bull_engulf": "bull_engulf", "gap": "gap_up",

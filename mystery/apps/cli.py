@@ -480,6 +480,59 @@ def _cmd_scan_body(args: argparse.Namespace, *,
     return 0
 
 
+def _cmd_yearline_wave(args: argparse.Namespace) -> int:
+    """W178：`czsc-mi yearline-wave` — 250 日线主升浪战法扫描（只读、不评分）。
+
+    逐票评估六要素（平粘翘穿踩涨）→ 五阶段 → 有效跌破止损，参数从运行时
+    覆盖层读取（与 Web 参数页同源）。只读本地日 K，不写 scan_jobs。
+    """
+    from ..services import runtime_settings as rts
+    from ..services.yearline_wave_scan import evaluate_one, params_from_settings
+    from ..store.db import MysteryDB
+
+    _print_db_fingerprint()
+    params = params_from_settings()
+    db = MysteryDB(args.db) if getattr(args, "db", None) else MysteryDB()
+    symbols = list(args.symbols or [])
+    if not symbols and getattr(args, "watchlist", True):
+        try:
+            from ..services import watchlist as _wl
+            symbols = list(_wl.load_symbols() or [])
+        except Exception:
+            symbols = []
+    if args.limit:
+        symbols = symbols[:args.limit]
+    rows = []
+    for sym in symbols:
+        try:
+            r = evaluate_one(db, sym, params=params)
+        except Exception as exc:  # noqa: BLE001
+            r = {"verdict": "回避", "reason": str(exc)[:60]}
+        r = {"symbol": sym, **r}
+        rows.append(r)
+    if args.json:
+        print(json.dumps({"params": params, "results": rows},
+                         ensure_ascii=False, indent=2))
+        return 0
+    print(f"\n250 日线主升浪扫描 | {len(rows)} 只 | 参数来自运行时覆盖层")
+    print("-" * 96)
+    print(f"{'代码':<12} {'结论':<6} {'阶段':<18} {'平':<3} {'粘':<3} {'翘':<3} "
+          f"{'穿':<3} {'踩':<3} {'涨':<3} {'距年线%':>8} {'止损':>9}")
+    print("-" * 96)
+    for r in rows:
+        def mk(k):
+            v = r.get(k)
+            return '✅' if v else ('❌' if v is False else '-')
+        print(f"{r.get('symbol', ''):<12} {r.get('verdict', '-'):<6} "
+              f"{str(r.get('stage_name') or '-'):<18} "
+              f"{mk('平'):<3} {mk('粘'):<3} {mk('翘'):<3} {mk('穿'):<3} "
+              f"{mk('踩'):<3} {mk('涨'):<3} "
+              f"{str(r.get('d250') or '-'):>8} {str(r.get('stop') or '-'):>9}")
+    from ..core.yearline_wave import DISCLAIMER
+    print("\n" + DISCLAIMER)
+    return 0
+
+
 def _cmd_wave3(args: argparse.Namespace) -> int:
     """处理 `czsc-mi wave3`：三浪主升策略扫描（只读、不评分、不写 scan_jobs）。
 
@@ -1165,6 +1218,18 @@ def main(argv: Optional[list] = None) -> int:
     wp = wsub.add_parser("refresh-board-names",
                          help="仅刷新板块展示名（重读 blocknew.cfg），不动自选股成员")
     wp.set_defaults(func=_cmd_refresh_board_names)
+
+    # W178：250 日线主升浪战法扫描
+    p = sub.add_parser(
+        "yearline-wave",
+        help="250 日线主升浪战法扫描（平粘翘穿踩涨 + 五阶段 + 有效跌破止损）")
+    p.add_argument("--symbols", nargs="*", default=None, help="指定代码")
+    p.add_argument("--watchlist", action="store_true",
+                   help="只扫自选股（默认）")
+    p.add_argument("--limit", type=int, default=None, help="最多扫 N 只")
+    p.add_argument("--db", default=None, help="数据库路径（默认配置路径）")
+    p.add_argument("--json", action="store_true", help="输出完整 JSON")
+    p.set_defaults(func=_cmd_yearline_wave)
 
     p = sub.add_parser(
         "wave3",

@@ -53,6 +53,13 @@ from ..core import wave3
 from . import scan as _scan
 from . import wave3_scan as _w3s
 from .runtime_settings import scan_wave3_options_effective
+# W178：250 日线主升浪战法（与 wave3 平行，失败降级、开关默认开）
+try:
+    from . import yearline_wave_scan as _yls
+    from .runtime_settings import yearline_options_effective as _yl_eff
+except Exception:  # noqa: BLE001 老部署缺模块时静默降级
+    _yls = None  # type: ignore
+    _yl_eff = None  # type: ignore
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +251,18 @@ class StreamingScan:
         except Exception:  # noqa: BLE001 配置读取失败按默认全量处理
             pass
 
+        # W178：年线战法开关 + 参数（与参数页同源，热生效）
+        self.yl_on = True
+        self.yl_params = {}
+        if _yls is not None:
+            try:
+                yeff = _yl_eff() if _yl_eff else {}
+                self.yl_on = str(yeff.get("MYSTERY_YEARLINE_ENABLED", "1")).strip() not in (
+                    "0", "false", "False", "no", "off", "")
+                self.yl_params = _yls.params_from_settings()
+            except Exception:  # noqa: BLE001
+                pass
+
         # 组合层唯一保留的跨票状态：KB 级 assessment + 候选收益序列
         self.assessments: List[Dict[str, Any]] = []
         self.cand_returns: Dict[str, Any] = {}
@@ -386,6 +405,21 @@ class StreamingScan:
         finally:
             daily = daily_rec = weekly = monthly = None
 
+    def _yearline_one(self, d: Dict[str, Any]) -> Dict[str, Any]:
+        """W178：单票 250 日线主升浪评估（复用 wave3_scan 取数，失败降级）。"""
+        if _yls is None:
+            return {}
+        raw = str(d.get("symbol") or "")
+        try:
+            sym = normalize_symbol(raw)
+        except Exception:  # noqa: BLE001
+            sym = raw
+        try:
+            return _yls.evaluate_one(self.db, sym, str(d.get("name") or ""),
+                                     params=self.yl_params)
+        except Exception as e:  # noqa: BLE001
+            return {"verdict": "回避", "reason": str(e)[:80], "data_ok": False}
+
     def _finish_batch(self, part: List[Dict[str, Any]], part_failed: int) -> None:
         """逐票补齐个股级全部分析 → 按 batch 分批落盘 → 释放批对象。
 
@@ -418,6 +452,12 @@ class StreamingScan:
                         self.cand_returns[sym] = ret
                 else:
                     self.status[sym] = str(compact.get("reason") or "")[:80]
+            # W178：年线战法结论（与 wave3 平行、独立开关；失败不影响既有结果）
+            if self.yl_on:
+                try:
+                    d["yearline_wave"] = self._yearline_one(d)
+                except Exception as exc:  # noqa: BLE001
+                    d["yearline_wave"] = {"verdict": "回避", "reason": str(exc)[:60]}
         n = len(part)
         for i in range(0, n, self.batch):
             sub = part[i:i + self.batch]

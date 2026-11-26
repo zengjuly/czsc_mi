@@ -35,6 +35,7 @@ SCAN_SIG_OPTIONS = {
     "筹码低位": "chip_low",
     "回踩确认突破": "breakout_confirm",
     "假突破": "false_breakout",
+    "250日线主升浪": "yearline_candidate",  # W178
     "仅大盘不匹配": "__market_mismatch__",
 }
 _SIGNAL_TO_LABEL = {v: k for k, v in SCAN_SIG_OPTIONS.items()}
@@ -390,6 +391,29 @@ def _wave3_cell(row: dict, key: str):
     return '-' if v is None or v == '' else v
 
 
+def _yearline_cell(row: dict, key: str):
+    """W178：取扫描行内 250 日线战法字段；旧 job 缺字段统一显示 '-'。"""
+    y = row.get('yearline_wave') or {}
+    v = y.get(key)
+    if v is None or v == '':
+        return '-'
+    if isinstance(v, bool):
+        return '✅' if v else '❌'
+    return v
+
+
+def _yearline_six_text(row: dict) -> str:
+    """W178：六要素 平/粘/翘/穿/踩/涨 拼成紧凑串（✅/❌/-）。"""
+    y = row.get('yearline_wave') or {}
+    if not y or y.get('verdict') is None:
+        return '-'
+    s = ''
+    for k in ('平', '粘', '翘', '穿', '踩', '涨'):
+        v = y.get(k)
+        s += ('✅' if v else '❌') if isinstance(v, bool) else '-'
+    return s
+
+
 def _index_cell(row: dict):
     """W84：指数研判单元格（年线位置 + MA 排列）；非指数行返回 '—'。"""
     ia = row.get('index_analysis')
@@ -676,6 +700,12 @@ def _scan_table_data(rows: list, nav_key: str = "") -> list:
             '三浪止损': _wave3_cell(row, 'stop'),
             '三浪建议(手)': _wave3_cell(row, 'lots'),
             '组合缩放': _wave3_cell(row, 'scale_down'),
+            # W178：250 日线主升浪战法（随 payload 落库；旧 job 显示 '-'）
+            '250结论': _yearline_cell(row, 'verdict'),
+            '250阶段': _yearline_cell(row, 'stage_name'),
+            '250六要素': _yearline_six_text(row),
+            '250距年线%': _yearline_cell(row, 'd250'),
+            '250止损': _yearline_cell(row, 'stop'),
             # W82：典型 K 线组合形态（随 payload_json 落库；旧 job 显示 '—'）
             '日K形态': ((row.get('candlestick') or {}).get('summary_daily')
                        or '—'),

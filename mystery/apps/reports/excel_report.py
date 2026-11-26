@@ -64,6 +64,12 @@ SUMMARY_COLS = [
     ("w3_stop", "三浪止损"),
     ("w3_lots", "三浪建议(手)"),
     ("w3_scale", "组合缩放"),
+    # W178：250 日线主升浪战法（随 payload 落库；旧任务无字段显示 '-'）
+    ("yl_verdict", "250结论"),
+    ("yl_stage", "250阶段"),
+    ("yl_six", "250六要素(平粘翘穿踩涨)"),
+    ("yl_d250", "250距年线%"),
+    ("yl_stop", "250止损价"),
     # W82：典型 K 线组合形态（日 K / 周 K 独立分析，只读 payload 附加字段）
     ("candle_daily", "日K形态"),
     ("candle_weekly", "周K形态"),
@@ -97,6 +103,7 @@ _SECTION_PREFIX = {
     "财务": "财务.",
     "缠论结构": "缠论.",
     "MACD状态": "MACD.",
+    "250日线战法": "250战法.",  # W178
 }
 
 
@@ -183,6 +190,22 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
         "w3_scale": (w3.get("scale_down")
                      if w3.get("scale_down") is not None else "-"),
     })
+    # W178：250 日线主升浪（只读 payload 附加字段，不重算）
+    ylw = d.get("yearline_wave") or {}
+    if ylw:
+        six = ''.join(('✅' if ylw.get(k) else '❌')
+                      if isinstance(ylw.get(k), bool) else '-'
+                      for k in ('平', '粘', '翘', '穿', '踩', '涨'))
+        row.update({
+            "yl_verdict": ylw.get("verdict") or "-",
+            "yl_stage": ylw.get("stage_name") or "-",
+            "yl_six": six,
+            "yl_d250": (ylw.get("d250") if ylw.get("d250") is not None else "-"),
+            "yl_stop": (ylw.get("stop") if ylw.get("stop") is not None else "-"),
+        })
+    else:
+        row.update({"yl_verdict": "-", "yl_stage": "-", "yl_six": "-",
+                    "yl_d250": "-", "yl_stop": "-"})
     # W82：形态结论（只读 payload 顶层 candlestick；旧任务无字段显示 '—'）
     row.update({
         "candle_daily": _rf.candlestick_daily_text(d),
@@ -345,6 +368,24 @@ def _detail_flat(d: Dict[str, Any]) -> Dict[str, Any]:
                              if _ms.get("hist") is not None else "—")),
             (f"{_label}时间", _ms.get("ts") or "—"),
         ])
+
+    # W178：250 日线主升浪战法详情（六要素 + 阶段 + 止损；缺字段显示 —）
+    ylw = d.get("yearline_wave") or {}
+    _six = ''.join(('✅' if ylw.get(k) else '❌')
+                   if isinstance(ylw.get(k), bool) else '-'
+                   for k in ('平', '粘', '翘', '穿', '踩', '涨'))
+    sec_rows("250日线战法", [
+        ("结论", ylw.get("verdict") or "—"),
+        ("结论理由", ylw.get("verdict_reason") or "—"),
+        ("当前阶段", ylw.get("stage_name") or "—"),
+        ("六要素(平粘翘穿踩涨)", _six if ylw else "—"),
+        ("距年线%", (ylw.get("d250") if ylw.get("d250") is not None else "—")),
+        ("历史涨幅", (ylw.get("gain") if ylw.get("gain") is not None else "—")),
+        ("止损价", (ylw.get("stop") if ylw.get("stop") is not None else "—")),
+        ("已有效跌破", "是" if ylw.get("stop_triggered") else ("否" if ylw else "—")),
+        ("硬条件", ylw.get("hard") or "—"),
+        ("均线多头排列", "是" if ylw.get("bull_align") else ("否" if ylw else "—")),
+    ])
 
     sec_rows("财务", [
         ("PE", fin.get("PE")),

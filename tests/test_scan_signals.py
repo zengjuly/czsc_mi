@@ -180,6 +180,7 @@ def test_no_signals_default():
         "has_breakout": False,
         "breakout_confirm": False,
         "false_breakout": False,
+        "yearline_candidate": False,  # W178
         "labels": [],
     }
 
@@ -198,3 +199,8 @@ def test_filter_by_signal():
     # unknown 不计入 chip_low 命中
     assert "d" not in [r["symbol"] for r in filter_by_signal(tagged, "chip_low")]
     assert len(filter_by_signal(tagged, "bogus")) == 4
+    # W178：250 战法候选过滤只读落库的 yearline_wave.verdict
+    yl_rows = [{"symbol": "y", "yearline_wave": {"verdict": "候选"}},
+               {"symbol": "n", "yearline_wave": {"verdict": "回避"}},
+               {"symbol": "x"}]
+    assert [r["symbol"] for r in filter_by_signal(yl_rows, "yearline_candidate")] == ["y"]

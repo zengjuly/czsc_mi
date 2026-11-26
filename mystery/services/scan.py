@@ -794,6 +794,15 @@ def _attach_wave3(results: List[Dict[str, Any]], *,
                 f"×{summary.get('scale_down')}")
     except Exception as e:  # noqa: BLE001 附加策略不得影响既有扫描
         logger.warning(f"[scan] 三浪合并跳过（不影响既有扫描）: {str(e)[:100]}")
+    # W178：250 日线主升浪（与三浪平行，独立开关；同库同源、失败降级）
+    try:
+        from .yearline_wave_scan import attach_yearline_to_results
+        ysum = attach_yearline_to_results(stock_results, db=db)
+        if ysum.get("enabled"):
+            logger.info(f"[scan] 250日线战法已合并：候选 {ysum.get('candidates')}/"
+                        f"{ysum.get('scanned')}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[scan] 250日线战法合并跳过（不影响既有扫描）: {str(e)[:100]}")
 
 
 def _index_result(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -982,7 +991,8 @@ _SLIM_SCALARS = ("symbol", "name", "trade_date", "price", "score", "advice",
                  "high_120",
                  # W159: 5周线状态，报告详情表格 _five_week_cell 需要该标量
                  "above_5w")
-_SLIM_OBJECTS = ("wave3", "wave3_portfolio", "accumulation", "index_analysis",
+_SLIM_OBJECTS = ("wave3", "wave3_portfolio", "yearline_wave",  # W178: 250日线主升浪
+                 "accumulation", "index_analysis",
                  # W159: 分钟 MACD（30m/60m），报告详情 _macd_state_cell 需要该对象
                  "macd",
                  # W176: 个股详情 PE/PB(financial) 与行业趋势分(sector)——
