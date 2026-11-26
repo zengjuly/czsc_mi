@@ -89,6 +89,17 @@ def _bars(db, symbol: str, period: str):
         return None
 
 
+def _target_symbols(db, rule: Dict) -> List[str]:
+    """W176：规则的全部标的；兼容旧规则（无 target 行）用 symbol。"""
+    try:
+        syms = db.get_rule_symbols(rule['id']) if hasattr(db, 'get_rule_symbols') else []
+    except Exception:
+        syms = []
+    if not syms and rule.get('symbol'):
+        syms = [rule['symbol']]
+    return [s for s in syms if s and s != 'MULTI']
+
+
 def evaluate_all(db, symbols: Optional[List[str]] = None,
                  notify: bool = True, *, today: Optional[str] = None,
                  periods: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -108,7 +119,10 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
     rules = db.list_rules(enabled_only=True)
     if symbols:
         symset = set(symbols)
-        rules = [r for r in rules if r.get("symbol") in symset]
+        # W176: 多标的——规则的任一 target 命中即纳入
+        rules = [r for r in rules
+                 if r.get("symbol") in symset
+                 or bool(symset & set(_target_symbols(db, r)))]
     pset = set(periods) if periods else None
     rows: List[Dict[str, Any]] = []
     notified = 0
@@ -123,30 +137,43 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
             if logic != "OR" and not rule_periods.issubset(pset):
                 continue  # AND 规则需全部周期齐备才评估，避免半成品误判
             conds = due_conds
-        bp = {}
-        for c in conds:
-            p = str(c.get("period", "daily"))
-            if p not in bp:
-                bp[p] = _bars(db, rule["symbol"], p)
         eval_rule = rule
         if pset is not None:
             eval_rule = dict(rule)
             eval_rule["conditions"] = conds
-        res = evaluate_rule(eval_rule, bp)
-        hit = bool(res["hit"])
-        rows.append({
-            "id": rule["id"],
-            "symbol": rule["symbol"],
-            "name": rule["name"],
-            "logic": rule["logic"],
-            "hit": hit,
-            "status": "✅ 成立" if hit else "— 未成立",
-            "条件": res["summary"],
-            "观测理由": rule.get("reason", ""),
-            "最近命中": rule.get("last_hit_date", "") or "—",
-        })
-        if hit:
-            # 首次命中或跨日命中：更新 last_hit_date/hit_count
+        # W176: 逐标的评估
+        targets = _target_symbols(db, rule)
+        if symbols:
+            targets = [t for t in targets if t in set(symbols)] or targets
+        name_map = {t.get('symbol'): t.get('name', '')
+                    for t in (rule.get('targets') or [])}
+        hit_symbols = []
+        for sym in targets:
+            bp = {}
+            for c in conds:
+                p = str(c.get("period", "daily"))
+                if p not in bp:
+                    bp[p] = _bars(db, sym, p)
+            one = dict(eval_rule)
+            one["symbol"] = sym
+            res = evaluate_rule(one, bp)
+            hit = bool(res["hit"])
+            _nm = name_map.get(sym) or rule.get('name', '')
+            rows.append({
+                "id": rule["id"],
+                "symbol": sym,
+                "name": _nm,
+                "logic": rule["logic"],
+                "hit": hit,
+                "status": "✅ 成立" if hit else "— 未成立",
+                "条件": res["summary"],
+                "观测理由": rule.get("reason", ""),
+                "最近命中": rule.get("last_hit_date", "") or "—",
+            })
+            if hit:
+                hit_symbols.append(f"{sym} {_nm}".strip())
+        if hit_symbols:
+            # 规则级去重：当天首次命中才发（多标的合并一条通知，避免刷屏）
             first_of_day = (rule.get("last_hit_date") or "") != today
             db.mark_rule_hit(rule["id"], today)
             if notify and rule.get("notify") and first_of_day:
@@ -154,8 +181,10 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
                 if pset is not None:
                     hit_periods = sorted({str(c.get("period", "daily")) for c in conds})
                     period_tag = f"触发周期：{'/'.join(hit_periods)}\n"
-                text = (f"📌 观测条件成立｜{rule['symbol']} {rule['name']}\n"
-                        f"{period_tag}条件（{res['logic']}）：{res['summary']}\n"
+                _summary = rows[-len(targets)]["条件"] if targets else ""
+                text = (f"📌 观测条件成立｜{rule['name'] or rule['id']}\n"
+                        f"命中标的（{len(hit_symbols)}）：{'；'.join(hit_symbols)}\n"
+                        f"{period_tag}条件（{rule['logic']}）：{_summary}\n"
                         f"观测理由：{rule.get('reason') or '（未填写）'}")
                 if feishu.send_text(text, prefix="观测提醒 "):
                     notified += 1

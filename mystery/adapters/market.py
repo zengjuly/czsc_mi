@@ -67,6 +67,12 @@ class MarketDataClient:
         # 线程安全：daily 用 ThreadPoolExecutor 并发调 fetch_bars。
         self._index_cache: Dict[str, BarSeries] = {}
         self._index_lock = threading.Lock()
+        # W176: akshare 实时换手率补齐会话缓存（成功票当日不重复拉），
+        # 与 baostock 历史回填互补：回填覆盖存量，此路径补最新交易日。
+        self._turn_ak_cache: Dict[str, float] = {}
+        self._turn_ak_lock = threading.Lock()
+        self._turn_ak_enabled = os.environ.get(
+            'MYSTERY_TURNOVER_AKSHARE', '1').strip() not in ('0', 'false', 'no')
 
     # ---------------- W94/D：历史回放 as_of 上限 ----------------
     def _clamp_end(self, end: Optional[str]) -> Optional[str]:
@@ -80,6 +86,88 @@ class MarketDataClient:
         if end is None or str(end)[:10] > self.as_of:
             return self.as_of
         return end
+
+    # ---------------- W176: akshare 实时换手率补齐 ----------------
+    def _ensure_turnover_akshare(self, internal: str, df: pd.DataFrame) -> pd.DataFrame:
+        """日线换手率全空时用 akshare(东财) 拉真值补齐并回写 SQLite。
+
+        背景：ths/tdx/DuckDB 均无换手率（DuckDB turnover 实为成交额），
+        O3 库近月 turn 全 NULL。baostock 回填脚本补存量历史，本路径补
+        最新交易日并持久化，形成双保险。失败静默降级，绝不抛给主流程。
+        """
+        if df is None or df.empty or self.as_of or not self._turn_ak_enabled:
+            return df
+        # 兼容中文列（DuckDB/ths 分支）与英文列（SQLite 分支）
+        dt_col = 'date' if 'date' in df.columns else ('日期' if '日期' in df.columns else None)
+        if dt_col is None:
+            return df
+        if '换手率' not in df.columns:
+            # DuckDB 分支不返回换手率列（turnover 实为成交额被丢弃），
+            # 这里补一个全空列，让后续 akshare 补齐路径照常工作。
+            df = df.copy()
+            df['换手率'] = None
+        # 已有有效换手率（>50% 非空）则不触发网络
+        valid = df['换手率'].notna()
+        try:
+            valid = valid & (df['换手率'].astype(float) > 0)
+        except Exception:
+            pass
+        if valid.sum() >= max(1, int(len(df) * 0.5)):
+            return df
+        # 仅个股（600150.SH / 000001.SZ / 8xxxxx.BJ），跳过指数与非标代码
+        num, _, suf = internal.partition('.')
+        if not (num.isdigit() and len(num) == 6
+                and suf.upper() in ('SH', 'SZ', 'BJ')):
+            return df
+        now = time.time()
+        with self._turn_ak_lock:
+            last = self._turn_ak_cache.get(internal, 0)
+            if now - last < 1800:  # 30min 内成功拉过则跳过
+                return df
+        try:
+            import akshare as ak
+            dts = pd.to_datetime(df[dt_col].astype(str)).dt.strftime('%Y-%m-%d')
+            d0, d1 = str(dts.min())[:10], str(dts.max())[:10]
+            raw = ak.stock_zh_a_hist_em(
+                symbol=num, period='daily',
+                start_date=d0.replace('-', ''), end_date=d1.replace('-', ''),
+                adjust='')
+            if raw is None or raw.empty or '换手率' not in raw.columns:
+                return df
+            tmap = dict(zip(
+                pd.to_datetime(raw['日期'].astype(str)).dt.strftime('%Y-%m-%d'),
+                pd.to_numeric(raw['换手率'], errors='coerce')))
+            mapped = dts.map(tmap)
+            out = df.copy()
+            out['换手率'] = out['换手率'].where(out['换手率'].notna(), mapped)
+            filled = int(out['换手率'].notna().sum())
+            if filled == 0:
+                return df
+            # 持久化：只 UPDATE turn 列，绝不碰 OHLCV（复用 upsert_kline 会
+            # 用 None 覆盖其它列，故这里用精确 UPDATE ... WHERE code+date+period）
+            try:
+                db_code = _codes.db_code_of(internal)
+                conn = self.db._connect()
+                try:
+                    pairs = [(float(t), str(d)[:10]) for d, t in zip(dts, mapped)
+                             if pd.notna(t) and float(t) > 0]
+                    if pairs:
+                        conn.executemany(
+                            "UPDATE stock_kline_data SET turn=?,turn_source='akshare_em' "
+                            "WHERE code=? AND date=? AND period='daily' AND (turn IS NULL OR turn=0)",
+                            [(t, db_code, d) for t, d in pairs])
+                        conn.commit()
+                finally:
+                    conn.close()
+            except Exception as _e:  # noqa: BLE001 回写失败不影响本次返回
+                logger.debug(f"[ak换手] 回写SQLite失败 {internal}: {str(_e)[:60]}")
+            with self._turn_ak_lock:
+                self._turn_ak_cache[internal] = now
+            logger.info(f"[ak换手] {internal} 补齐 {filled}/{len(out)} 根")
+            return out
+        except Exception as e:  # noqa: BLE001 外部接口失败静默降级
+            logger.debug(f"[ak换手] {internal} 失败: {type(e).__name__} {str(e)[:60]}")
+            return df
 
     # ---------------- 主入口 ----------------
     def fetch_bars(self, symbol: str, freq: str = "1d",
@@ -101,6 +189,7 @@ class MarketDataClient:
         if df is None or df.empty:
             return BarSeries(symbol=internal, freq=freq, adjust=self.adjust, source='')
         df = _slice(df, start, end)
+        df = self._ensure_turnover_akshare(internal, df)
         return _df_to_series(df, internal, freq, self.adjust, source)
 
     def resample_bars(self, daily: "BarSeries", freq: str) -> "BarSeries":

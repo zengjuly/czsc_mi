@@ -106,6 +106,83 @@ def render_stock_comments(symbol: str):
                 st.rerun()
 
 
+# ---------- W176: 多标的编辑器（个股/板块/指数 + 全部自选股） ----------
+def _parse_target_text(text: str) -> list:
+    """把逗号/空格/换行/分号分隔的代码串解析为 targets 列表。
+
+    代码自带名称（如「贵州茅台(600519.SH)」）时一并解析；否则名称留空。
+    """
+    import re
+    out, seen = [], set()
+    for tok in re.split(r'[\s,，;；、]+', (text or '').strip()):
+        tok = tok.strip()
+        if not tok:
+            continue
+        m = re.search(r'[(（]([0-9A-Za-z._]{4,20})[)）]\s*$', tok)
+        if m:
+            code, nm = m.group(1), tok[:m.start()].strip()
+        else:
+            code, nm = tok, ''
+        if code in seen:
+            continue
+        seen.add(code)
+        sec = 'stock'
+        cu = code.upper()
+        if cu.startswith('THS_') or cu.endswith('.TI'):
+            sec = 'sector'
+        elif re.match(r'^\d{6}\.(SH|SZ|BJ)$', cu) and cu[:1] in '039':
+            # 常见指数段：000xxx.SH(上证)、399xxx.SZ(深证)；个股也可能是000开头，
+            # 这里不做强判定，交由用户以代码区分，默认仍按 stock 处理。
+            sec = 'stock'
+        out.append({'symbol': code, 'name': nm, 'sec_type': sec})
+    return out
+
+
+def _targets_editor(state_key: str, default_targets: list = None) -> list:
+    """多标的选择器：输入框 + 股票下拉添加 + 全部自选股；返回 targets 列表。"""
+    if state_key not in st.session_state:
+        st.session_state[state_key] = list(default_targets or [])
+    tgts = st.session_state[state_key]
+    # 单只股票（拼音联想）
+    from mystery.core.pinyin import parse_option as _parse_option
+    code, nm = _stock_pick("添加单只股票（名称/代码/拼音）", key=f"{state_key}_pick")
+    a1, a2 = st.columns([3, 1])
+    if a2.button("＋ 添加", key=f"{state_key}_add"):
+        if code and all(t.get('symbol') != code for t in tgts):
+            tgts.append({'symbol': code, 'name': nm, 'sec_type': 'stock'})
+            st.session_state[state_key] = tgts
+    # 全部自选股
+    if st.checkbox("选择全部自选股", key=f"{state_key}_allwl"):
+        try:
+            from mystery.services import watchlist as _wl
+            for it in _wl.load_watchlist_items():
+                s = it.get('symbol', '')
+                if s and all(t.get('symbol') != s for t in tgts):
+                    tgts.append({'symbol': s, 'name': it.get('name', ''), 'sec_type': 'stock'})
+            st.session_state[state_key] = tgts
+        except Exception:
+            pass
+    # 手工输入多个代码
+    txt = st.text_area("或输入多个代码（个股/板块/指数，逗号或换行分隔，如 600150.SH, ths_885418, 000001.SH）",
+                       key=f"{state_key}_text", height=70)
+    b1, b2 = st.columns([1, 1])
+    if b1.button("解析并加入", key=f"{state_key}_parse"):
+        for t in _parse_target_text(txt):
+            if all(x.get('symbol') != t['symbol'] for x in tgts):
+                tgts.append(t)
+        st.session_state[state_key] = tgts
+    if b2.button("清空标的", key=f"{state_key}_clear"):
+        st.session_state[state_key] = []
+        st.rerun()
+    if tgts:
+        st.caption(f"已选 {len(tgts)} 个标的：" +
+                   "、".join(f"{t.get('name') or ''}({t['symbol']})" for t in tgts[:20]) +
+                   ("…" if len(tgts) > 20 else ""))
+    else:
+        st.caption("⚠️ 尚未选择标的（必需）")
+    return list(st.session_state[state_key])
+
+
 # ---------- 观测规则管理页 ----------
 def _cond_editor(prefix: str) -> dict:
     c1, c2, c3 = st.columns(3)
@@ -143,9 +220,10 @@ def view_watch_rules_page():
                "条件成立时飞书通知并附上条件与观测理由。每日每规则首次成立通知一次。")
 
     with st.expander("➕ 新增观测规则", expanded=False):
-        # W158：与「添加自选股」一致的选择器——支持名称/代码/拼音首字母联想
-        symbol, stock_name = _stock_pick("选择股票（输入名称/代码/拼音，如 gzmt）", key="wr_symbol_pick")
-        st.caption(f"已选：{stock_name or '—'}（{symbol or '—'}）")
+        # W176: 多标的（个股/板块/指数 + 全部自选股）
+        tgts_new = _targets_editor("wr_targets_new")
+        symbol = tgts_new[0]['symbol'] if tgts_new else ''
+        stock_name = tgts_new[0].get('name', '') if tgts_new else ''
         name = st.text_input("规则名称", key="wr_name")
         logic = st.radio("条件关系", ["AND", "OR"], horizontal=True, key="wr_logic")
         reason = st.text_area("观测理由（随通知发出）", key="wr_reason", height=60)
@@ -157,13 +235,14 @@ def view_watch_rules_page():
             st.markdown(f"**条件 {i+1}**")
             conds.append(_cond_editor(f"wr_c{i}"))
         if st.button("保存规则", type="primary", key="wr_save"):
-            if not symbol:
-                st.warning("请选择股票")
+            if not tgts_new:
+                st.warning("请选择至少一个标的")
             else:
                 rid = db.add_rule(symbol, name.strip(), logic, reason.strip(),
-                                  enabled, notify, conds)
+                                  enabled, notify, conds, targets=tgts_new)
                 _sync_rules(db, "watch_rule_added")
-                st.success(f"已保存规则 #{rid}（{stock_name or symbol}）")
+                st.session_state.pop("wr_targets_new", None)
+                st.success(f"已保存规则 #{rid}（{len(tgts_new)} 个标的）")
                 st.rerun()
 
     st.subheader("规则列表")
@@ -172,8 +251,12 @@ def view_watch_rules_page():
         st.info("暂无规则，先在上方新增")
         return
     for r in rules:
-        with st.expander(f"#{r['id']} {r['symbol']} {r['name']} [{r['logic']}] "
+        _tgt_disp = "、".join(
+            (t.get('name') or '') + f"({t['symbol']})" for t in (r.get('targets') or []))
+        with st.expander(f"#{r['id']} {r['name']} [{r['logic']}] "
+                         + f"标的{len(r.get('targets') or [])}个 "
                          + ("启用" if r.get("enabled") else "停用")):
+            st.markdown(f"**标的**：{_tgt_disp or r['symbol']}")
             st.markdown(f"**观测理由**：{r.get('reason') or '（无）'}")
             st.markdown(f"**关系**：{r['logic']} ｜ 通知：{'开' if r.get('notify') else '关'} "
                         f"｜ 最近命中：{r.get('last_hit_date') or '—'} ｜ 命中 {r.get('hit_count',0)} 次")
@@ -188,9 +271,9 @@ def view_watch_rules_page():
                 _sync_rules(db, "watch_rule_deleted")
                 st.rerun()
             if st.session_state.get(f"wr_editing_{r['id']}"):
-                # W158：编辑同样用带拼音联想的选择器，默认预选当前股票
-                new_symbol, _new_sn = _stock_pick("修改股票", key=f"wr_es_{r['id']}",
-                                                  default_code=r["symbol"])
+                # W176: 编辑用多标的编辑器，默认载入当前标的
+                new_tgts = _targets_editor(f"wr_targets_{r['id']}", r.get('targets'))
+                new_symbol = new_tgts[0]['symbol'] if new_tgts else ''
                 new_name = st.text_input("名称", value=r["name"], key=f"wr_en_{r['id']}")
                 new_reason = st.text_area("观测理由", value=r["reason"], key=f"wr_er_{r['id']}")
                 new_logic = st.radio("关系", ["AND", "OR"],
@@ -198,8 +281,12 @@ def view_watch_rules_page():
                                      key=f"wr_el_{r['id']}")
                 e1, e2 = st.columns(2)
                 if e1.button("保存修改", key=f"wr_us_{r['id']}"):
-                    db.update_rule(r["id"], symbol=new_symbol, name=new_name,
-                                   reason=new_reason, logic=new_logic)
+                    if not new_tgts:
+                        st.warning("请保留至少一个标的")
+                    else:
+                        db.update_rule(r["id"], symbol=new_symbol, name=new_name,
+                                       reason=new_reason, logic=new_logic,
+                                       targets=new_tgts)
                     _sync_rules(db, "watch_rule_updated")
                     st.session_state.pop(f"wr_editing_{r['id']}", None)
                     st.rerun()

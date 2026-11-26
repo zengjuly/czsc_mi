@@ -36,13 +36,17 @@ def export_rules(db) -> Dict[str, Any]:
     out: List[Dict[str, Any]] = []
     for r in rules:
         item = {k: r.get(k) for k in _RULE_FIELDS}
+        # W176: 多标的（含 sec_type/name），旧规则 targets 由 repo 用 symbol 兜底
+        item["targets"] = [{'symbol': t.get('symbol'), 'name': t.get('name', ''),
+                            'sec_type': t.get('sec_type', 'stock')}
+                           for t in (r.get('targets') or [])]
         conds = []
         for c in r.get("conditions") or []:
             conds.append({k: c.get(k) for k in _COND_FIELDS})
         item["conditions"] = conds
         out.append(item)
     return {
-        "schema": 1,
+        "schema": 2,
         "kind": "czsc_mi_watch_rules",
         "count": len(out),
         "rules": out,
@@ -119,6 +123,7 @@ def import_rules(db, payload: Dict[str, Any], mode: str = "replace") -> Dict[str
         for c in r.get("conditions") or []:
             cc = {k: c.get(k) for k in _COND_FIELDS}
             conds.append(cc)
+        tgts = r.get("targets") or []
         db.add_rule(
             str(r.get("symbol", "")).strip(),
             str(r.get("name", "") or ""),
@@ -127,6 +132,7 @@ def import_rules(db, payload: Dict[str, Any], mode: str = "replace") -> Dict[str
             bool(r.get("enabled", True)),
             bool(r.get("notify", True)),
             conds,
+            targets=tgts,
         )
         added += 1
     # 回灌是本机主动恢复，不触发自动推送（避免把恢复动作再推一遍）

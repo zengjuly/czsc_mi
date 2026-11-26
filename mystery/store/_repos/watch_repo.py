@@ -76,17 +76,47 @@ class WatchRepoMixin:
             "note": str(c.get("note", "") or ""),
         }
 
+    @staticmethod
+    def _normalize_targets(targets: Optional[List[Dict]], symbol: str = "") -> List[Dict]:
+        """归一标的列表：dict{symbol,name,sec_type}；空则用 symbol 兜底。"""
+        out, seen = [], set()
+        for t in (targets or []):
+            s = str((t or {}).get('symbol', '') or '').strip()
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            out.append({'symbol': s,
+                        'name': str((t or {}).get('name', '') or ''),
+                        'sec_type': str((t or {}).get('sec_type', 'stock') or 'stock')})
+        if not out and symbol:
+            out = [{'symbol': symbol, 'name': '', 'sec_type': 'stock'}]
+        return out
+
+    def _save_targets(self, conn, rid: int, targets: List[Dict]) -> None:
+        """覆写规则的标的列表（先删后插，排序按输入）。"""
+        conn.execute("DELETE FROM watch_rule_target WHERE rule_id=?", (int(rid),))
+        for i, t in enumerate(targets):
+            conn.execute(
+                "INSERT OR REPLACE INTO watch_rule_target(rule_id,symbol,name,sec_type,sort_no) "
+                "VALUES(?,?,?,?,?)",
+                (int(rid), t['symbol'], t.get('name', ''), t.get('sec_type', 'stock'), i))
+
     def add_rule(self, symbol: str, name: str, logic: str, reason: str,
-                 enabled: bool, notify: bool, conditions: List[Dict]) -> int:
+                 enabled: bool, notify: bool, conditions: List[Dict],
+                 targets: Optional[List[Dict]] = None) -> int:
+        tgts = self._normalize_targets(targets, symbol)
+        # 主标的：单标的存原代码（兼容旧逻辑），多标的存 MULTI
+        head = tgts[0]['symbol'] if len(tgts) == 1 else 'MULTI'
         with self._lock:
             conn = self._connect()
             try:
                 cur = conn.execute(
                     "INSERT INTO watch_rule(symbol,name,logic,reason,enabled,notify,created_at,updated_at) "
                     "VALUES(?,?,?,?,?,?,?,?)",
-                    (symbol, name, logic.upper() if logic.upper() in ("AND", "OR") else "AND",
+                    (head, name, logic.upper() if logic.upper() in ("AND", "OR") else "AND",
                      reason, 1 if enabled else 0, 1 if notify else 0, _now(), _now()))
                 rid = int(cur.lastrowid)
+                self._save_targets(conn, rid, tgts)
                 for i, c in enumerate(conditions):
                     nc = self._normalize_cond(c)
                     conn.execute(
@@ -118,6 +148,12 @@ class WatchRepoMixin:
                     params.append(_now())
                     params.append(int(rule_id))
                     conn.execute(f"UPDATE watch_rule SET {','.join(sets)} WHERE id=?", tuple(params))
+                if "targets" in fields:
+                    tgts = self._normalize_targets(fields["targets"], fields.get("symbol", ""))
+                    self._save_targets(conn, rule_id, tgts)
+                    head = tgts[0]['symbol'] if len(tgts) == 1 else 'MULTI'
+                    conn.execute("UPDATE watch_rule SET symbol=?,updated_at=? WHERE id=?",
+                                 (head, _now(), int(rule_id)))
                 if "conditions" in fields:
                     conn.execute("DELETE FROM watch_condition WHERE rule_id=?", (int(rule_id),))
                     for i, c in enumerate(fields["conditions"] or []):
@@ -138,6 +174,10 @@ class WatchRepoMixin:
             conn = self._connect()
             try:
                 conn.execute("DELETE FROM watch_condition WHERE rule_id=?", (int(rule_id),))
+                try:
+                    conn.execute("DELETE FROM watch_rule_target WHERE rule_id=?", (int(rule_id),))
+                except Exception:
+                    pass
                 cur = conn.execute("DELETE FROM watch_rule WHERE id=?", (int(rule_id),))
                 conn.commit()
                 return cur.rowcount > 0
@@ -165,7 +205,39 @@ class WatchRepoMixin:
                     r["conditions"] = [dict(zip(_C_COLS, c)) for c in conn.execute(
                         "SELECT id,metric,period,n,op,threshold,note FROM watch_condition "
                         "WHERE rule_id=? ORDER BY sort_no,id", (r["id"],)).fetchall()]
+                    # W176: 多标的；旧规则无 target 行时用 symbol 兜底
+                    try:
+                        _T_COLS = ("symbol", "name", "sec_type")
+                        tgts = [dict(zip(_T_COLS, t)) for t in conn.execute(
+                            "SELECT symbol,name,sec_type FROM watch_rule_target "
+                            "WHERE rule_id=? ORDER BY sort_no,id", (r["id"],)).fetchall()]
+                    except Exception:
+                        tgts = []
+                    if not tgts and r.get("symbol"):
+                        tgts = [{'symbol': r["symbol"], 'name': '', 'sec_type': 'stock'}]
+                    r["targets"] = tgts
                 return rules
+            finally:
+                conn.close()
+
+    def get_rule_symbols(self, rule_id: int) -> List[str]:
+        """W176：取规则的全部标的 symbol（兼容旧规则无 target 行）。"""
+        with self._lock:
+            conn = self._connect()
+            try:
+                try:
+                    rows = conn.execute(
+                        "SELECT symbol FROM watch_rule_target WHERE rule_id=? ORDER BY sort_no,id",
+                        (int(rule_id),)).fetchall()
+                except Exception:
+                    rows = []
+                syms = [r[0] for r in rows]
+                if not syms:
+                    row = conn.execute("SELECT symbol FROM watch_rule WHERE id=?",
+                                       (int(rule_id),)).fetchone()
+                    if row and row[0]:
+                        syms = [row[0]]
+                return syms
             finally:
                 conn.close()
 

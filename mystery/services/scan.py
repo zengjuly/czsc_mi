@@ -984,7 +984,10 @@ _SLIM_SCALARS = ("symbol", "name", "trade_date", "price", "score", "advice",
                  "above_5w")
 _SLIM_OBJECTS = ("wave3", "wave3_portfolio", "accumulation", "index_analysis",
                  # W159: 分钟 MACD（30m/60m），报告详情 _macd_state_cell 需要该对象
-                 "macd")
+                 "macd",
+                 # W176: 个股详情 PE/PB(financial) 与行业趋势分(sector)——
+                 # 从扫描结果导航进详情时走 slim payload，缺这两个顶层对象会显示为空
+                 "financial", "sector")
 _SLIM_MYSTERY = ("signal", "resonance", "checklist8", "stage", "vap_atr",
                  "main_wave", "platform", "technical")
 _SLIM_CANDLE = ("summary_daily", "summary_weekly", "focus",
