@@ -492,20 +492,32 @@ class AnalysisService:
         # valuations-snapshot(PE/PB/PS) + financials-indicators(扣非ROE/毛利率/净利率)
         # W36 P1-1：仅 fill_financial=True（个股交互路径）才允许外呼补齐。
         fin = ctx.financial or {}
-        if fill_financial and not fin.get('roe'):
+        # W186：缺 PE/PB 也要触发补齐（原仅缺 roe 触发）——扫描报告详情
+        # PE/PB 长期为空，即因库内仅有 roe 而 PE/PB 为 NULL 时不会补。
+        _need_fin = (not fin.get('roe') or fin.get('PE') is None
+                     or fin.get('PB') is None)
+        if fill_financial and _need_fin:
             try:
                 val = self.market.ths.get_financial(symbol) or {}
                 ind = self.market.ths.get_indicators(symbol) or {}
                 if val or ind:
                     report = (ind.get('report_date')
-                              or val.get('report_date') or '')
-                    fin = {
+                              or val.get('report_date')
+                              or fin.get('report_date') or '')
+                    # W186：合并而非整替换，在线缺项不洗掉库内已有字段
+                    # （net_profit / eps_ttm / divid_cash 及库内旧 roe 等）
+                    _online = {
                         'PE': val.get('pe'), 'PB': val.get('pb'),
                         'roe': ind.get('roe'), 'roe_avg': ind.get('roe_avg'),
                         'np_margin': ind.get('np_margin'),
                         'gp_margin': ind.get('gp_margin'),
-                        'report_date': report,
                     }
+                    fin = dict(fin)
+                    for _k, _v in _online.items():
+                        if _v is not None:
+                            fin[_k] = _v
+                    if report:
+                        fin['report_date'] = report
                     ctx.financial = fin
                     # 回填本地库（下次直接命中；失败不影响本次分析）
                     try:

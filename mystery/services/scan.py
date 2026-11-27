@@ -310,7 +310,7 @@ def _scan_worker(codes_batch: List[str], cfg: Optional[Dict],
         try:
             r = svc.analyze_one_stock(code, include_detail=include_detail,
                                       use_cache=use_cache,
-                                      fill_financial=False)
+                                      fill_financial=True)  # W186：放开扫描链财务补齐
             d = r.to_dict()
             d.update(classify(d))
             if min_score is None or (d.get('score') is not None
@@ -332,7 +332,7 @@ def _scan_thread_worker(code: str, svc: AnalysisService,
         from ..store.cache import scan_cache_enabled
         r = svc.analyze_one_stock(code, include_detail=include_detail,
                                   use_cache=scan_cache_enabled(),
-                                  fill_financial=False, ctx_cache=ctx_cache)
+                                  fill_financial=True, ctx_cache=ctx_cache)  # W186
         d = r.to_dict()
         d.update(classify(d))
         if min_score is not None and (d.get('score') is None

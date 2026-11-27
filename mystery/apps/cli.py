@@ -93,10 +93,10 @@ def _cmd_daily(args: argparse.Namespace) -> int:
     def _one(code: str):
         """单只分析（线程内，共享 svc）：返回 (dict, None) 或 (None, 错误串)。"""
         try:
-            # W36 P1-1：批量路径与扫描链同口径（库内 ROE 覆盖 5510/5518，
-            # 缺则 unknown，不逐只外呼财务 API）
+            # W186：批量路径与扫描链同口径放开财务补齐（PE/PB 等估值项
+            # 库内缺失时在线补齐并回填，避免报告详情 PE/PB 长期为空）
             r = svc.analyze_one_stock(code, include_detail=True,
-                                      fill_financial=False)
+                                      fill_financial=True)
             return r.to_dict(), None
         except Exception as e:
             return None, f"{code} 分析失败跳过: {str(e)[:80]}"
