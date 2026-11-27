@@ -25,13 +25,14 @@ CRON_KNOWN: list[tuple[str, str]] = [
     ("daily_feishu.sh", "收盘日报（飞书）"),
     ("daily_report.sh", "每日分析报告"),
     ("daily_pipeline.sh", "每日流水线"),
+    ("daily_rebuild.sh", "收盘后重建当日日K(W185)"),
     ("weekly_shares.sh", "每周自选股同步"),
     ("auto-sync", "行情库自动同步（marketdb）"),
 ]
 # 判定为 czsc_mi 相关的关键词（ctl 脚本启停口径一致）
 CZSC_MI_MARKERS: tuple[str, ...] = (
     "czsc_mi", "minute_macd_watch.sh", "daily_feishu.sh", "daily_report.sh",
-    "daily_pipeline.sh", "weekly_shares.sh", "auto-sync")
+    "daily_pipeline.sh", "daily_rebuild.sh", "weekly_shares.sh", "auto-sync")
 
 # cron 计划表达式：5 段 * * * * * 或 @reboot/@daily 等简写
 _SCHED_RE = re.compile(r"^(?P<sch>@(?:reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)"

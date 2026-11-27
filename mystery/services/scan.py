@@ -27,6 +27,20 @@ logger = logging.getLogger(__name__)
 # 只看 MAX(date) 太宽松——库里少量票有当天数据就会误判已最新。
 _MIN_COVERAGE = float(os.environ.get('MYSTERY_AUTO_SYNC_MIN_COVERAGE', '0.8'))
 
+# W185-B：扫描前新鲜度预检 SQL。只统计 date<=latest（已收盘交易日）的行，
+# 排除盘中半成品/未来日行，避免 db_latest=今日 被误判"已最新"而跳过纠正同步。
+# 4 个占位符均为 latest：db_latest / cov_n(2处) / cov_all。
+_PRECHECK_SQL = (
+    "SELECT "
+    "(SELECT MAX(date) FROM stock_kline_data "
+    " WHERE period='daily' AND date<=?) AS db_latest, "
+    "(SELECT COUNT(DISTINCT code) FROM stock_kline_data "
+    " WHERE period='daily' AND date<=? AND date=(SELECT MAX(date) "
+    " FROM stock_kline_data WHERE period='daily' AND date<=?)) AS cov_n, "
+    "(SELECT COUNT(DISTINCT code) FROM stock_kline_data "
+    " WHERE period='daily' AND date<=?) AS cov_all"
+)
+
 
 # W77：每种 scan_type 保留最近 N 份 job（默认 5，可用 MYSTERY_SCAN_JOB_KEEP 调）。
 # 旧行为（W18）是每次写库先删光同类型历史 job，导致「最近扫描任务与结果」
@@ -427,16 +441,11 @@ def _ensure_scan_data(codes: List[str], svc: AnalysisService,
             # W62：三连查询（MAX(date) + 两遍 COUNT(DISTINCT)）合并为单条，
             # 1 次 round-trip + 1 次全表扫描，语义零回归。空表时 db_latest=None、
             # cov_n/cov_all=0，与原分支行为一致。
-            row = conn.execute(
-                "SELECT "
-                "(SELECT MAX(date) FROM stock_kline_data WHERE period='daily') "
-                "AS db_latest, "
-                "(SELECT COUNT(DISTINCT code) FROM stock_kline_data "
-                " WHERE period='daily' AND date=(SELECT MAX(date) "
-                " FROM stock_kline_data WHERE period='daily')) AS cov_n, "
-                "(SELECT COUNT(DISTINCT code) FROM stock_kline_data "
-                " WHERE period='daily') AS cov_all"
-            ).fetchone()
+            # W185-B：只统计「已收盘定稿交易日」（date<=latest）的行。盘中
+            # latest 回退上一交易日，因此任何当日半成品 bar / 未来日行都不
+            # 参与新鲜度判定——否则 db_latest=今日会让预检误判"已最新"而跳过
+            # 收盘后的纠正同步，把半成品永久固化。收盘后 latest=当日，语义不变。
+            row = conn.execute(_PRECHECK_SQL, (latest,) * 4).fetchone()
             db_latest = str(row[0]) if row and row[0] else ""
             cov_n = int(row[1] or 0)
             cov_all = int(row[2] or 0)

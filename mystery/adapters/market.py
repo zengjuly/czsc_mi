@@ -323,6 +323,14 @@ class MarketDataClient:
             raw = raw.copy()
             if '日期' in raw.columns:
                 raw['日期'] = pd.to_datetime(raw['日期']).dt.strftime('%Y-%m-%d')
+            # W185-A：盘中在线源可能返回当日未完结快照（tdx 实时 bar、fuyao
+            # 盘中快照），写入 SQLite 会固化成"已最新"污染后续分析。落库前
+            # 统一剔除当日 bar；W185-C 收盘任务会用定稿数据补回。
+            from .calendar import drop_unclosed_daily
+            raw = drop_unclosed_daily(raw)
+            if raw is None or raw.empty:
+                logger.debug(f"[在线→SQLite] {internal}({source}) 盘中当日bar已剔除，跳过写入")
+                return
             db_code = _codes.db_code_of(internal)
             self.db.upsert_kline(raw, db_code, 'daily')
             self.fetch_stats['cache_write'] += 1
@@ -366,13 +374,16 @@ class MarketDataClient:
                     keep_cols = ['date', 'open', 'high', 'low', 'close', 'volume', 'amount']
                     result = df[[c for c in keep_cols if c in df.columns]]
                     
-                    # 自动写入 SQLite 缓存
+                    # 自动写入 SQLite 缓存（W185-A：盘中剔除当日未完结 bar）
                     if cache_to_sqlite:
                         try:
-                            db_code = db_code_of(internal)
-                            self.db.upsert_kline(result, db_code, 'daily')
-                            dk_last = str(result['date'].max())[:10]
-                            logger.info(f"[DuckDB→SQLite] {internal} 缓存到 {dk_last}")
+                            from .calendar import drop_unclosed_daily
+                            to_write = drop_unclosed_daily(result)
+                            if to_write is not None and not to_write.empty:
+                                db_code = db_code_of(internal)
+                                self.db.upsert_kline(to_write, db_code, 'daily')
+                                dk_last = str(to_write['date'].max())[:10]
+                                logger.info(f"[DuckDB→SQLite] {internal} 缓存到 {dk_last}")
                         except Exception as e:
                             logger.debug(f"[DuckDB→SQLite] 写入失败: {str(e)[:60]}")
                     

@@ -115,6 +115,49 @@ def _calendar_dates() -> List[str]:
     return dates or []
 
 
+# ---------------- W185：盘中未完结日K防护 ----------------
+def is_intraday(now: Optional[datetime] = None) -> bool:
+    """交易日 15:30 前视为盘中（当日日K尚未收盘定稿）。
+
+    与 get_latest_trade_date 的 15:30 口径完全一致；非交易日恒 False。
+    """
+    now = now or datetime.now()
+    return (is_trade_day(now)
+            and (now.hour < _CLOSE_HOUR
+                 or (now.hour == _CLOSE_HOUR and now.minute < _CLOSE_MINUTE)))
+
+
+def unclosed_daily_date(now: Optional[datetime] = None) -> Optional[str]:
+    """盘中返回今日日期 YYYY-MM-DD（当日日K未定稿），收盘后/非交易日 None。"""
+    now = now or datetime.now()
+    return now.date().isoformat() if is_intraday(now) else None
+
+
+def drop_unclosed_daily(df, now: Optional[datetime] = None,
+                        date_col: Optional[str] = None):
+    """剔除盘中未收盘定稿的当日日K行（W185-A）。
+
+    收盘后 / 非交易日 / 无 DataFrame 或日期列 → 原样返回（不复制）。
+    用于所有写 SQLite 日K的入口，杜绝盘中半成品 bar 固化后被误判「已最新」。
+    """
+    if df is None or getattr(df, 'empty', True):
+        return df
+    d = unclosed_daily_date(now)
+    if not d:
+        return df
+    cols = getattr(df, 'columns', None)
+    if cols is None:
+        return df
+    col = date_col or ('日期' if '日期' in cols else
+                       ('date' if 'date' in cols else None))
+    if col is None:
+        return df
+    mask = df[col].astype(str).str[:10] != d
+    if bool(mask.all()):
+        return df
+    return df[mask].reset_index(drop=True)
+
+
 def is_trade_day(d: Optional[datetime] = None) -> bool:
     """该日是否交易日（同一日历缓存；日历不可用 → 周一~周五兜底）。
 

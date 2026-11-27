@@ -213,9 +213,13 @@ def _batch_presync_from_duckdb(svc: AnalysisService, codes: List[str]) -> int:
             inc = pd.concat(parts, ignore_index=True) if parts \
                 else duck_df.iloc[0:0]
             if not inc.empty:
+                # W185-A：DuckDB 若含盘中快照行，批量落库前同样剔除当日 bar
+                from ..adapters.calendar import drop_unclosed_daily
+                inc = drop_unclosed_daily(inc, date_col='date')
                 # 单大事务批量写入（upsert_kline_many 内部 executemany）
-                db.upsert_kline_many(inc, 'daily', code_col='thscode')
-                synced = int(inc['thscode'].nunique())
+                if not inc.empty:
+                    db.upsert_kline_many(inc, 'daily', code_col='thscode')
+                    synced = int(inc['thscode'].nunique())
 
     try:
         duck_conn.close()
@@ -381,6 +385,13 @@ def _sync_market_impl(db_path: str,
                     failed += 1
                     continue
                 df = svc.market.to_df(s)
+                # W185-A：盘中扫描触发的 sync(symbols=...) 会经在线源拿到
+                # 当日未完结快照，落库前剔除，杜绝半成品 bar 固化。
+                if p == 'daily':
+                    from ..adapters.calendar import drop_unclosed_daily
+                    df = drop_unclosed_daily(df)
+                    if df is None or df.empty:
+                        continue
                 svc.market.db.upsert_kline(df, db_code, p)
                 synced += 1
                 updated_rows += len(df)

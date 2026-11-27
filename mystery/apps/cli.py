@@ -645,6 +645,16 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_daily_rebuild(args: argparse.Namespace) -> int:
+    """处理 `czsc-mi daily-rebuild`（W185-C）：收盘后用定稿数据覆盖当日日K。"""
+    from ..services.daily_rebuild import rebuild_today_daily
+    out = rebuild_today_daily(cfg=args.cfg, symbols=args.symbols,
+                              all_market=args.all_market, date=args.date,
+                              limit=args.limit)
+    print(json.dumps(out, ensure_ascii=False, default=str))
+    return 0 if out.get('ok') else 1
+
+
 def _cmd_sync_shares(args: argparse.Namespace) -> int:
     """处理 `czsc-mi sync-shares`：流通股本快照刷新；--from-adjustments 走除权事件增量路径（无事件零 HTTP 秒回）。"""
     from ..services.sync_shares import sync_shares
@@ -1136,6 +1146,17 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--symbols", nargs="*", default=None)
     p.add_argument("--limit", type=int, default=None)
     p.set_defaults(func=_cmd_sync)
+
+    p = sub.add_parser(
+        "daily-rebuild", help="W185-C：收盘后强制重建当日日K（覆盖盘中半成品bar）")
+    p.add_argument("--symbols", nargs="*", default=None,
+                   help="指定代码；缺省=自选股（--all 时忽略）")
+    p.add_argument("--all", dest="all_market", action="store_true",
+                   help="全市场重建（耗时，谨慎；盘中会直接拒绝）")
+    p.add_argument("--date", default=None, metavar="YYYY-MM-DD",
+                   help="目标交易日（默认最新交易日）")
+    p.add_argument("--limit", type=int, default=None)
+    p.set_defaults(func=_cmd_daily_rebuild)
 
     p = sub.add_parser("sync-shares",
                        help="流通股本快照刷新（低频：初始化/每周对账/除权事件，W22/W26c）")

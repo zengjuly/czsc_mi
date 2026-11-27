@@ -77,7 +77,7 @@ do_docker() {
 
 # ---------------- crontab（czsc_mi 相关条目） ----------------
 # 与 mystery/services/cron_manager.py 的 CZSC_MI_MARKERS 口径一致
-CRON_MARKERS="czsc_mi minute_macd_watch.sh daily_feishu.sh daily_report.sh daily_pipeline.sh weekly_shares.sh auto-sync"
+CRON_MARKERS="czsc_mi minute_macd_watch.sh daily_feishu.sh daily_report.sh daily_pipeline.sh daily_rebuild.sh weekly_shares.sh auto-sync"
 
 _line_is_marked() {
   local l="$1"
