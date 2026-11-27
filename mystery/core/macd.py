@@ -32,15 +32,35 @@ def ema(values: Sequence[float], period: int) -> List[float]:
     return out
 
 
+def _in_deadzone(dif: float, dea: float, abs_min: float,
+                 rel_ratio: float) -> bool:
+    """W184：DIF/DEA 是否落在粘合死区内（差值小于阈值）。
+
+    阈值 = max(abs_min, rel_ratio * max(|DIF|, |DEA|))——绝对值下限兜底
+    （低价股 DIF 本身很小），相对比例适配高价股/大幅波动。默认两个参数
+    均为 0，等价于关闭死区（向后兼容）。
+    """
+    if abs_min <= 0 and rel_ratio <= 0:
+        return False
+    thr = max(abs_min or 0.0,
+              (rel_ratio or 0.0) * max(abs(dif), abs(dea)))
+    return abs(dif - dea) < thr
+
+
 def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
-         signal: int = 9) -> Dict[str, object]:
+         signal: int = 9, deadzone_abs: float = 0.0,
+         deadzone_rel: float = 0.0) -> Dict[str, object]:
     """计算 MACD 并返回最新状态 + 全序列（供判定交叉）。
+
+    W184 粘合死区：deadzone_abs/deadzone_rel 默认 0（关闭），行为不变；
+    分钟监控显式传入阈值，DIF/DEA 差值落在死区内时 state 记「粘合」、
+    cross 置 None（不触发金叉/死叉翻转通知），消除临界抖动假信号。
 
     Returns:
         dict:
           dif_list/dea_list/hist_list: 全序列
           dif/dea/hist: 最新一根的值
-          state: "金叉" | "死叉"（最新一根 DIF 与 DEA 相对位置）
+          state: "金叉" | "死叉" | "粘合"（最新一根 DIF 与 DEA 相对位置）
           cross: "golden" | "death" | None（最新一根是否刚发生交叉）
           bars: 参与计算根数
     """
@@ -57,16 +77,22 @@ def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
     hist_list = [(d - e) * 2 for d, e in zip(dif_list, dea_list)]
 
     dif, dea, hist = dif_list[-1], dea_list[-1], hist_list[-1]
-    # 状态：最新一根相对位置
-    state = "金叉" if dif > dea else ("死叉" if dif < dea else "粘合")
-    # 交叉：需至少 2 根，比较前一根与当根
+    in_zone = _in_deadzone(dif, dea, deadzone_abs, deadzone_rel)
+    # 状态：最新一根相对位置（死区内记「粘合」）
+    if in_zone:
+        state = "粘合"
+    else:
+        state = "金叉" if dif > dea else ("死叉" if dif < dea else "粘合")
+    # 交叉：需至少 2 根，比较前一根与当根；死区内不报交叉
     cross = None
-    if n >= 2:
+    if n >= 2 and not in_zone:
         p_dif, p_dea = dif_list[-2], dea_list[-2]
-        if p_dif <= p_dea and dif > dea:
-            cross = "golden"
-        elif p_dif >= p_dea and dif < dea:
-            cross = "death"
+        # 前一根也需在死区外，避免「粘合→翻正」被当作新金叉
+        if not _in_deadzone(p_dif, p_dea, deadzone_abs, deadzone_rel):
+            if p_dif <= p_dea and dif > dea:
+                cross = "golden"
+            elif p_dif >= p_dea and dif < dea:
+                cross = "death"
     return {
         "dif_list": dif_list, "dea_list": dea_list, "hist_list": hist_list,
         "dif": round(dif, 4), "dea": round(dea, 4), "hist": round(hist, 4),

@@ -29,6 +29,40 @@ logger = logging.getLogger(__name__)
 
 _MIN_BARS = 40  # MACD 最少根数（W150c：40根足够12/26/9预热+判断；原60过高致30m聚合的57根60m被跳过）
 
+# W184 粘合死区：DIF/DEA 差值小于阈值时判「粘合」，不触发金叉/死叉翻转。
+# 阈值 = max(绝对值下限, 相对比例 * max(|DIF|, |DEA|))；
+# 默认 0.01 / 0.02（可用 env 覆盖），即 +0.0025 这类噪声级交叉被屏蔽。
+_DEADZONE_ABS = float(os.environ.get("MYSTERY_MACD_DEADZONE_ABS", "0.01"))
+_DEADZONE_REL = float(os.environ.get("MYSTERY_MACD_DEADZONE_REL", "0.02"))
+
+
+def _drop_unclosed_bar(bars: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
+    """W184：剔除仍在形成中的最后一根 bar，避免盘中半成品触发假交叉。
+
+    30m/60m bar 的 dt 是该 bar 对应时段的**结束时刻**（如 11:00 表示
+    10:30-11:00 这根）。盘中若 now 早于该时刻，说明这根还没走完，其 close
+    是实时快照、成交量残缺（实测 TCL中环 11:00 那根 vol 仅 2495，正常
+    10 万+），DIF/DEA 会在临界点抖动并误报翻转。
+
+    规则：从尾部连续剔除 dt 时刻 > now 的 bar（通常 1 根，午休/收盘后 0 根）。
+    这样盘中基于上一根已收盘 bar 判定；收盘后所有 bar 的 dt 已过去，全部保留。
+    """
+    if not bars:
+        return bars
+    now = now or datetime.now()
+    out = list(bars)
+    while out:
+        dt_str = out[-1].get("dt") or ""
+        try:
+            bar_dt = datetime.strptime(dt_str[:16], "%Y-%m-%d %H:%M")
+        except (ValueError, TypeError):
+            break  # 时间格式异常不过度剔除
+        if bar_dt > now:
+            out.pop()
+        else:
+            break
+    return out
+
 
 def _name_of(symbol: str, db=None) -> str:
     try:
@@ -236,13 +270,20 @@ def rebuild_60m_from_30m(repo: Optional[Min30Repo] = None,
 
 
 def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:
-    """对单票算 30min/60min MACD 摘要（各自读独立表，零HTTP）。数据不足返回空。"""
+    """对单票算 30min/60min MACD 摘要（各自读独立表，零HTTP）。数据不足返回空。
+
+    W184：先剔除盘中未完结的最后一根 bar，再算 MACD；并启用粘合死区，
+    消除临界抖动假交叉（TCL中环 +0.0025 即此类）。
+    """
     out = {}
+    now = datetime.now()
     for period in ("30m", "60m"):
         bars = repo.load_bars(code, period)
+        bars = _drop_unclosed_bar(bars, now=now)
         if len(bars) < _MIN_BARS:
             continue
-        r = macd([b["close"] for b in bars if b.get("close") is not None])
+        r = macd([b["close"] for b in bars if b.get("close") is not None],
+                 deadzone_abs=_DEADZONE_ABS, deadzone_rel=_DEADZONE_REL)
         out[period] = summarize(r)
     return out
 
