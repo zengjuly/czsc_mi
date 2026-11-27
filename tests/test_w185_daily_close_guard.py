@@ -241,3 +241,27 @@ def test_daily_rebuild_online_failure_counts_error(tmp_path, monkeypatch):
     assert out['failed'] == 1
     assert out['updated'] == 0
     assert any('600519' in e for e in out['errors'])
+
+
+def test_fetch_online_today_uses_wide_range_not_single_day(monkeypatch):
+    """回归：fuyao end-ms 单日精确查询漏当日bar，必须回看宽区间。
+    ZZ 本地 DuckDB 缺当日才暴露此 bug（O3/O2 被本地短路掩盖）。"""
+    from mystery.services import daily_rebuild as dr
+
+    svc = MagicMock()
+    calls = {}
+
+    def fake_get_daily(code, start=None, end=None):
+        calls['start'] = start
+        calls['end'] = end
+        # 模拟 fuyao：宽区间能返回含当日的 5 行
+        return _cn_df(['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'])
+
+    svc.market.ths.get_daily.side_effect = fake_get_daily
+    raw, source = dr._fetch_online_today(svc, '600519.SH', '2026-11-27')
+    assert source == 'ths_official'
+    assert raw is not None and not raw.empty
+    # 关键断言：start 早于目标日（回看），而非 start==end==目标日
+    assert calls['start'] < '2026-11-27', f"单日查询会漏bar: {calls}"
+    assert calls['end'] == '2026-11-27'
+    assert '2026-11-27' in set(raw['日期'].astype(str).str[:10])

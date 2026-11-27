@@ -28,6 +28,9 @@ from .analyze import AnalysisService
 
 logger = logging.getLogger(__name__)
 
+# fuyao end-ms 落在目标日 00:00 会漏当日 bar，回看若干天再按日期精确过滤
+_LOOKBACK_DAYS = int(os.environ.get('MYSTERY_REBUILD_LOOKBACK_DAYS', '8'))
+
 
 def _is_after_close(now=None) -> bool:
     """是否已收盘（≥15:30，或今天非交易日）。非交易日无需重建当日 bar。"""
@@ -45,17 +48,29 @@ def _fetch_online_today(svc: AnalysisService, code: str, date: str):
 
     返回 (df, source)；全部失败返回 (None, '')。不走 _cache_online_bars
     （那会被 W185-A 的盘中剔除逻辑影响），这里收盘后直接 upsert。
+
+    注意：不能用 start=end=date 单日精确查询——fuyao prices-historical 的
+    end-ms 落在目标日 00:00，会把当日 bar 漏掉（get_daily 内部 date_ms
+    边界）。改为回看 _LOOKBACK_DAYS 天的宽区间，再由调用方按 date 精确过滤。
     """
+    from datetime import datetime, timedelta
     market = svc.market
     last_exc = None
+    try:
+        end_dt = datetime.strptime(date[:10], '%Y-%m-%d')
+        start = (end_dt - timedelta(days=_LOOKBACK_DAYS)).strftime('%Y-%m-%d')
+    except Exception:
+        start, end = date, date
+    else:
+        end = date
     for name in ('ths_official', 'tdx_api', 'tdx_local'):
         try:
             if name == 'ths_official':
-                raw = market.ths.get_daily(code, start=date, end=date)
+                raw = market.ths.get_daily(code, start=start, end=end)
             elif name == 'tdx_api':
-                raw = market.tdx_api.get_daily(code, start=date, end=date)
+                raw = market.tdx_api.get_daily(code, start=start, end=end)
             else:
-                raw = market.tdx_local.get_daily(code, start=date, end=date)
+                raw = market.tdx_local.get_daily(code, start=start, end=end)
             if raw is not None and not raw.empty:
                 return raw, name
         except Exception as e:  # noqa: BLE001
