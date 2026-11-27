@@ -586,3 +586,79 @@ def _sync_sector_kline_impl(cfg: Optional[Dict] = None,
     return {'sectors': len(codes), 'synced': synced, 'failed': failed,
             'rows': rows_total, 'max_date': today.strftime('%Y-%m-%d'),
             'errors': errors[:10]}
+
+
+# ---------------- W183：扫描前统一预检并同步宽基指数 ----------------
+def sync_major_indexes(cfg: Optional[Dict] = None, days: int = 15,
+                       latest: Optional[str] = None,
+                       force: bool = False) -> Dict:
+    """统一同步 8 只宽基指数日K → stock_kline_data（W183）。
+
+    供扫描前预检统一调用：8 只指数库内最新日的最小值 >= latest 时，零在线
+    开销跳过；任一落后则逐只走 ths.get_index_daily + _cache_online_bars
+    拉齐（与 fetch_index 同一通道，禁止旁路 HTTP）。幂等 UPSERT，失败
+    逐只记录、不致命。
+
+    :param latest: 参照交易日；None 时取 get_latest_trade_date()。
+    :param force: True 跳过「已最新」判断强制重拉（调试/脚本用）。
+    :return: {indexes, synced, empty, failed, skipped, latest, db_min, note}
+    """
+    from datetime import datetime, timedelta
+    from ..adapters import codes as _codes
+    from ..adapters.market import MarketDataClient
+    from .index_analysis import MAJOR_INDEXES
+
+    if latest is None:
+        try:
+            from ..adapters.calendar import get_latest_trade_date
+            latest = get_latest_trade_date()
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[sync-major-index] 取最新交易日失败: {str(e)[:60]}")
+            latest = None
+
+    db_path = (cfg or {}).get('db_path') if cfg else None
+    db_min = ''
+    try:
+        from ..store.db import MysteryDB
+        db = MysteryDB(db_path)
+        conn = db._connect()
+        try:
+            db_codes = [_codes.db_code_of(_codes.normalize_symbol(c))
+                        for _, c in MAJOR_INDEXES]
+            ph = ','.join('?' for _ in db_codes)
+            row = conn.execute(
+                "SELECT MIN(md) FROM ("
+                "SELECT code, MAX(date) AS md FROM stock_kline_data "
+                f"WHERE period='daily' AND code IN ({ph}) GROUP BY code"
+                ")", db_codes).fetchone()
+            db_min = str(row[0])[:10] if row and row[0] else ''
+        finally:
+            conn.close()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[sync-major-index] 库内指数最新日查询失败: {str(e)[:80]}")
+
+    if not force and latest and db_min and db_min >= latest:
+        return {'indexes': len(MAJOR_INDEXES), 'synced': 0, 'empty': 0,
+                'failed': 0, 'skipped': len(MAJOR_INDEXES),
+                'latest': latest, 'db_min': db_min, 'note': '已最新'}
+
+    m = MarketDataClient()
+    end = datetime.now()
+    start = end - timedelta(days=max(days, 15))
+    s, e = start.strftime('%Y-%m-%d'), end.strftime('%Y-%m-%d')
+    synced = failed = empty = 0
+    for name, code in MAJOR_INDEXES:
+        internal = _codes.normalize_symbol(code)
+        try:
+            raw = m.ths.get_index_daily(internal, s, e)
+            if raw is None or raw.empty:
+                empty += 1
+                continue
+            m._cache_online_bars(internal, raw, 'ths_official')
+            synced += 1
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            logger.warning(f"[sync-major-index] {name} {code} 失败: {str(exc)[:80]}")
+    return {'indexes': len(MAJOR_INDEXES), 'synced': synced, 'empty': empty,
+            'failed': failed, 'skipped': 0, 'latest': latest,
+            'db_min': db_min, 'note': f'同步 {synced}/{len(MAJOR_INDEXES)}'}

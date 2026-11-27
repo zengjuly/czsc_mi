@@ -479,6 +479,59 @@ def _ensure_scan_data(codes: List[str], svc: AnalysisService,
         return f"自动行情同步失败（{str(e)[:60]}），继续扫描"
 
 
+def _ensure_index_sector_data(cfg: Optional[Dict], latest: Optional[str]) -> str:
+    """扫描前统一检查并同步「宽基指数 + 板块指数」（W183）。
+
+    背景：指数/板块的最新度检查原先散落在每个 worker 首次取数时——进程池
+    里每个 worker 独立 AnalysisService，各自 fetch_index 走新鲜度检查/降级链，
+    板块 K 线各自读 sector_kline。若库内陈旧，会被重复触发在线同步。
+    这里在扫描前主进程统一做一次检查，落后才各同步一次（幂等 upsert），
+    已最新零开销跳过；worker 从最新库读取，不再各自降级。
+
+    失败不阻断扫描（warning 后继续）。返回一行说明文字供日志/元数据。
+    """
+    notes: List[str] = []
+    if latest is None:
+        try:
+            from ..adapters.calendar import get_latest_trade_date
+            latest = get_latest_trade_date()
+        except Exception as e:  # noqa: BLE001
+            logger.debug(f"[scan] 指数/板块预检取交易日失败: {str(e)[:60]}")
+            latest = None
+    # ① 宽基指数（8 只）——统一同步函数内部已做「已最新」判断
+    try:
+        from .sync import sync_major_indexes
+        idx = sync_major_indexes(cfg=cfg, latest=latest)
+        notes.append(f"宽基指数{idx.get('note', '?')}"
+                     f"（库最低{idx.get('db_min') or '-'}/参照{latest or '-'}）")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[scan] 宽基指数统一同步失败（继续扫描）: {str(e)[:100]}")
+        notes.append(f"宽基指数同步失败（{str(e)[:40]}）")
+
+    # ② 板块指数（sector_kline）——先查最新日，落后才触发一次增量同步
+    try:
+        from .sync import sync_sector_kline
+        from ..store.db import MysteryDB
+        db = MysteryDB((cfg or {}).get('db_path') if cfg else None)
+        conn = db._connect()
+        try:
+            sector_latest = conn.execute(
+                "SELECT MAX(trade_date) FROM sector_kline").fetchone()[0]
+        finally:
+            conn.close()
+        sector_latest = str(sector_latest)[:10] if sector_latest else ''
+        if latest and sector_latest and sector_latest >= latest:
+            notes.append(f"板块指数已最新（{sector_latest}）")
+        else:
+            out = sync_sector_kline(cfg=cfg, days=15)
+            notes.append(f"板块指数同步（库{sector_latest or '-'}/参照{latest or '-'}）"
+                         f"：synced={out.get('synced')} failed={out.get('failed')}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[scan] 板块指数统一同步失败（继续扫描）: {str(e)[:100]}")
+        notes.append(f"板块指数同步失败（{str(e)[:40]}）")
+    return "；".join(notes)
+
+
 def scan_market(limit: Optional[int] = None,
                 watchlist: Optional[List[str]] = None,
                 include_detail: bool = False,
@@ -620,6 +673,10 @@ def _scan_market_impl(limit: Optional[int] = None,
         note = _ensure_scan_data(codes, svc, cfg, auto_sync)
         if note:
             logger.info(f"[scan] {note}")
+        # W183：指数/板块统一预检同步一次（原散落在每个 worker 首次取数）
+        aux_note = _ensure_index_sector_data(cfg, None)
+        if aux_note:
+            logger.info(f"[scan] {aux_note}")
 
     # W89：全市场大池改走「阶段化流式流水线」——大盘→板块→个股，每 10 只
     # 一批 INSERT OR REPLACE 落盘（幂等、可续跑），批对象随即释放；组合层用
