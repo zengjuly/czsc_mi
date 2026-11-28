@@ -1,6 +1,8 @@
-//! mystery-core：czsc_mi 纯计算核心（M1 骨架）。
+//! mystery-core：czsc_mi 纯计算核心。
 //! 无网络、无 DB、无 I/O —— 可在 native 与 wasm 双端复用。
-//! 后续将逐步迁入 MA 系统 / VAP-ATR / 三振共振 / 三浪评估等逻辑。
+//! M2a：迁入 indicators 指标层（45 列，逐字节对齐 pandas 金标）。
+
+pub mod indicators;
 
 /// 简单移动平均。输出与输入等长，前 `period-1` 项为 None。
 pub fn sma(values: &[f64], period: usize) -> Vec<Option<f64>> {
