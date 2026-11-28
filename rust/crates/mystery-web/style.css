@@ -36,3 +36,29 @@ button.idx.sel { border-color: #2563eb; background: #e8f0ff; box-shadow: inset 0
 .analysis table { border-collapse: collapse; width: 100%; }
 .analysis th, .analysis td { border: 1px solid #e5e7eb; padding: 7px 10px; text-align: center; font-size: 13px; }
 .analysis th { background: #f9fafb; color: #6b7280; font-weight: 600; }
+
+/* M3b：导航 Tab */
+.tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+button.nav { background: #fff; color: #374151; border: 1px solid #e5e7eb; }
+button.nav:hover { border-color: #2563eb; color: #2563eb; }
+button.nav.sel { background: #2563eb; color: #fff; border-color: #2563eb; }
+/* chip（任务/信号/板块选择） */
+.chip-list { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+button.chip { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; padding: 6px 12px; font-size: 12px; }
+button.chip:hover { border-color: #2563eb; }
+button.chip.sel { background: #2563eb; color: #fff; border-color: #2563eb; }
+.sector-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 6px;
+  margin: 12px 0; max-height: 280px; overflow-y: auto; }
+.sector-list button.chip { text-align: left; }
+/* 数据表 */
+.table-wrap { overflow-x: auto; margin: 10px 0; }
+table.grid { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.grid th, table.grid td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; white-space: nowrap; }
+table.grid th { background: #f9fafb; color: #6b7280; font-weight: 600; position: sticky; top: 0; }
+table.grid td.num { text-align: right; }
+table.grid tr:hover td { background: #f0f5ff; cursor: pointer; }
+/* 查询输入框 */
+.query { display: flex; gap: 8px; margin: 12px 0; }
+.query input { flex: 1; max-width: 420px; padding: 9px 12px; border: 1px solid #d1d5db;
+  border-radius: 6px; font-size: 14px; }
+.detail h3 { font-size: 15px; margin: 16px 0 8px; color: #374151; }

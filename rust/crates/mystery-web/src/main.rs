@@ -1,5 +1,6 @@
 //! mystery-web：Leptos CSR / WASM 前端。
 //! M1：骨架 + Ping；M3：真实数据看板（指数列表 + 实时分析）。
+//! M3b：新增扫描结果 / 板块 / 自选 / 个股详情只读视图。
 //! 由 trunk 构建为 wasm32-unknown-unknown，产物由 mystery-server 托管。
 
 use leptos::prelude::*;
@@ -10,22 +11,60 @@ fn main() {
     mount_to_body(|| view! { <App/> });
 }
 
-#[derive(Clone, Debug)]
-struct IndexItem {
-    code: String,
-    date: String,
-    close: f64,
-}
+#[derive(Clone, Copy, PartialEq)]
+enum Tab { Indices, Scan, Sector, Watch, Stock }
 
 #[component]
 fn App() -> impl IntoView {
+    let (tab, set_tab) = signal(Tab::Indices);
+    let nav = |t: Tab, label: &str| {
+        let l = label.to_string();
+        view! {
+            <button
+                class=if tab.get() == t { "nav sel" } else { "nav" }
+                on:click=move |_| set_tab.set(t)
+            >{l}</button>
+        }
+    };
+    view! {
+        <main class="container">
+            <header>
+                <h1>"czsc_mi · Rust Web"</h1>
+                <p class="sub">"全栈 Rust 重构 M3b — 只读展示（Leptos WASM + Axum + mystery-core）"</p>
+            </header>
+            <nav class="tabs">
+                {nav(Tab::Indices, "大盘指数")}
+                {nav(Tab::Scan, "扫描结果")}
+                {nav(Tab::Sector, "板块")}
+                {nav(Tab::Watch, "自选")}
+                {nav(Tab::Stock, "个股详情")}
+            </nav>
+            {move || match tab.get() {
+                Tab::Indices => view! { <IndicesView/> }.into_any(),
+                Tab::Scan => view! { <ScanView/> }.into_any(),
+                Tab::Sector => view! { <SectorView/> }.into_any(),
+                Tab::Watch => view! { <WatchView/> }.into_any(),
+                Tab::Stock => view! { <StockView/> }.into_any(),
+            }}
+            <footer>"czsc_mi rust_main branch · M3b 只读展示"</footer>
+        </main>
+    }
+}
+
+// ===========================================================================
+// 大盘指数（M3 原功能）
+// ===========================================================================
+#[derive(Clone, Debug)]
+struct IndexItem { code: String, date: String, close: f64 }
+
+#[component]
+fn IndicesView() -> impl IntoView {
     let (indices, set_indices) = signal::<Vec<IndexItem>>(Vec::new());
     let (selected, set_selected) = signal::<Option<String>>(None);
     let (analysis, set_analysis) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     let (loading, set_loading) = signal(false);
 
-    // 加载指数列表
     let load_indices = move || {
         set_err.set(None);
         wasm_bindgen_futures::spawn_local(async move {
@@ -35,9 +74,8 @@ fn App() -> impl IntoView {
                     if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
                         for it in arr {
                             items.push(IndexItem {
-                                code: it.get("code").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                                date: it.get("date").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                                close: it.get("close").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                code: jstr(it, "code"), date: jstr(it, "date"),
+                                close: jf64(it, "close"),
                             });
                         }
                     }
@@ -51,7 +89,6 @@ fn App() -> impl IntoView {
         });
     };
 
-    // 选中指数 → 拉分析
     let on_select = move |code: String| {
         let c = code.clone();
         set_selected.set(Some(code));
@@ -68,85 +105,65 @@ fn App() -> impl IntoView {
         });
     };
 
-    // 初次进入自动加载指数
     load_indices();
 
     view! {
-        <main class="container">
-            <header>
-                <h1>"czsc_mi · Rust Web"</h1>
-                <p class="sub">"全栈 Rust 重构 M3 — 真实数据看板（Leptos WASM + Axum + mystery-core）"</p>
-            </header>
-
-            <section class="card">
-                <h2>"大盘指数（真实数据）"</h2>
-                <button on:click=move |_| load_indices()>"刷新指数列表"</button>
-                {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
-                <div class="index-list">
-                    {move || indices.get().into_iter().map(|it| {
-                        let code = it.code.clone();
-                        let is_sel = selected.get().as_deref() == Some(code.as_str());
-                        view! {
-                            <button
-                                class=if is_sel { "idx sel" } else { "idx" }
-                                on:click=move |_| on_select(code.clone())
-                            >
-                                <span class="code">{it.code.clone()}</span>
-                                <span class="close">{format!("{:.2}", it.close)}</span>
-                                <span class="date">{it.date.clone()}</span>
-                            </button>
-                        }
-                    }).collect::<Vec<_>>()}
-                </div>
-            </section>
-
-            <section class="card">
-                <h2>"实时分析"</h2>
-                {move || if loading.get() {
-                    view! { <p class="muted">"计算中…"</p> }.into_any()
-                } else {
-                    match analysis.get() {
-                        Some(v) => view! { <AnalysisView data=v/> }.into_any(),
-                        None => view! { <p class="muted">"点击上方指数查看实时分析。"</p> }.into_any(),
+        <section class="card">
+            <h2>"大盘指数（真实数据）"</h2>
+            <button on:click=move |_| load_indices()>"刷新指数列表"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="index-list">
+                {move || indices.get().into_iter().map(|it| {
+                    let code = it.code.clone();
+                    let is_sel = selected.get().as_deref() == Some(code.as_str());
+                    view! {
+                        <button class=if is_sel { "idx sel" } else { "idx" }
+                            on:click=move |_| on_select(code.clone())>
+                            <span class="code">{it.code.clone()}</span>
+                            <span class="close">{format!("{:.2}", it.close)}</span>
+                            <span class="date">{it.date.clone()}</span>
+                        </button>
                     }
-                }}
-            </section>
-
-            <footer>"czsc_mi rust_main branch · M3 真实数据看板"</footer>
-        </main>
+                }).collect::<Vec<_>>()}
+            </div>
+        </section>
+        <section class="card">
+            <h2>"实时分析"</h2>
+            {move || if loading.get() {
+                view! { <p class="muted">"计算中…"</p> }.into_any()
+            } else {
+                match analysis.get() {
+                    Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                    None => view! { <p class="muted">"点击上方指数查看实时分析。"</p> }.into_any(),
+                }
+            }}
+        </section>
     }
 }
 
 #[component]
 fn AnalysisView(data: Value) -> impl IntoView {
-    let s = |k: &str| -> String {
-        data.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string()
-    };
-    let f = |k: &str| -> String {
-        match data.get(k).and_then(|x| x.as_f64()) {
-            Some(x) => format!("{:.2}", x), None => "—".to_string(),
-        }
+    let s = |k: &str| data.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string();
+    let f = |k: &str| match data.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".to_string(),
     };
     let ind = data.get("indicators").cloned().unwrap_or(Value::Null);
     let plat = data.get("platform").cloned().unwrap_or(Value::Null);
     let stage = data.get("stage").cloned().unwrap_or(Value::Null);
-    let iv = |k: &str| -> String {
-        match ind.get(k).and_then(|x| x.as_f64()) { Some(x) => format!("{:.2}", x), None => "—".into() }
+    let iv = |k: &str| match ind.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
     };
-    let pv = |k: &str| -> String {
-        match plat.get(k).and_then(|x| x.as_f64()) { Some(x) => format!("{:.2}", x), None => "—".into() }
+    let pv = |k: &str| match plat.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
     };
-    let sv = |k: &str| -> String {
-        match stage.get(k).and_then(|x| x.as_f64()) { Some(x) => format!("{:.4}", x), None => "—".into() }
+    let sv = |k: &str| match stage.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.4}", x), None => "—".into(),
     };
     let macd = ind.get("MACD").cloned().unwrap_or(Value::Null);
-    let macd_v = |k: &str| -> String {
-        match macd.get(k).and_then(|x| x.as_f64()) { Some(x) => format!("{:.2}", x), None => "—".into() }
+    let macd_v = |k: &str| match macd.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
     };
-    let stage_name = stage.get("阶段").and_then(|x| x.as_str()).unwrap_or("—").to_string();
-    let stage_conf = sv("置信度");
-    let stage_near_low = stage.get("近低位").and_then(|x| x.as_bool()).map(|b| b.to_string()).unwrap_or_default();
-
+    let stage_name = jstr(&stage, "阶段");
     view! {
         <div class="analysis">
             <p><strong>"标的: "</strong>{s("code")}"  | 日期: " {s("date")}" | 最新价: " {f("最新价")}</p>
@@ -162,12 +179,378 @@ fn AnalysisView(data: Value) -> impl IntoView {
             <p>"DIF=" {macd_v("dif")}"  DEA=" {macd_v("dea")}"  柱=" {macd_v("hist")}</p>
             <h3>"VAP-ATR 平台 / 阶段"</h3>
             <p>"POC=" {pv("POC")}"  上轨=" {pv("上轨")}"  下轨=" {pv("下轨")}"  ATR=" {pv("ATR")}</p>
-            <p>"阶段=" {stage_name}
-               "  置信度=" {stage_conf}
-               "  近低位=" {stage_near_low}</p>
+            <p>"阶段=" {stage_name}"  置信度=" {sv("置信度")}</p>
         </div>
     }
 }
+
+// ===========================================================================
+// 扫描结果（M3b）
+// ===========================================================================
+#[component]
+fn ScanView() -> impl IntoView {
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (job_id, set_job_id) = signal::<i64>(0);
+    let (sig_filter, set_sig_filter) = signal::<String>(String::new());
+    let (rows, set_rows) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    let load_jobs = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/scan/jobs?n=20").await {
+                Ok(v) => {
+                    let items = arr_of(&v, "items");
+                    if let Some(first) = items.first() {
+                        let id = jf64(first, "id") as i64;
+                        set_job_id.set(id);
+                        load_results(id, String::new(), set_rows, set_err);
+                    }
+                    set_jobs.set(items);
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    let on_job = move |id: i64| {
+        set_job_id.set(id);
+        load_results(id, sig_filter.get(), set_rows, set_err);
+    };
+    let on_sig = move |s: String| {
+        set_sig_filter.set(s.clone());
+        load_results(job_id.get(), s, set_rows, set_err);
+    };
+
+    load_jobs();
+
+    view! {
+        <section class="card">
+            <h2>"扫描任务"</h2>
+            <button on:click=move |_| load_jobs()>"刷新任务"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="chip-list">
+                {move || jobs.get().into_iter().map(|j| {
+                    let id = jf64(&j, "id") as i64;
+                    let sel = job_id.get() == id;
+                    let label = format!("job#{} · {} · {} ok/{} fail",
+                        id, jstr(&j, "trade_date"), jf64(&j, "n_ok") as i64, jf64(&j, "n_fail") as i64);
+                    view! { <button class=if sel { "chip sel" } else { "chip" }
+                        on:click=move |_| on_job(id)>{label}</button> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <div class="chip-list">
+                {move || {
+                    let opts = [("全部", ""), ("真三振", "true_resonance"),
+                        ("VAP-ATR突破", "vap_atr"), ("筹码低位", "chip_low")];
+                    opts.into_iter().map(|(lab, key)| {
+                        let sel = sig_filter.get() == key;
+                        let k = key.to_string();
+                        view! { <button class=if sel { "chip sel" } else { "chip" }
+                            on:click=move |_| on_sig(k.clone())>{lab}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+            </div>
+            <p class="muted">"共 " {move || rows.get().len()} " 条（按评分降序，最多 200 条）"</p>
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>代码</th><th>名称</th><th>评分</th><th>建议</th><th>阶段</th><th>换手20</th><th>价</th><th>三振</th><th>VAP</th><th>低位</th></tr>
+                {move || rows.get().into_iter().map(|r| view! {
+                    <tr>
+                        <td>{jstr(&r, "symbol")}</td>
+                        <td>{jstr(&r, "name")}</td>
+                        <td class="num">{format!("{:.1}", jf64(&r, "score"))}</td>
+                        <td>{jstr(&r, "advice")}</td>
+                        <td>{jstr(&r, "stage")}</td>
+                        <td class="num">{format!("{:.2}", jf64(&r, "turnover_20"))}</td>
+                        <td class="num">{format!("{:.2}", jf64(&r, "price"))}</td>
+                        <td>{yn(jbool(&r, "true_resonance"))}</td>
+                        <td>{yn(jbool(&r, "vap_atr_break"))}</td>
+                        <td>{yn(jbool(&r, "chip_low"))}</td>
+                    </tr>
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+        </section>
+    }
+}
+
+fn load_results(job_id: i64, sig: String, set_rows: WriteSignal<Vec<Value>>, set_err: WriteSignal<Option<String>>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = format!("/api/scan/results?job_id={}&signal={}&n=200", job_id, urlencode(&sig));
+        match fetch_json(&url).await {
+            Ok(v) => { set_rows.set(arr_of(&v, "items")); set_err.set(None); }
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+}
+
+// ===========================================================================
+// 板块（M3b）
+// ===========================================================================
+#[component]
+fn SectorView() -> impl IntoView {
+    let (sectors, set_sectors) = signal::<Vec<Value>>(Vec::new());
+    let (selected, set_selected) = signal::<String>(String::new());
+    let (stats, set_stats) = signal::<Value>(Value::Null);
+    let (stocks, set_stocks) = signal::<Vec<Value>>(Vec::new());
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    let load_sectors = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/sectors").await {
+                Ok(v) => set_sectors.set(arr_of(&v, "items")),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    let on_select = move |code: String| {
+        let c = code.clone();
+        set_selected.set(code);
+        set_analysis.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let sc = format!("/api/sector/stats?code={}", urlencode(&c));
+            let ss = format!("/api/sector/stocks?code={}", urlencode(&c));
+            let sa = format!("/api/sector/analysis?code={}&n=300", urlencode(&c));
+            if let Ok(v) = fetch_json(&sc).await { set_stats.set(v.get("stats").cloned().unwrap_or(Value::Null)); }
+            if let Ok(v) = fetch_json(&ss).await { set_stocks.set(arr_of(&v, "items")); }
+            match fetch_json(&sa).await {
+                Ok(v) => set_analysis.set(v.get("data").cloned()),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    load_sectors();
+
+    view! {
+        <section class="card">
+            <h2>"板块清单"</h2>
+            <button on:click=move |_| load_sectors()>"刷新板块"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"共 " {move || sectors.get().len()} " 个板块（点击查看详情）"</p>
+            <div class="sector-list">
+                {move || sectors.get().into_iter().map(|s| {
+                    let code = jstr(&s, "sector_code");
+                    let sel = selected.get() == code;
+                    let label = format!("{} · {}", jstr(&s, "sector_name"), jstr(&s, "parent_type"));
+                    let c = code.clone();
+                    view! { <button class=if sel { "chip sel" } else { "chip" }
+                        on:click=move |_| on_select(c.clone())>{label}</button> }
+                }).collect::<Vec<_>>()}
+            </div>
+            {move || if selected.get().is_empty() {
+                view! { <p class="muted">"点击上方板块查看成分股与实时分析。"</p> }.into_any()
+            } else {
+                view! {
+                    <div>
+                        <p>"当前: " {selected.get()} "  成分股 " {jf64(&stats.get(), "n_stocks") as i64}
+                           "  最新K线 " {jstr(&stats.get(), "last_date")}</p>
+                        {move || match analysis.get() {
+                            Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                            None => view! { <p class="muted">"分析中…"</p> }.into_any(),
+                        }}
+                        <h3>"成分股（前 40）"</h3>
+                        <div class="table-wrap">
+                        <table class="grid">
+                            <tr><th>代码</th><th>名称</th></tr>
+                            {move || stocks.get().into_iter().take(40).map(|s| view! {
+                                <tr><td>{jstr(&s, "stock_code")}</td><td>{jstr(&s, "code_name")}</td></tr>
+                            }).collect::<Vec<_>>()}
+                        </table>
+                        </div>
+                    </div>
+                }.into_any()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 自选（M3b）
+// ===========================================================================
+#[component]
+fn WatchView() -> impl IntoView {
+    let (rules, set_rules) = signal::<Vec<Value>>(Vec::new());
+    let (detail, set_detail) = signal::<Value>(Value::Null);
+    let (active, set_active) = signal::<i64>(0);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    let load_rules = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/watch/rules").await {
+                Ok(v) => set_rules.set(arr_of(&v, "items")),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    let on_rule = move |id: i64| {
+        set_active.set(id);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/watch/detail?id={}", id);
+            match fetch_json(&url).await {
+                Ok(v) => set_detail.set(v),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    load_rules();
+
+    view! {
+        <section class="card">
+            <h2>"自选规则"</h2>
+            <button on:click=move |_| load_rules()>"刷新规则"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>ID</th><th>标的</th><th>名称</th><th>逻辑</th><th>理由</th><th>命中</th><th>条件</th><th>目标</th></tr>
+                {move || rules.get().into_iter().map(|r| {
+                    let id = jf64(&r, "id") as i64;
+                    view! { <tr on:click=move |_| on_rule(id)>
+                        <td>{id.to_string()}</td>
+                        <td>{jstr(&r, "symbol")}</td>
+                        <td>{jstr(&r, "name")}</td>
+                        <td>{jstr(&r, "logic")}</td>
+                        <td>{jstr(&r, "reason")}</td>
+                        <td>{jf64(&r, "hit_count") as i64}</td>
+                        <td>{jf64(&r, "n_cond") as i64}</td>
+                        <td>{jf64(&r, "n_target") as i64}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            {move || if active.get() > 0 {
+                let d = detail.get();
+                let conds = arr_of(&d, "conditions");
+                let targets = arr_of(&d, "targets");
+                view! {
+                    <div class="detail">
+                        <h3>"规则 #" {active.get()} " 详情"</h3>
+                        <p><strong>"条件 (" {conds.len()} "):"</strong></p>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>指标</th><th>周期</th><th>N</th><th>算子</th><th>阈值</th><th>备注</th></tr>
+                            {conds.into_iter().map(|c| view! { <tr>
+                                <td>{jstr(&c, "metric")}</td><td>{jstr(&c, "period")}</td>
+                                <td>{jf64(&c, "n") as i64}</td><td>{jstr(&c, "op")}</td>
+                                <td>{jf64(&c, "threshold")}</td><td>{jstr(&c, "note")}</td>
+                            </tr> }).collect::<Vec<_>>()}
+                        </table></div>
+                        <p><strong>"标的 (" {targets.len()} "):"</strong></p>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>代码</th><th>名称</th><th>类型</th></tr>
+                            {targets.into_iter().take(60).map(|t| view! { <tr>
+                                <td>{jstr(&t, "symbol")}</td><td>{jstr(&t, "name")}</td>
+                                <td>{jstr(&t, "sec_type")}</td>
+                            </tr> }).collect::<Vec<_>>()}
+                        </table></div>
+                    </div>
+                }.into_any()
+            } else {
+                view! { <p class="muted">"点击表格中的规则查看详情。"</p> }.into_any()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 个股详情（M3b）
+// ===========================================================================
+#[component]
+fn StockView() -> impl IntoView {
+    let (code, set_code) = signal::<String>(String::new());
+    let (detail, set_detail) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let on_query = move |_| {
+        let c = code.get();
+        if c.is_empty() { return; }
+        set_err.set(None);
+        set_detail.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/detail?code={}", urlencode(&c));
+            match fetch_json(&url).await {
+                Ok(v) => set_detail.set(Some(v)),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    view! {
+        <section class="card">
+            <h2>"个股详情（财务 / 行业 / 板块 / 分钟MACD）"</h2>
+            <div class="query">
+                <input type="text" placeholder="代码，如 600941.SH 或 sh.600519"
+                    prop:value=code on:input=move |ev| set_code.set(event_target_value(&ev)) />
+                <button on:click=on_query>"查询"</button>
+            </div>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            {move || match detail.get() {
+                Some(v) => {
+                    let fin = v.get("financial").cloned().unwrap_or(Value::Null);
+                    let ind = v.get("industry").cloned().unwrap_or(Value::Null);
+                    let secs = arr_of(&v, "sectors");
+                    let macds = arr_of(&v, "macd");
+                    view! {
+                        <div class="detail">
+                            <p><strong>"代码: "</strong>{jstr(&v, "code")}"  库内: " {jstr(&v, "db_code")}</p>
+                            <h3>"行业与财务"</h3>
+                            <table class="grid">
+                                <tr><th>名称</th><th>行业</th><th>PE</th><th>PB</th><th>ROE</th><th>净利率</th><th>毛利率</th><th>报告期</th></tr>
+                                <tr>
+                                    <td>{jstr(&ind, "code_name")}</td><td>{jstr(&ind, "industry")}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "PE"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "PB"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "roe"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "np_margin"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "gp_margin"))}</td>
+                                    <td>{jstr(&fin, "report_date")}</td>
+                                </tr>
+                            </table>
+                            <h3>"所属板块"</h3>
+                            <p>{secs.iter().map(|s| jstr(s, "sector_name")).collect::<Vec<_>>().join(" / ")}</p>
+                            <h3>"分钟 MACD 状态"</h3>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>周期</th><th>状态</th><th>交叉</th><th>DIF</th><th>DEA</th><th>柱</th><th>时间</th></tr>
+                                {macds.into_iter().map(|m| view! { <tr>
+                                    <td>{jstr(&m, "freq")}</td><td>{jstr(&m, "state")}</td>
+                                    <td>{jstr(&m, "cross")}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "dif"))}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "dea"))}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "hist"))}</td>
+                                    <td>{jstr(&m, "ts")}</td>
+                                </tr> }).collect::<Vec<_>>()}
+                            </table></div>
+                        </div>
+                    }.into_any()
+                }
+                None => view! { <p class="muted">"输入代码查询个股详情。"</p> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 工具函数
+// ===========================================================================
+fn jstr(v: &Value, k: &str) -> String {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string()
+}
+fn jf64(v: &Value, k: &str) -> f64 {
+    v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)
+}
+fn jbool(v: &Value, k: &str) -> bool {
+    match v.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) != 0.0,
+        _ => false,
+    }
+}
+fn arr_of(v: &Value, k: &str) -> Vec<Value> {
+    v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+fn yn(b: bool) -> String { if b { "✅".to_string() } else { "—".to_string() } }
 
 async fn fetch_json(url: &str) -> Result<Value, String> {
     let window = web_sys::window().ok_or_else(|| "no window".to_string())?;

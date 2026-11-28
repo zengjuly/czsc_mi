@@ -43,6 +43,59 @@ impl RowSet {
     pub fn str_at(&self, row: &[serde_json::Value], key: &str) -> Option<String> {
         self.cell(row, key).and_then(|v| v.as_str()).map(|s| s.to_string())
     }
+
+    /// 把每一行转成 JSON 对象；SQLite json_extract 返回的对象/数组是文本，这里尝试还原。
+    pub fn as_items(&self) -> Vec<serde_json::Value> {
+        self.rows.iter().map(|row| {
+            let mut m = serde_json::Map::new();
+            for (i, col) in self.columns.iter().enumerate() {
+                if let Some(v) = row.get(i) {
+                    let parsed = match v {
+                        serde_json::Value::String(s)
+                            if s.starts_with('{') || s.starts_with('[') =>
+                        {
+                            serde_json::from_str(s).unwrap_or_else(|_| v.clone())
+                        }
+                        _ => v.clone(),
+                    };
+                    m.insert(col.clone(), parsed);
+                }
+            }
+            serde_json::Value::Object(m)
+        }).collect()
+    }
+}
+
+/// 内部代码格式互转：600519.SH → sh.600519（库内格式）。
+/// 已是库内格式 sh.600519 时原样返回（点号后是数字，不是交易所）。
+pub fn db_code_of(symbol: &str) -> String {
+    let s = symbol.trim();
+    if let Some((left, right)) = s.split_once('.') {
+        let ru = right.to_ascii_uppercase();
+        if matches!(ru.as_str(), "SH" | "SZ" | "BJ") && !left.is_empty() {
+            format!("{}.{}", ru.to_ascii_lowercase(), left)
+        } else {
+            s.to_string()
+        }
+    } else {
+        s.to_string()
+    }
+}
+
+/// 板块代码 → sector_kline 存储格式 ths_885863（对齐 Python get_sector_kline）。
+pub fn sector_kline_code(sector_code: &str) -> String {
+    let s = sector_code.trim();
+    if s.starts_with("ths_") {
+        s.to_string()
+    } else {
+        format!("ths_{}", s.split('.').next().unwrap_or(s))
+    }
+}
+
+/// 板块代码 → stock_sector_rel 存储格式 885863.TI（对齐 Python _norm_sector_ti）。
+pub fn sector_ti_code(sector_code: &str) -> String {
+    let s = sector_code.trim().strip_prefix("ths_").unwrap_or(sector_code.trim());
+    if s.contains('.') { s.to_string() } else { format!("{}.TI", s) }
 }
 
 impl SqlClient {
@@ -127,6 +180,165 @@ impl SqlClient {
                    FROM stock_kline_data WHERE code=? AND period='daily' \
                    ORDER BY date DESC LIMIT ?) ORDER BY date ASC",
             vec![serde_json::json!(code), serde_json::json!(n)],
+        ).await
+    }
+
+    /// 扫描任务列表（最近 n 次）。
+    pub async fn scan_jobs(&self, n: usize) -> Result<RowSet, String> {
+        self.query(
+            "SELECT id, trade_date, started_at, finished_at, n_ok, n_fail, \
+             scan_type, scope, universe_n, duration_sec, wave3_enabled, wave3_mode \
+             FROM scan_jobs ORDER BY id DESC LIMIT ?",
+            vec![serde_json::json!(n)],
+        ).await
+    }
+
+    /// 某次扫描的结果（只取展示用标量列 + 信号过滤，避免拉全部 payload_json）。
+    /// signal: true_resonance / vap_atr / chip_low。
+    pub async fn scan_results(
+        &self, job_id: i64, signal: Option<&str>, min_score: f64, n: usize,
+    ) -> Result<RowSet, String> {
+        let mut sql = String::from(
+            "SELECT symbol, trade_date, score, true_resonance, vap_atr_break, chip_low, \
+             json_extract(payload_json,'$.name') AS name, \
+             json_extract(payload_json,'$.price') AS price, \
+             json_extract(payload_json,'$.advice') AS advice, \
+             json_extract(payload_json,'$.stage') AS stage, \
+             json_extract(payload_json,'$.turnover_20') AS turnover_20 \
+             FROM scan_results WHERE job_id=? AND score>=?",
+        );
+        let mut params = vec![serde_json::json!(job_id), serde_json::json!(min_score)];
+        match signal {
+            Some("true_resonance") => sql.push_str(" AND true_resonance=1"),
+            Some("vap_atr") => sql.push_str(" AND vap_atr_break=1"),
+            Some("chip_low") => sql.push_str(" AND chip_low=1"),
+            _ => {}
+        }
+        sql.push_str(" ORDER BY score DESC, symbol ASC LIMIT ?");
+        params.push(serde_json::json!(n));
+        self.query(&sql, params).await
+    }
+
+    /// 单条扫描结果的完整 payload（个股详情用）。
+    pub async fn scan_payload(&self, job_id: i64, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT payload_json FROM scan_results WHERE job_id=? AND symbol=? LIMIT 1",
+            vec![serde_json::json!(job_id), serde_json::json!(symbol)],
+        ).await
+    }
+
+    /// 板块清单（启用）。与 Python get_sector_meta 口径一致：返回原始三列。
+    /// 注意 sector_meta 混合 ths_ / .TI 两种 code，补数由前端按需调用 stats 接口。
+    pub async fn sectors(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT sector_code, sector_name, parent_type, last_sync_date \
+             FROM sector_meta WHERE is_active=1 ORDER BY sector_code",
+            vec![],
+        ).await
+    }
+
+    /// 板块概览补数：成分股数（rel 表 .TI 格式）+ 板块K线最新日期（ths_ 格式）。
+    pub async fn sector_stats(&self, sector_code: &str) -> Result<RowSet, String> {
+        let ti = sector_ti_code(sector_code);
+        let ths = sector_kline_code(sector_code);
+        self.query(
+            "SELECT \
+             (SELECT COUNT(*) FROM stock_sector_rel WHERE sector_code=?) AS n_stocks, \
+             (SELECT MAX(trade_date) FROM sector_kline WHERE sector_code=?) AS last_date",
+            vec![serde_json::json!(ti), serde_json::json!(ths)],
+        ).await
+    }
+
+    /// 板块 K 线（最近 n 根）。自动归一为 ths_ 格式。
+    pub async fn sector_bars(&self, sector_code: &str, n: usize) -> Result<RowSet, String> {
+        let code = sector_kline_code(sector_code);
+        self.query(
+            "SELECT trade_date, open, high, low, close, volume, amount \
+             FROM (SELECT trade_date, open, high, low, close, volume, amount \
+                   FROM sector_kline WHERE sector_code=? \
+                   ORDER BY trade_date DESC LIMIT ?) ORDER BY trade_date ASC",
+            vec![serde_json::json!(code), serde_json::json!(n)],
+        ).await
+    }
+
+    /// 板块成分股。自动归一为 .TI 格式。
+    pub async fn sector_stocks(&self, sector_code: &str) -> Result<RowSet, String> {
+        let code = sector_ti_code(sector_code);
+        self.query(
+            "SELECT r.stock_code, i.code_name \
+             FROM stock_sector_rel r \
+             LEFT JOIN stock_industry_info i ON i.code=r.stock_code \
+             WHERE r.sector_code=? ORDER BY r.is_primary DESC, r.stock_code ASC",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 自选规则列表（含条件/标的数量）。
+    pub async fn watch_rules(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT r.id, r.symbol, r.name, r.logic, r.reason, r.enabled, r.notify, \
+             r.last_hit_date, r.hit_count, \
+             (SELECT COUNT(*) FROM watch_condition c WHERE c.rule_id=r.id) AS n_cond, \
+             (SELECT COUNT(*) FROM watch_rule_target t WHERE t.rule_id=r.id) AS n_target \
+             FROM watch_rule r ORDER BY r.id DESC",
+            vec![],
+        ).await
+    }
+
+    /// 单条规则的条件明细。
+    pub async fn watch_conditions(&self, rule_id: i64) -> Result<RowSet, String> {
+        self.query(
+            "SELECT metric, period, n, op, threshold, note \
+             FROM watch_condition WHERE rule_id=? ORDER BY sort_no, id",
+            vec![serde_json::json!(rule_id)],
+        ).await
+    }
+
+    /// 单条规则的标的明细。
+    pub async fn watch_targets(&self, rule_id: i64) -> Result<RowSet, String> {
+        self.query(
+            "SELECT symbol, name, sec_type FROM watch_rule_target \
+             WHERE rule_id=? ORDER BY sort_no, id",
+            vec![serde_json::json!(rule_id)],
+        ).await
+    }
+
+    /// 个股最新财务（PE/PB/股息率等）。
+    pub async fn stock_financial(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT report_date, roe, roe_avg, np_margin, gp_margin, eps_ttm, \
+             PB, PE, dividend_yield, dividend_per_share \
+             FROM stock_financial_data WHERE code=? ORDER BY report_date DESC LIMIT 1",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股行业信息。
+    pub async fn stock_industry(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT code_name, industry, ipo_date, status FROM stock_industry_info \
+             WHERE code=? LIMIT 1",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股所属板块（主板块优先）。
+    pub async fn stock_sectors(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT r.sector_code, m.sector_name, r.is_primary \
+             FROM stock_sector_rel r \
+             LEFT JOIN sector_meta m ON m.sector_code=r.sector_code \
+             WHERE r.stock_code=? ORDER BY r.is_primary DESC LIMIT 20",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股分钟 MACD 状态（30m/60m）。
+    pub async fn macd_states(&self, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT freq, state, cross, dif, dea, hist, ts FROM macd_state \
+             WHERE code=? ORDER BY freq",
+            vec![serde_json::json!(symbol)],
         ).await
     }
 }
