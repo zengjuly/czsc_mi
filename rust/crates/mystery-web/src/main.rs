@@ -30,7 +30,7 @@ fn App() -> impl IntoView {
         <main class="container">
             <header>
                 <h1>"czsc_mi · Rust Web"</h1>
-                <p class="sub">"全栈 Rust 重构 M3b — 只读展示（Leptos WASM + Axum + mystery-core）"</p>
+                <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
             </header>
             <nav class="tabs">
                 {nav(Tab::Indices, "大盘指数")}
@@ -46,7 +46,7 @@ fn App() -> impl IntoView {
                 Tab::Watch => view! { <WatchView/> }.into_any(),
                 Tab::Stock => view! { <StockView/> }.into_any(),
             }}
-            <footer>"czsc_mi rust_main branch · M3b 只读展示"</footer>
+            <footer>"czsc_mi rust_main branch · M3d 全功能（只读展示 + 任务编排）"</footer>
         </main>
     }
 }
