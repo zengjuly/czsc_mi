@@ -630,6 +630,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W207 · P0-1 首字母搜索联想（对齐原版 W104，rust_web commit 5cddda8）
+- 产物：`/workspace/W207_P0-1首字母搜索联想_自测与交付.md`（rust_web commit `5cddda8`）
+- 核心：`pinyin.rs` 用 pypinyin 0.55 预生成 1426 汉字首字母表（`pinyin_table.tsv` 12KB，include_str! 编译进二进制，零新增依赖）；`/api/stock/search?q=&limit=` 查 `stock_industry_info` 全市场 5589 只，OnceLock 缓存全表零 DB 往返。语义对齐 Python W104 `initials/matches`：gzmt→贵州茅台、bd→34命中、tcl→3、xyz→6，命中集合与原版逐项一致（排序做了前缀优先优化）。前端个股分析页输入即搜、下拉候选（名称·代码·首字母）、点选填代码并自动查询，支持中文/代码/首字母三种查法。
+- 验证：Rust 单测 2 项 + Playwright E2E 11/11（桌面联想/点选/详情加载/中文/代码/无结果/手机端联想+抽屉共存）；原版 Python 逐项对照命中集合一致；现网 wasm/css 200、Streamlit 200。
+- 结构：拼音表生成 / 后端端点 / 前端联想 / 与原版对拍 / E2E 自测
+
+
+
 #### W206 · 手机端侧边栏改抽屉，点导航后自动收起（rust_web commit 76fc664）
 - 产物：`/workspace/W206_手机端抽屉导航修复与规格校准_交付说明.md`（rust_web commit `76fc664`）
 - 核心：移动端(<760px)侧栏由固定栏改 fixed 抽屉，默认 translateX(-105%) 隐藏；点导航项 set_tab 切页同时 set_drawer_open(false) 自动收起；加汉堡按钮(内容区左上)打开、关闭按钮与遮罩层，点遮罩可关；桌面端样式零变化。
