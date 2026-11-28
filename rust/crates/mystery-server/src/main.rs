@@ -23,6 +23,20 @@ struct AppState {
     started_at: String,
     web_dir: PathBuf,
     sql: SqlClient,
+    /// M3c：写操作总开关（MYSTERY_WRITE_ENABLED=1），默认关闭。
+    write_enabled: bool,
+    /// 扫描 CLI 路径（默认生产 venv 的 czsc-mi）。
+    cli_path: String,
+    /// 生产库路径（注入后台 CLI）。
+    db_path: String,
+    /// 后台扫描日志目录。
+    log_dir: PathBuf,
+}
+
+impl AppState {
+    fn write_guard(&self) -> Result<(), StatusCode> {
+        if self.write_enabled { Ok(()) } else { Err(StatusCode::FORBIDDEN) }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,10 +65,22 @@ async fn main() {
     let web_dir = PathBuf::from(
         std::env::var("MYSTERY_WEB_DIR").unwrap_or_else(|_| "./web-dist".to_string()),
     );
+    let write_enabled = std::env::var("MYSTERY_WRITE_ENABLED")
+        .map(|v| v == "1").unwrap_or(false);
+    let cli_path = std::env::var("MYSTERY_CLI_PATH")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/czsc-mi".to_string());
+    let db_path = std::env::var("MYSTERY_DB_PATH")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
+    let log_dir = PathBuf::from(std::env::var("MYSTERY_LOG_DIR")
+        .unwrap_or_else(|_| format!("{}/.local/state/czsc-mi", std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into()))));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
         sql: SqlClient::from_env(),
+        write_enabled,
+        cli_path,
+        db_path,
+        log_dir,
     };
 
     let api = Router::new()
@@ -74,6 +100,10 @@ async fn main() {
         .route("/api/watch/rules", get(watch_rules_handler))
         .route("/api/watch/detail", get(watch_detail_handler))
         .route("/api/stock/detail", get(stock_detail_handler))
+        // M3c：后台任务编排（写操作，受 MYSTERY_WRITE_ENABLED 保护）
+        .route("/api/task/start", post(task_start_handler))
+        .route("/api/task/stop", post(task_stop_handler))
+        .route("/api/task/list", get(task_list_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -116,6 +146,7 @@ async fn health(State(st): State<AppState>) -> Json<Value> {
         "sql_enabled": st.sql.enabled(),
         "sql_url": st.sql.url_display(),
         "sql_configured": true,
+        "write_enabled": st.write_enabled,
     }))
 }
 
@@ -368,4 +399,202 @@ async fn stock_detail_handler(
         "sectors": sec.as_items(),
         "macd": macd.as_items(),
     })))
+}
+
+// ===========================================================================
+// M3c：后台任务编排（写操作，受 MYSTERY_WRITE_ENABLED 保护）
+// 底层仍调用现有 Python CLI（systemd-run --user），不重写扫描引擎。
+// ===========================================================================
+
+#[derive(Debug, Deserialize)]
+struct TaskStartReq {
+    /// market = 全市场扫描；watchlist = 自选股扫描。
+    kind: String,
+    #[serde(default)]
+    label: String,
+}
+
+/// 启动后台扫描任务：写台账 + systemd-run 拉起独立 CLI。
+async fn task_start_handler(
+    State(st): State<AppState>,
+    Json(req): Json<TaskStartReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    let kind = match req.kind.as_str() {
+        "market" | "watchlist" => req.kind.as_str(),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    let task_id = data::new_task_id();
+    let label = if req.label.is_empty() {
+        format!("Rust-API {} scan", if kind == "market" { "market" } else { "watchlist" })
+    } else { req.label.clone() };
+    let ts = data::local_iso_now();
+
+    // 1) 台账留痕（INSERT OR REPLACE）
+    st.sql.log_task_start(&task_id, &label, kind, &ts).await
+        .map_err(|e| { eprintln!("[task/start ledger] {}", e); StatusCode::BAD_GATEWAY })?;
+
+    // 2) systemd-run 拉起独立 CLI（spawn_blocking 避免阻塞 tokio）
+    let cli = st.cli_path.clone();
+    let dbp = st.db_path.clone();
+    let log_dir = st.log_dir.clone();
+    let tid = task_id.clone();
+    let k = kind.to_string();
+    let launch = tokio::task::spawn_blocking(move || {
+        launch_scan(&cli, &dbp, &log_dir, &tid, &k)
+    }).await.map_err(|e| { eprintln!("[task/start join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    if let Err(e) = &launch {
+        eprintln!("[task/start launch] {}", e);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(Json(json!({
+        "ok": true, "task_id": task_id, "kind": kind, "label": label,
+        "launched_at": ts, "detail": launch.unwrap(),
+    })))
+}
+
+/// 构造并执行 systemd-run --user 启动命令（对齐 Python scan_launcher.launch）。
+fn launch_scan(cli: &str, dbp: &str, log_dir: &PathBuf, task_id: &str, kind: &str)
+    -> Result<Value, String>
+{
+    use std::process::Command;
+    let unit = format!("czsc-mi-scan-{}", task_id);
+    let log_file = log_dir.join(format!("scan_{}.log", task_id));
+    let flag = if kind == "market" { "--market" } else { "--watchlist" };
+    // exec CLI scan --resume --bg-task-id {id} --market/--watchlist --report >> log 2>&1
+    let inner = format!(
+        "exec {} scan --resume --bg-task-id {} {} --report >> {} 2>&1",
+        shell_quote(cli), task_id, flag, shell_quote(&log_file.to_string_lossy())
+    );
+    let mut cmd = Command::new("systemd-run");
+    cmd.arg("--user")
+        .arg(format!("--unit={}", unit))
+        .arg("--collect")
+        .arg(format!("--setenv=MYSTERY_DB_PATH={}", dbp))
+        .arg(format!("--property=WorkingDirectory={}", std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/stock/czsc_mi")).to_string_lossy()))
+        .arg("/bin/bash").arg("-c").arg(&inner);
+    // 透传 shim 环境（对齐 Python W124）
+    for key in ["MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() { cmd.arg(format!("--setenv={}={}", key, v)); }
+        }
+    }
+    // XDG_RUNTIME_DIR 兜底：systemd-run --user 必需
+    if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
+        let uid = libc_getuid();
+        cmd.arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{}", uid));
+    }
+    let out = cmd.output().map_err(|e| format!("spawn systemd-run: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("systemd-run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(json!({
+        "mode": "systemd-run",
+        "unit": unit,
+        "log": log_file.to_string_lossy(),
+        "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    }))
+}
+
+/// 极简 shell 单引号包裹（对齐 shlex.quote 的常规场景：无单引号路径）。
+fn shell_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        s.to_string()
+    } else if !s.contains('\'') {
+        format!("'{}'", s)
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(unix)]
+fn libc_getuid() -> u32 {
+    // 避免引入 libc 依赖：读 /proc/self/status 的 Uid 行。
+    std::fs::read_to_string("/proc/self/status").ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("Uid:"))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok()))
+        .unwrap_or(1000)
+}
+#[cfg(not(unix))]
+fn libc_getuid() -> u32 { 1000 }
+
+#[derive(Debug, Deserialize)]
+struct TaskStopReq { task_id: String }
+
+/// 终止后台任务：systemd stop + pkill + 台账标记 interrupted。
+async fn task_stop_handler(
+    State(st): State<AppState>,
+    Json(req): Json<TaskStopReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if !valid_task_id(&req.task_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let tid = req.task_id.clone();
+    let stop = tokio::task::spawn_blocking(move || stop_task_process(&tid))
+        .await.map_err(|e| { eprintln!("[task/stop join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    let ts = data::local_iso_now();
+    let note = "用户终止（Rust Web API）";
+    let ledger = st.sql.mark_task_interrupted(&req.task_id, note, &ts).await
+        .map_err(|e| { eprintln!("[task/stop ledger] {}", e); StatusCode::BAD_GATEWAY })?;
+
+    Ok(Json(json!({
+        "ok": true, "task_id": req.task_id, "process": stop, "ledger_marked": ledger,
+    })))
+}
+
+/// 8 位十六进制校验（对齐 Python _TASK_ID_RE，防命令注入）。
+fn valid_task_id(s: &str) -> bool {
+    s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 执行 systemctl stop + pkill -f（对齐 Python task_control.stop_task）。
+fn stop_task_process(task_id: &str) -> Value {
+    use std::process::Command;
+    let unit = format!("czsc-mi-scan-{}", task_id);
+    let uid_env = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+    let use_user = !uid_env.is_empty() || std::env::var("USER").map(|u| u != "root").unwrap_or(false);
+
+    // 1) systemd is-active → stop
+    let systemd = if use_user {
+        let active = Command::new("systemctl").arg("--user").arg("is-active").arg(&unit)
+            .output().map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "active")
+            .unwrap_or(false);
+        if active {
+            match Command::new("systemctl").arg("--user").arg("stop").arg(&unit).output() {
+                Ok(o) if o.status.success() => "stopped",
+                _ => "failed",
+            }
+        } else { "inactive" }
+    } else { "skipped" };
+
+    // 2) pkill -f 'czsc-mi.*bg-task-id {id}'（task_id 已 hex 校验）
+    let pat = format!("czsc-mi.*bg-task-id {}", task_id);
+    let pkill = match Command::new("pkill").arg("-f").arg(&pat).output() {
+        Ok(o) if o.status.success() || o.status.code() == Some(1) => "ok",
+        _ => "failed",
+    };
+    json!({"systemd": systemd, "pkill": pkill})
+}
+
+#[derive(Debug, Deserialize)]
+struct TaskListQuery {
+    #[serde(default = "default_jobs_n")]
+    limit: usize,
+}
+
+/// 任务台账列表（只读，对齐 Python bg_task_log.recent）。
+async fn task_list_handler(
+    State(st): State<AppState>, Query(q): Query<TaskListQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let limit = q.limit.min(200);
+    let rs = st.sql.scan_tasks(limit).await
+        .map_err(|e| { eprintln!("[task/list] {}", e); StatusCode::BAD_GATEWAY })?;
+    Ok(Json(json!({"ok": true, "n": rs.rows.len(), "items": rs.as_items()})))
 }

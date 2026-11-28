@@ -24,6 +24,8 @@ struct SqlResp {
     #[serde(default)]
     rows: Vec<Vec<serde_json::Value>>,
     #[serde(default)]
+    rowcount: i64,
+    #[serde(default)]
     error: Option<String>,
 }
 
@@ -31,6 +33,7 @@ struct SqlResp {
 pub struct RowSet {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
+    pub rowcount: i64,
 }
 
 impl RowSet {
@@ -152,7 +155,7 @@ impl SqlClient {
         if !resp.ok {
             return Err(resp.error.unwrap_or_else(|| "sql failed".to_string()));
         }
-        Ok(RowSet { columns: resp.columns, rows: resp.rows })
+        Ok(RowSet { columns: resp.columns, rows: resp.rows, rowcount: resp.rowcount })
     }
 
     pub async fn query(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {
@@ -340,6 +343,93 @@ impl SqlClient {
              WHERE code=? ORDER BY freq",
             vec![serde_json::json!(symbol)],
         ).await
+    }
+
+    // ---- M3c：后台任务台账（读写经同一 SQL-over-HTTP 通道）----
+
+    /// 任务台账列表（对齐 Python bg_task_log.recent）。
+    pub async fn scan_tasks(&self, limit: usize) -> Result<RowSet, String> {
+        self.query(
+            "SELECT id, label, status, done, total, stage, created_at, \
+             updated_at, job_id, n_results, error, scan_type \
+             FROM bg_task_log ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            vec![serde_json::json!(limit)],
+        ).await
+    }
+
+    /// 台账写入：任务启动（对齐 Python log_start）。
+    pub async fn log_task_start(
+        &self, task_id: &str, label: &str, scan_type: &str, ts: &str,
+    ) -> Result<(), String> {
+        self.query(
+            "INSERT OR REPLACE INTO bg_task_log \
+             (id,label,status,done,total,stage,created_at,updated_at, \
+              job_id,n_results,error,scan_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            vec![
+                serde_json::json!(task_id), serde_json::json!(label),
+                serde_json::json!("running"), serde_json::json!(0), serde_json::json!(0),
+                serde_json::json!(""), serde_json::json!(ts), serde_json::json!(ts),
+                serde_json::Value::Null, serde_json::json!(0),
+                serde_json::json!(""), serde_json::json!(scan_type),
+            ],
+        ).await.map(|_| ())
+    }
+
+    /// 台账更新：任务终止（对齐 Python stop_task 的 mark_interrupted）。
+    pub async fn mark_task_interrupted(
+        &self, task_id: &str, note: &str, ts: &str,
+    ) -> Result<u64, String> {
+        let rs = self.query(
+            "UPDATE bg_task_log SET status='interrupted', \
+             error=CASE WHEN error='' OR error IS NULL THEN ? ELSE error END, \
+             updated_at=? WHERE id=? AND status='running'",
+            vec![serde_json::json!(note), serde_json::json!(ts), serde_json::json!(task_id)],
+        ).await?;
+        Ok(rs.rowcount.max(0) as u64)
+    }
+}
+
+/// 本地时间 ISO 秒串，对齐 Python datetime.now().isoformat(timespec='seconds')。
+/// 纯 std 实现（无 chrono 依赖），按 GMT+8 输出；tz 偏移可用 MYSTERY_TZ_HOURS 覆盖。
+pub fn local_iso_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let tz = std::env::var("MYSTERY_TZ_HOURS").ok()
+        .and_then(|s| s.parse::<i64>().ok()).unwrap_or(8);
+    let local = secs + tz * 3600;
+    let days = local.div_euclid(86400);
+    let sod = local.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", y, m, d, hh, mm, ss)
+}
+
+/// Howard Hinnant civil_from_days：days since 1970-01-01 → (year, month, day)。
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 生成 8 位 hex task_id（对齐 Python uuid4().hex[:8]，防命令注入）。
+/// 读 /dev/urandom，失败时用纳秒时间兜底。
+pub fn new_task_id() -> String {
+    let mut buf = [0u8; 4];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_ok()
+    {
+        format!("{:08x}", u32::from_be_bytes(buf))
+    } else {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+        format!("{:08x}", n)
     }
 }
 

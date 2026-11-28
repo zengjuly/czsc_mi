@@ -272,6 +272,100 @@ fn ScanView() -> impl IntoView {
             </table>
             </div>
         </section>
+        <TaskPanel/>
+    }
+}
+
+// ===========================================================================
+// 任务编排（M3c）：启动扫描 / 停止 / 台账
+// ===========================================================================
+#[component]
+fn TaskPanel() -> impl IntoView {
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (msg, set_msg) = signal::<String>(String::new());
+    let (write_on, set_write_on) = signal::<bool>(false);
+
+    let load_tasks = move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json("/api/task/list?limit=20").await {
+                set_tasks.set(arr_of(&v, "items"));
+            }
+        });
+    };
+    // 探测写开关（health）
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/health").await {
+            set_write_on.set(v.get("write_enabled").and_then(|x| x.as_bool()).unwrap_or(false));
+        }
+    });
+
+    let launch = move |kind: String| {
+        let k = kind.clone();
+        set_msg.set("启动中…".to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"kind": k});
+            match fetch_post("/api/task/start", &body).await {
+                Ok(v) => {
+                    let tid = jstr(&v, "task_id");
+                    set_msg.set(format!("已启动任务 {}", tid));
+                    load_tasks();
+                }
+                Err(e) => set_msg.set(format!("启动失败: {}", e)),
+            }
+        });
+    };
+    let stop = move |tid: String| {
+        set_msg.set(format!("终止 {} …", tid));
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"task_id": tid});
+            match fetch_post("/api/task/stop", &body).await {
+                Ok(_) => { set_msg.set("已发送终止".to_string()); load_tasks(); }
+                Err(e) => set_msg.set(format!("终止失败: {}", e)),
+            }
+        });
+    };
+
+    load_tasks();
+
+    view! {
+        <section class="card">
+            <h2>"后台任务编排"</h2>
+            <p class="muted">
+                {move || if write_on.get() { "写操作已启用（MYSTERY_WRITE_ENABLED=1）" }
+                    else { "写操作未启用：启动/终止按钮将在服务端返回 403（默认只读保护）" }}
+            </p>
+            <div class="chip-list">
+                <button on:click=move |_| launch("market".to_string())>"🚀 后台扫描全部股票"</button>
+                <button on:click=move |_| launch("watchlist".to_string())>"🚀 后台扫描自选股"</button>
+                <button on:click=move |_| load_tasks()>"🔄 刷新台账"</button>
+            </div>
+            {move || if msg.get().is_empty() { None }
+                else { Some(view! { <p class="muted">{msg.get()}</p> })}}
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>任务ID</th><th>标签</th><th>状态</th><th>进度</th><th>结果数</th><th>更新</th><th>操作</th></tr>
+                {move || tasks.get().into_iter().map(|t| {
+                    let id = jstr(&t, "id");
+                    let st = jstr(&t, "status");
+                    let running = st == "running";
+                    let stop_id = id.clone();
+                    view! { <tr>
+                        <td>{id}</td>
+                        <td>{jstr(&t, "label")}</td>
+                        <td>{st.clone()}</td>
+                        <td>{format!("{}/{}", jf64(&t, "done") as i64, jf64(&t, "total") as i64)}</td>
+                        <td>{jf64(&t, "n_results") as i64}</td>
+                        <td>{jstr(&t, "updated_at")}</td>
+                        <td>{if running {
+                            view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
+                        } else {
+                            view! { <span class="muted">"—"</span> }.into_any()
+                        }}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+        </section>
     }
 }
 
@@ -571,6 +665,32 @@ async fn fetch_json(url: &str) -> Result<Value, String> {
         .as_string()
         .ok_or_else(|| "text to string failed".to_string())?;
     serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+async fn fetch_post(url: &str, body: &Value) -> Result<Value, String> {
+    let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let headers = web_sys::Headers::new().map_err(|_| "headers failed".to_string())?;
+    headers.set("Content-Type", "application/json").map_err(|_| "header set failed".to_string())?;
+    let opts = web_sys::RequestInit::new();
+    opts.set_method("POST");
+    opts.set_headers(&headers);
+    opts.set_body(&wasm_bindgen::JsValue::from_str(&body.to_string()));
+    let request = web_sys::Request::new_with_str_and_init(url, &opts)
+        .map_err(|_| "build request failed".to_string())?;
+    let resp_value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
+        .await.map_err(|_| "fetch failed".to_string())?;
+    let resp: web_sys::Response = resp_value.dyn_into().map_err(|_| "cast response failed".to_string())?;
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "read text failed".to_string())?)
+        .await.map_err(|_| "await text failed".to_string())?
+        .as_string().ok_or_else(|| "text to string failed".to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        let detail = parsed.get("error").and_then(|x| x.as_str())
+            .or_else(|| parsed.get("message").and_then(|x| x.as_str()))
+            .unwrap_or("");
+        return Err(format!("http {}: {}", resp.status(), detail));
+    }
+    Ok(parsed)
 }
 
 fn urlencode(s: &str) -> String {
