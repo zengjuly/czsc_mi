@@ -661,11 +661,16 @@ fn StockView() -> impl IntoView {
     let (code, set_code) = signal::<String>(String::new());
     let (detail, set_detail) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
-    let on_query = move |_| {
-        let c = code.get();
+    // P0-1 首字母联想：输入即搜，下拉候选，点选填入并查询
+    let (suggests, set_suggests) = signal::<Vec<Value>>(Vec::new());
+    let (show_suggest, set_show_suggest) = signal(false);
+
+    let do_query = move |c: String| {
         if c.is_empty() { return; }
         set_err.set(None);
         set_detail.set(None);
+        set_code.set(c.clone());
+        set_show_suggest.set(false);
         wasm_bindgen_futures::spawn_local(async move {
             let url = format!("/api/stock/detail?code={}", urlencode(&c));
             match fetch_json(&url).await {
@@ -674,13 +679,46 @@ fn StockView() -> impl IntoView {
             }
         });
     };
+    let on_query = {
+        let f = do_query;
+        move |_| f(code.get())
+    };
+    let on_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_code.set(v.clone());
+        if v.trim().is_empty() {
+            set_suggests.set(Vec::new());
+            set_show_suggest.set(false);
+            return;
+        }
+        set_show_suggest.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_suggests.set(arr_of(&res, "items"));
+            }
+        });
+    };
     view! {
         <section class="card">
             <h2>"个股详情（财务 / 行业 / 板块 / 分钟MACD）"</h2>
-            <div class="query">
-                <input type="text" placeholder="代码，如 600941.SH 或 sh.600519"
-                    prop:value=code on:input=move |ev| set_code.set(event_target_value(&ev)) />
+            <p class="muted">"支持拼音首字母：输入 gzmt 找贵州茅台、bd 找波导股份、tcl 找 TCL科技"</p>
+            <div class="search-box">
+                <input type="text" placeholder="代码 / 名称 / 首字母，如 600519、茅台、gzmt"
+                    prop:value=code on:input=on_input />
                 <button on:click=on_query>"查询"</button>
+                {move || if show_suggest.get() && !suggests.get().is_empty() {
+                    let pick = do_query;
+                    Some(view! { <div class="suggest-list">
+                        {suggests.get().into_iter().map(|s| {
+                            let nm = jstr(&s, "name");
+                            let cd = jstr(&s, "code");
+                            let label = format!("{}（{}） · {}", nm, cd, jstr(&s, "initials"));
+                            let f = pick;
+                            view! { <button class="suggest-item" on:click=move |_| f(cd.clone())>{label}</button> }
+                        }).collect_view()}
+                    </div> })
+                } else { None }}
             </div>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
             {move || match detail.get() {

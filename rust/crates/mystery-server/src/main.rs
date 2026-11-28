@@ -10,11 +10,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{net::SocketAddr, path::PathBuf};
+use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
 mod analysis;
 mod data;
+mod pinyin;
 
 use data::SqlClient;
 
@@ -100,6 +101,7 @@ async fn main() {
         .route("/api/watch/rules", get(watch_rules_handler))
         .route("/api/watch/detail", get(watch_detail_handler))
         .route("/api/stock/detail", get(stock_detail_handler))
+        .route("/api/stock/search", get(stock_search_handler))
         // M3c：后台任务编排（写操作，受 MYSTERY_WRITE_ENABLED 保护）
         .route("/api/task/start", post(task_start_handler))
         .route("/api/task/stop", post(task_stop_handler))
@@ -324,6 +326,15 @@ async fn sector_bars_handler(
 #[derive(Debug, Deserialize)]
 struct CodeQuery { code: String }
 
+/// P0-1 首字母搜索查询参数。
+#[derive(Debug, Deserialize)]
+struct StockSearchQuery {
+    q: String,
+    #[serde(default = "default_search_limit")]
+    limit: usize,
+}
+fn default_search_limit() -> usize { 20 }
+
 /// 板块成分股。
 async fn sector_stocks_handler(
     State(st): State<AppState>, Query(q): Query<CodeQuery>,
@@ -371,6 +382,61 @@ async fn watch_detail_handler(
     let tgt = st.sql.watch_targets(q.id).await
         .map_err(|e| { eprintln!("[watch/detail tgt] {}", e); StatusCode::BAD_GATEWAY })?;
     Ok(Json(json!({"ok": true, "id": q.id, "conditions": cond.as_items(), "targets": tgt.as_items()})))
+}
+
+/// P0-1 股票首字母搜索：中文名 / 代码 / 拼音首字母子串匹配。
+/// 全市场候选首次请求时加载并缓存（OnceLock），后续零 DB 往返。
+/// 对齐原版 W104：gzmt→贵州茅台、bd→半导体、tcl→TCL科技。
+async fn stock_search_handler(
+    State(st): State<AppState>, Query(q): Query<StockSearchQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    if !st.sql.enabled() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+    let kw = q.q.trim();
+    if kw.is_empty() { return Ok(Json(json!({"ok": true, "n": 0, "items": []}))); }
+
+    static CACHE: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
+    let items = match CACHE.get() {
+        Some(v) => v,
+        None => {
+            let rs = st.sql.stock_candidates().await.map_err(|e| {
+                eprintln!("[stock/search] load candidates failed: {}", e);
+                StatusCode::BAD_GATEWAY
+            })?;
+            let mut v = Vec::with_capacity(rs.rows.len());
+            for r in &rs.rows {
+                let code = rs.str_at(r, "code").unwrap_or_default();
+                let name = rs.str_at(r, "name").unwrap_or_default();
+                if code.is_empty() || name.is_empty() { continue; }
+                let py = pinyin::initials(&name);
+                v.push((code, name, py));
+            }
+            let _ = CACHE.set(v); // 并发下最多重复加载一次，无害
+            CACHE.get().unwrap()
+        }
+    };
+
+    let kw_up = kw.to_ascii_uppercase();
+    let mut hits: Vec<Value> = items.iter()
+        .filter(|(code, name, py)| {
+            code.to_ascii_uppercase().contains(&kw_up)
+                || name.to_ascii_uppercase().contains(&kw_up)
+                || py.contains(&kw_up)
+        })
+        .take(q.limit.max(1).min(100))
+        .map(|(code, name, py)| json!({"code": code, "name": name, "initials": py}))
+        .collect();
+    // 代码/名称精确前缀优先，其余按首字母长度（短名优先）
+    hits.sort_by_key(|v| {
+        let n = v["name"].as_str().unwrap_or("");
+        let c = v["code"].as_str().unwrap_or("");
+        let py = v["initials"].as_str().unwrap_or("");
+        let rank = if c.eq_ignore_ascii_case(kw) || n.eq_ignore_ascii_case(kw) { 0 }
+                   else if n.to_ascii_uppercase().starts_with(&kw_up) || py.starts_with(&kw_up) { 1 }
+                   else { 2 };
+        (rank, py.len(), n.to_string())
+    });
+    let n = hits.len();
+    Ok(Json(json!({"ok": true, "q": kw, "n": n, "items": hits})))
 }
 
 /// 个股详情聚合：财务 + 行业 + 板块 + 分钟MACD。

@@ -387,6 +387,17 @@ impl SqlClient {
         ).await?;
         Ok(rs.rowcount.max(0) as u64)
     }
+
+    /// P0-1 首字母搜索：全市场股票代码+名称（stock_industry_info 5589 行）。
+    /// 供 /api/stock/search 在 Rust 侧做中文/代码/拼音首字母匹配，零新增依赖。
+    pub async fn stock_candidates(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT code, code_name AS name FROM stock_industry_info \
+             WHERE code_name IS NOT NULL AND code_name<>'' \
+             ORDER BY code ASC",
+            vec![],
+        ).await
+    }
 }
 
 /// 本地时间 ISO 秒串，对齐 Python datetime.now().isoformat(timespec='seconds')。
