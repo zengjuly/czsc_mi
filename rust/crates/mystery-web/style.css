@@ -135,3 +135,26 @@ button.suggest-item:hover { background: #e8f0ff; color: #2563eb; }
 .detail h3 { font-size: 15px; margin: 16px 0 8px; color: #374151; }
 button.danger { background: #dc2626; padding: 4px 10px; font-size: 12px; }
 button.danger:hover { background: #b91c1c; }
+
+/* P0-2 扫描表：全字段横向滚动 + 冻结前两列 + 名称链接 + 筛选/排序条 */
+.scan-table-wrap { max-width: 100%; overflow-x: auto; position: relative; }
+table.scan-grid { width: max-content; min-width: 100%; font-size: 12px; }
+table.scan-grid th, table.scan-grid td { white-space: nowrap; }
+table.scan-grid th { z-index: 3; }
+table.scan-grid .pin { position: sticky; background: #fff; z-index: 2; box-shadow: 1px 0 0 #e5e7eb; }
+table.scan-grid th.pin { background: #f9fafb; z-index: 4; }
+table.scan-grid .pin-0 { left: 0; min-width: 44px; }
+table.scan-grid .pin-1 { left: 44px; min-width: 108px; }
+table.scan-grid tr:hover td.pin { background: #f0f5ff; }
+button.name-link { color: #2563eb; background: none; border: 0; padding: 0;
+  font-size: 12px; cursor: pointer; text-align: left; }
+button.name-link:hover { text-decoration: underline; color: #1d4ed8; }
+td.detail-col button.name-link { color: #059669; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+.filter-bar input[type=text] { padding: 6px 10px; border: 1px solid #d1d5db;
+  border-radius: 6px; font-size: 13px; min-width: 180px; }
+.filter-bar select { padding: 6px 8px; border: 1px solid #d1d5db;
+  border-radius: 6px; font-size: 13px; background: #fff; }
+.filter-bar button { padding: 6px 10px; font-size: 12px; }
+.col-filter { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #6b7280; }
+.col-filter select { padding: 4px 6px; max-width: 130px; }

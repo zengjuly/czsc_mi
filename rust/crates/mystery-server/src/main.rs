@@ -16,6 +16,7 @@ use tower_http::{cors::CorsLayer, services::ServeDir};
 mod analysis;
 mod data;
 mod pinyin;
+mod scan_table;
 
 use data::SqlClient;
 
@@ -92,6 +93,7 @@ async fn main() {
         // M3b：扫描结果 / 板块 / 自选 / 个股详情（全部只读）
         .route("/api/scan/jobs", get(scan_jobs_handler))
         .route("/api/scan/results", get(scan_results_handler))
+        .route("/api/scan/table", get(scan_table_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
@@ -270,6 +272,33 @@ async fn scan_results_handler(
 
 #[derive(Debug, Deserialize)]
 struct ScanPayloadQuery { job_id: i64, symbol: String }
+
+/// P0-2：扫描结果展示表（全 ~66 列派生，对齐原版 _scan_table_data）。
+/// 返回 {columns:[{name,type}], rows:[[...]], n}；前端据此渲染冻结/链接/筛选/排序。
+async fn scan_table_handler(
+    State(st): State<AppState>, Query(q): Query<ScanResultsQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if q.job_id <= 0 || q.n == 0 || q.n > 3000 { return Err(StatusCode::BAD_REQUEST); }
+    let sig = match q.signal.as_str() {
+        "true_resonance" | "vap_atr" | "chip_low" => Some(q.signal.as_str()),
+        _ => None,
+    };
+    let rs = st.sql.scan_payloads(q.job_id, sig, q.min_score, q.n).await
+        .map_err(|e| { eprintln!("[scan/table] {}", e); StatusCode::BAD_GATEWAY })?;
+    let items = rs.as_items();
+    let rows: Vec<Value> = items.iter().enumerate().filter_map(|(i, item)| {
+        // as_items() 把 payload_json 解析后放在同名键下；取出真正的 payload 对象
+        let payload = item.get("payload_json")?;
+        let board = payload.get("sector").and_then(|s| s.get("行业名称"))
+            .and_then(|v| v.as_str()).unwrap_or("");
+        Some(Value::Array(scan_table::build_row(payload, i + 1, board)))
+    }).collect();
+    Ok(Json(json!({
+        "ok": true, "job_id": q.job_id, "n": rows.len(),
+        "columns": scan_table::columns_meta(), "rows": rows,
+    })))
+}
 
 /// 单条扫描结果完整 payload（个股详情）。
 async fn scan_payload_handler(

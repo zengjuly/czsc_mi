@@ -52,6 +52,9 @@ fn App() -> impl IntoView {
     let (tab, set_tab) = signal(Tab::Indices);
     let (drawer_open, set_drawer_open) = signal(false);
     let items = nav_items();
+    // P0-2：跨页跳转 context（扫描表点名称 → 个股页自动查询）
+    let goto_stock = RwSignal::new(String::new());
+    provide_context(AppCtx { goto_stock, set_tab });
     // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
     let pick = move |t: Tab| {
         set_tab.set(t);
@@ -264,15 +267,110 @@ fn AnalysisView(data: Value) -> impl IntoView {
 }
 
 // ===========================================================================
-// 扫描结果（M3b）
+// 扫描结果（M3b → P0-2：全 ~66 列 + 名字链接 + 冻结 + 筛选 + 排序）
 // ===========================================================================
+#[derive(Clone, Copy)]
+struct AppCtx {
+    goto_stock: RwSignal<String>,
+    set_tab: WriteSignal<Tab>,
+}
+
+// W188 表头筛选的 8 个列索引（对应后端 COLUMNS 顺序）
+const FILTER_COLS: [usize; 8] = [3, 4, 6, 7, 8, 9, 20, 22];
+// W189 排序字段：(显示名, 列索引)
+const SORT_COLS: [(&str, usize); 13] = [
+    ("评分", 5), ("序号", 0), ("回撤%", 24), ("★主升浪8项", 10),
+    ("★三浪铁律", 11), ("★250六要素", 12), ("★PB", 13), ("★PE", 14),
+    ("★股息率%", 15), ("换手分档", 22), ("所属板块", 4), ("名称", 1), ("代码", 2),
+];
+const NAME_COL: usize = 1;
+const CODE_COL: usize = 2;
+const DETAIL_COL: usize = 50;
+
+fn cell_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => v.to_string(),
+    }
+}
+
+fn cell_num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| cell_text(v).parse::<f64>().ok())
+}
+
 #[component]
 fn ScanView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
     let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
     let (job_id, set_job_id) = signal::<i64>(0);
     let (sig_filter, set_sig_filter) = signal::<String>(String::new());
-    let (rows, set_rows) = signal::<Vec<Value>>(Vec::new());
+    let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
+    let (raw, set_raw) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
     let (err, set_err) = signal::<Option<String>>(None);
+    let (keyword, set_keyword) = signal::<String>(String::new());
+    let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
+    let (sort_idx, set_sort_idx) = signal::<usize>(0);   // 默认按评分
+    let (sort_desc, set_sort_desc) = signal::<bool>(true);
+
+    // 派生：筛选 + 排序（对全部原始行，跨页生效）
+    let recompute = move || {
+        let cols = columns.get();
+        let kw = keyword.get().trim().to_lowercase();
+        let selections = sels.get();
+        let data = raw.get();
+        let mut out: Vec<Vec<Value>> = data.into_iter().filter(|row| {
+            if !kw.is_empty() {
+                let hay = format!("{} {} {}",
+                    row.get(NAME_COL).map(cell_text).unwrap_or_default(),
+                    row.get(CODE_COL).map(cell_text).unwrap_or_default(),
+                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                if !hay.contains(&kw) { return false; }
+            }
+            for (k, &ci) in FILTER_COLS.iter().enumerate() {
+                if let Some(s) = selections.get(k).and_then(|x| x.as_ref()) {
+                    if s != "全部" && row.get(ci).map(cell_text).unwrap_or_default() != *s {
+                        return false;
+                    }
+                }
+            }
+            true
+        }).collect();
+        let si = SORT_COLS[sort_idx.get()].1;
+        let desc = sort_desc.get();
+        // 空值恒末尾；数值列(0,5,10,13,14,15,24)按 float 比，其余按文本
+        let numeric = matches!(si, 0 | 5 | 10 | 13 | 14 | 15 | 24);
+        out.sort_by(|a, b| {
+            let va = a.get(si).cloned().unwrap_or(Value::Null);
+            let vb = b.get(si).cloned().unwrap_or(Value::Null);
+            let ka = if numeric { cell_num(&va) } else { None };
+            let kb = if numeric { cell_num(&vb) } else { None };
+            let ord = if numeric {
+                match (ka, kb) {
+                    (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                }
+            } else {
+                let sa = cell_text(&va); let sb = cell_text(&vb);
+                let ea = sa.is_empty() || sa == "-";
+                let eb = sb.is_empty() || sb == "-";
+                match (ea, eb) {
+                    (true, true) => std::cmp::Ordering::Equal,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => sa.cmp(&sb),
+                }
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+        let _ = cols; // 保留列元数据的响应式依赖
+        set_shown.set(out);
+    };
 
     let load_jobs = move || {
         set_err.set(None);
@@ -281,9 +379,9 @@ fn ScanView() -> impl IntoView {
                 Ok(v) => {
                     let items = arr_of(&v, "items");
                     if let Some(first) = items.first() {
-                        let id = jf64(first, "id") as i64;
+                        let id = first.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
                         set_job_id.set(id);
-                        load_results(id, String::new(), set_rows, set_err);
+                        load_table(id, String::new(), set_columns, set_raw, set_err);
                     }
                     set_jobs.set(items);
                 }
@@ -291,14 +389,33 @@ fn ScanView() -> impl IntoView {
             }
         });
     };
-
     let on_job = move |id: i64| {
         set_job_id.set(id);
-        load_results(id, sig_filter.get(), set_rows, set_err);
+        load_table(id, sig_filter.get(), set_columns, set_raw, set_err);
     };
     let on_sig = move |s: String| {
         set_sig_filter.set(s.clone());
-        load_results(job_id.get(), s, set_rows, set_err);
+        load_table(job_id.get(), s, set_columns, set_raw, set_err);
+    };
+    // raw 变化时自动重算展示
+    {
+        let r = recompute.clone();
+        create_effect(move |_| { let _ = raw.get(); r(); });
+    }
+    let on_keyword = move |ev: leptos::ev::Event| {
+        set_keyword.set(event_target_value(&ev));
+        recompute();
+    };
+    let on_sort = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if let Some(i) = SORT_COLS.iter().position(|(n, _)| *n == v) { set_sort_idx.set(i); }
+        recompute();
+    };
+    let toggle_desc = move |_| { set_sort_desc.set(!sort_desc.get()); recompute(); };
+    let clear_filters = move |_| {
+        set_keyword.set(String::new());
+        set_sels.set(vec![None; FILTER_COLS.len()]);
+        recompute();
     };
 
     load_jobs();
@@ -310,10 +427,12 @@ fn ScanView() -> impl IntoView {
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
             <div class="chip-list">
                 {move || jobs.get().into_iter().map(|j| {
-                    let id = jf64(&j, "id") as i64;
+                    let id = j.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
                     let sel = job_id.get() == id;
-                    let label = format!("job#{} · {} · {} ok/{} fail",
-                        id, jstr(&j, "trade_date"), jf64(&j, "n_ok") as i64, jf64(&j, "n_fail") as i64);
+                    let date = j.get("trade_date").and_then(|x| x.as_str()).unwrap_or("");
+                    let nok = j.get("n_ok").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                    let nfail = j.get("n_fail").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                    let label = format!("job#{} · {} · {} ok/{} fail", id, date, nok, nfail);
                     view! { <button class=if sel { "chip sel" } else { "chip" }
                         on:click=move |_| on_job(id)>{label}</button> }
                 }).collect::<Vec<_>>()}
@@ -330,23 +449,83 @@ fn ScanView() -> impl IntoView {
                     }).collect::<Vec<_>>()
                 }}
             </div>
-            <p class="muted">"共 " {move || rows.get().len()} " 条（按评分降序，最多 200 条）"</p>
-            <div class="table-wrap">
-            <table class="grid">
-                <tr><th>代码</th><th>名称</th><th>评分</th><th>建议</th><th>阶段</th><th>换手20</th><th>价</th><th>三振</th><th>VAP</th><th>低位</th></tr>
-                {move || rows.get().into_iter().map(|r| view! {
-                    <tr>
-                        <td>{jstr(&r, "symbol")}</td>
-                        <td>{jstr(&r, "name")}</td>
-                        <td class="num">{format!("{:.1}", jf64(&r, "score"))}</td>
-                        <td>{jstr(&r, "advice")}</td>
-                        <td>{jstr(&r, "stage")}</td>
-                        <td class="num">{format!("{:.2}", jf64(&r, "turnover_20"))}</td>
-                        <td class="num">{format!("{:.2}", jf64(&r, "price"))}</td>
-                        <td>{yn(jbool(&r, "true_resonance"))}</td>
-                        <td>{yn(jbool(&r, "vap_atr_break"))}</td>
-                        <td>{yn(jbool(&r, "chip_low"))}</td>
-                    </tr>
+            // W188 筛选条 + W189 排序控件
+            <div class="filter-bar">
+                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <label>"排序"</label>
+                <select on:change=on_sort>
+                    {SORT_COLS.iter().map(|(n, _)| {
+                        let name = n.to_string();
+                        let val = name.clone();
+                        view! { <option value=val>{name}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <button on:click=toggle_desc>{move || if sort_desc.get() { "降序↓".to_string() } else { "升序↑".to_string() }}</button>
+                <button on:click=clear_filters>"清除筛选"</button>
+            </div>
+            // W188 8 列下拉筛选
+            <div class="filter-bar col-filters">
+                {move || FILTER_COLS.iter().enumerate().map(|(k, &ci)| {
+                    let col_name = columns.get().get(ci).and_then(|c| c.get("name")).and_then(|v| v.as_str())
+                        .unwrap_or("列").to_string();
+                    // 从 raw 取该列去重值
+                    let mut opts: Vec<String> = raw.get().iter().filter_map(|r| r.get(ci))
+                        .map(cell_text).filter(|s| !s.is_empty() && s != "-").collect();
+                    opts.sort(); opts.dedup();
+                    let cur = sels.get().get(k).cloned().flatten().unwrap_or_else(|| "全部".to_string());
+                    view! { <label class="col-filter">
+                        <span>{col_name}</span>
+                        <select prop:value=cur on:change={
+                            let k = k;
+                            move |ev: leptos::ev::Event| {
+                                let v = event_target_value(&ev);
+                                let mut s = sels.get();
+                                if s.len() != FILTER_COLS.len() { s = vec![None; FILTER_COLS.len()]; }
+                                s[k] = if v == "全部" { None } else { Some(v) };
+                                set_sels.set(s);
+                                recompute();
+                            }
+                        }>
+                            <option value="全部">"全部"</option>
+                            {opts.into_iter().map(|o| {
+                                let o2 = o.clone();
+                                view! { <option value=o>{o2}</option> }
+                            }).collect::<Vec<_>>()}
+                        </select>
+                    </label> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <p class="muted">"共 " {move || shown.get().len()} " 条 / 原始 " {move || raw.get().len()}
+               " 条（全量筛选排序，名称可点进详情，横向滚动冻结前两列）"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>
+                    {move || columns.get().iter().enumerate().map(|(i, c)| {
+                        let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else { "" };
+                        view! { <th class=cls>{name}</th> }
+                    }).collect::<Vec<_>>()}
+                </tr>
+                {move || shown.get().into_iter().map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    let ctx2 = ctx;
+                    view! { <tr>
+                        {row.into_iter().enumerate().map(|(i, v)| {
+                            let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else if i == DETAIL_COL { "detail-col" } else { "" };
+                            if i == NAME_COL || i == DETAIL_COL {
+                                let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
+                                let c = code.clone();
+                                view! { <td class=cls><button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = ctx2 {
+                                        cx.goto_stock.set(c.clone());
+                                        cx.set_tab.set(Tab::Stock);
+                                    }
+                                }>{label}</button></td> }.into_any()
+                            } else {
+                                view! { <td class=cls>{cell_text(&v)}</td> }.into_any()
+                            }
+                        }).collect::<Vec<_>>()}
+                    </tr> }
                 }).collect::<Vec<_>>()}
             </table>
             </div>
@@ -355,9 +534,6 @@ fn ScanView() -> impl IntoView {
     }
 }
 
-// ===========================================================================
-// 任务编排（M3c）：启动扫描 / 停止 / 台账
-// ===========================================================================
 #[component]
 fn TaskPanel() -> impl IntoView {
     let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
@@ -472,11 +648,20 @@ fn TaskPanel() -> impl IntoView {
     }
 }
 
-fn load_results(job_id: i64, sig: String, set_rows: WriteSignal<Vec<Value>>, set_err: WriteSignal<Option<String>>) {
+
+fn load_table(job_id: i64, sig: String,
+    set_columns: WriteSignal<Vec<Value>>, set_raw: WriteSignal<Vec<Vec<Value>>>,
+    set_err: WriteSignal<Option<String>>) {
     wasm_bindgen_futures::spawn_local(async move {
-        let url = format!("/api/scan/results?job_id={}&signal={}&n=200", job_id, urlencode(&sig));
+        let url = format!("/api/scan/table?job_id={}&signal={}&n=3000", job_id, urlencode(&sig));
         match fetch_json(&url).await {
-            Ok(v) => { set_rows.set(arr_of(&v, "items")); set_err.set(None); }
+            Ok(v) => {
+                set_columns.set(arr_of(&v, "columns"));
+                let rows = arr_of(&v, "rows").into_iter()
+                    .filter_map(|r| r.as_array().cloned()).collect();
+                set_raw.set(rows);
+                set_err.set(None);
+            }
             Err(e) => set_err.set(Some(e)),
         }
     });
@@ -679,10 +864,29 @@ fn StockView() -> impl IntoView {
             }
         });
     };
+    // P0-2：从扫描表点名称跳转过来时，goto_stock 变化 → 自动查询
     let on_query = {
         let f = do_query;
         move |_| f(code.get())
     };
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_err.set(None);
+            set_detail.set(None);
+            set_code.set(c.clone());
+            set_show_suggest.set(false);
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = format!("/api/stock/detail?code={}", urlencode(&c));
+                match fetch_json(&url).await {
+                    Ok(v) => set_detail.set(Some(v)),
+                    Err(e) => set_err.set(Some(e)),
+                }
+            });
+        });
+    }
     let on_input = move |ev: leptos::ev::Event| {
         let v = event_target_value(&ev);
         set_code.set(v.clone());

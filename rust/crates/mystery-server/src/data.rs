@@ -222,6 +222,26 @@ impl SqlClient {
         self.query(&sql, params).await
     }
 
+    /// 某次扫描的完整 payload 列表（P0-2 展示表派生用）：symbol + payload_json。
+    /// signal 过滤沿用标量表列，min_score 用 score 列；不拉其它列，减轻通道负担。
+    pub async fn scan_payloads(
+        &self, job_id: i64, signal: Option<&str>, min_score: f64, n: usize,
+    ) -> Result<RowSet, String> {
+        let mut sql = String::from(
+            "SELECT symbol, payload_json FROM scan_results WHERE job_id=? AND score>=?",
+        );
+        let mut params = vec![serde_json::json!(job_id), serde_json::json!(min_score)];
+        match signal {
+            Some("true_resonance") => sql.push_str(" AND true_resonance=1"),
+            Some("vap_atr") => sql.push_str(" AND vap_atr_break=1"),
+            Some("chip_low") => sql.push_str(" AND chip_low=1"),
+            _ => {}
+        }
+        sql.push_str(" ORDER BY score DESC, symbol ASC LIMIT ?");
+        params.push(serde_json::json!(n));
+        self.query(&sql, params).await
+    }
+
     /// 单条扫描结果的完整 payload（个股详情用）。
     pub async fn scan_payload(&self, job_id: i64, symbol: &str) -> Result<RowSet, String> {
         self.query(
