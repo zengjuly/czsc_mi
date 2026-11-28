@@ -12,6 +12,8 @@
 - **产物登记**：新增 `/workspace` 产物时，必须在本文件第十三～十八章对应分类登记「编号 + 标题 + 产物路径 + 核心结论 + 章节结构」；W 编号连续递增，不跳号、不漏登。
 - **规格基线**：以 `W204_原版本完整规格基线_全量迁移对照.md` 为验收基准；Rust 全量迁移未逐项对齐前，不得宣称「完成」。
 - **权威分工**：本文件是唯一工程上下文权威源；`CLAUDE.md` 管执行规范，本文件管落地事实与产物全量索引。
+- **GitHub Actions 止血（2026-11-28）**：存储用量告警 0.45/0.5GB 后，`.github/workflows/ci.yml` 已加 `paths-ignore`（`.md`/`DESIGN_DOCUMENT.md`/`docs/**`/`*.xlsx`/`*.json`/`scripts/**`/`.github/**` 不触发 pytest 矩阵）；**任何 push main 的 commit message 必须带 `[skip ci]`**，避免 3 版本 pytest 矩阵消耗 Actions 存储。rust_main 分支不受 CI 监听，正常推送即可。
+
 
 ## 1. 概述
 
