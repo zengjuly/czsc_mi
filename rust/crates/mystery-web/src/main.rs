@@ -1,6 +1,7 @@
 //! mystery-web：Leptos CSR / WASM 前端。
 //! M1：骨架 + Ping；M3：真实数据看板（指数列表 + 实时分析）。
 //! M3b：新增扫描结果 / 板块 / 自选 / 个股详情只读视图。
+//! 侧边导航：对齐原版 Streamlit 11 个导航页，未迁移项显示占位。
 //! 由 trunk 构建为 wasm32-unknown-unknown，产物由 mystery-server 托管。
 
 use leptos::prelude::*;
@@ -12,42 +13,103 @@ fn main() {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Indices, Scan, Sector, Watch, Stock }
+enum Tab {
+    // 已迁移（5）
+    Indices, Scan, Sector, Watch, Stock,
+    // 原版 11 页中尚未迁移的 6 页（占位，避免误导已实现）
+    Resonance, System, SectorStrength, Cron, WatchRules, Yearline, DataOps,
+}
+
+/// 侧边导航项：label + 是否已迁移。未迁移项点击显示占位卡片。
+fn nav_items() -> Vec<(Tab, &'static str, bool)> {
+    vec![
+        (Tab::Indices, "📊 大盘指数", true),
+        (Tab::Stock, "📈 个股分析", true),
+        (Tab::Watch, "⭐ 自选股", true),
+        (Tab::Scan, "🔍 全市场扫描", true),
+        (Tab::Sector, "🏭 板块钻取", true),
+        (Tab::Resonance, "🎯 真三振池", false),
+        (Tab::System, "🖥️ 系统状态", false),
+        (Tab::SectorStrength, "📋 板块强度表", false),
+        (Tab::Cron, "⏰ 定时任务", false),
+        (Tab::WatchRules, "🔔 观测条件", false),
+        (Tab::Yearline, "📐 250战法参数", false),
+        (Tab::DataOps, "🛠️ 数据维护", false),
+    ]
+}
+
+fn page_title(t: Tab) -> &'static str {
+    match t {
+        Tab::Indices => "大盘指数", Tab::Stock => "个股分析", Tab::Watch => "自选股",
+        Tab::Scan => "全市场扫描", Tab::Sector => "板块钻取", Tab::Resonance => "真三振池",
+        Tab::System => "系统状态", Tab::SectorStrength => "板块强度表", Tab::Cron => "定时任务",
+        Tab::WatchRules => "观测条件", Tab::Yearline => "250战法参数", Tab::DataOps => "数据维护",
+    }
+}
 
 #[component]
 fn App() -> impl IntoView {
     let (tab, set_tab) = signal(Tab::Indices);
-    let nav = |t: Tab, label: &str| {
-        let l = label.to_string();
-        view! {
-            <button
-                class=if tab.get() == t { "nav sel" } else { "nav" }
-                on:click=move |_| set_tab.set(t)
-            >{l}</button>
-        }
-    };
+    let items = nav_items();
     view! {
-        <main class="container">
-            <header>
-                <h1>"czsc_mi · Rust Web"</h1>
-                <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
-            </header>
-            <nav class="tabs">
-                {nav(Tab::Indices, "大盘指数")}
-                {nav(Tab::Scan, "扫描结果")}
-                {nav(Tab::Sector, "板块")}
-                {nav(Tab::Watch, "自选")}
-                {nav(Tab::Stock, "个股详情")}
-            </nav>
-            {move || match tab.get() {
-                Tab::Indices => view! { <IndicesView/> }.into_any(),
-                Tab::Scan => view! { <ScanView/> }.into_any(),
-                Tab::Sector => view! { <SectorView/> }.into_any(),
-                Tab::Watch => view! { <WatchView/> }.into_any(),
-                Tab::Stock => view! { <StockView/> }.into_any(),
-            }}
-            <footer>"czsc_mi rust_main branch · M3d 全功能（只读展示 + 任务编排）"</footer>
-        </main>
+        <div class="app-shell">
+            <aside class="sidebar">
+                <div class="brand">
+                    <h1>"czsc_mi · Rust Web"</h1>
+                    <p>"全栈 Rust 重构 M3d"</p>
+                </div>
+                <div class="nav-caption">"分析"</div>
+                <nav class="side-nav">
+                    {items.into_iter().take(5).map(|(t, label, _)| {
+                        let l = label.to_string();
+                        view! {
+                            <button
+                                class=move || if tab.get() == t { "side-link sel" } else { "side-link" }
+                                on:click=move |_| set_tab.set(t)
+                            >{l}</button>
+                        }
+                    }).collect_view()}
+                </nav>
+                <div class="nav-caption">"策略与系统（待迁移）"</div>
+                <nav class="side-nav">
+                    {nav_items().into_iter().skip(5).map(|(t, label, _)| {
+                        let l = label.to_string();
+                        view! {
+                            <button
+                                class=move || if tab.get() == t { "side-link sel todo" } else { "side-link todo" }
+                                on:click=move |_| set_tab.set(t)
+                            >{l}</button>
+                        }
+                    }).collect_view()}
+                </nav>
+                <div class="side-foot">
+                    <span>"rust_main · M3d"</span>
+                </div>
+            </aside>
+            <main class="content">
+                <header class="content-head">
+                    <h2>{move || page_title(tab.get())}</h2>
+                    <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
+                </header>
+                {move || match tab.get() {
+                    Tab::Indices => view! { <IndicesView/> }.into_any(),
+                    Tab::Scan => view! { <ScanView/> }.into_any(),
+                    Tab::Sector => view! { <SectorView/> }.into_any(),
+                    Tab::Watch => view! { <WatchView/> }.into_any(),
+                    Tab::Stock => view! { <StockView/> }.into_any(),
+                    _ => view! {
+                        <section class="card todo-card">
+                            <h3>"🚧 该页面尚未迁移"</h3>
+                            <p class="muted">
+                                {format!("「{}」在原版 Streamlit 中存在，全量迁移进行中。", page_title(tab.get()))}
+                            </p>
+                            <p class="muted">"完整功能规格见 W204 基线文档；本页将在后续迭代补齐。"</p>
+                        </section>
+                    }.into_any(),
+                }}
+                <footer>"czsc_mi rust_main branch · M3d 全功能（只读展示 + 任务编排）"</footer>
+            </main>
+        </div>
     }
 }
 

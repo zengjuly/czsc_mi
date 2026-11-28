@@ -5,9 +5,33 @@
   color: #1f2430;
 }
 * { box-sizing: border-box; }
-.container { max-width: 880px; margin: 0 auto; padding: 32px 20px 60px; }
-header h1 { margin: 0 0 6px; font-size: 28px; }
-.sub { color: #6b7280; margin: 0 0 24px; }
+/* 侧边导航布局 */
+.app-shell { display: flex; min-height: 100vh; }
+.sidebar {
+  width: 220px; flex: 0 0 220px; background: #1f2430; color: #e5e7eb;
+  padding: 22px 12px; position: sticky; top: 0; height: 100vh; overflow-y: auto;
+}
+.sidebar .brand { padding: 0 10px 14px; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 12px; }
+.sidebar .brand h1 { margin: 0 0 4px; font-size: 17px; color: #fff; }
+.sidebar .brand p { margin: 0; font-size: 11px; color: #9ca3af; }
+.nav-caption { font-size: 11px; color: #6b7280; padding: 10px 10px 5px; letter-spacing: .05em; }
+.side-nav { display: flex; flex-direction: column; gap: 2px; }
+button.side-link {
+  background: transparent; color: #d1d5db; border: 0; border-radius: 6px;
+  text-align: left; padding: 9px 12px; font-size: 13px; width: 100%;
+}
+button.side-link:hover { background: rgba(255,255,255,.08); color: #fff; }
+button.side-link.sel { background: #2563eb; color: #fff; }
+button.side-link.todo { color: #6b7280; }
+button.side-link.todo:hover { background: rgba(255,255,255,.05); color: #9ca3af; }
+button.side-link.todo.sel { background: #4b5563; color: #e5e7eb; }
+.side-foot { margin-top: 18px; padding: 12px 10px 0; border-top: 1px solid rgba(255,255,255,.12); font-size: 11px; color: #6b7280; }
+.content { flex: 1; min-width: 0; max-width: 1100px; padding: 28px 32px 60px; }
+.content-head { margin-bottom: 20px; }
+.content-head h2 { margin: 0 0 5px; font-size: 24px; }
+.sub { color: #6b7280; margin: 0 0 6px; }
+.todo-card { border-style: dashed; background: #fafafa; }
+.todo-card h3 { color: #b45309; }
 .card {
   background: #fff; border: 1px solid #e5e7eb; border-radius: 10px;
   padding: 20px 24px; margin-bottom: 18px;
