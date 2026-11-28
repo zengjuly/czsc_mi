@@ -134,6 +134,11 @@ fn kahan_step(val: f64, sum: &mut f64, comp: &mut f64) {
 ///   - neg_ct（负号计数）修正「全正却得负/全负却得正」的浮点artifact；
 ///   - num_consecutive_same_value + prev_value：窗口内全同值时直接取 prev_value。
 /// 普通「累加-减」或单 Kahan 会产生 ~1e-14 漂移，导致金叉/排列等枚举比较翻转。
+pub fn rolling_mean_pub(v: &[f64], w: usize) -> Vec<Option<f64>> {
+    let opt: Vec<Option<f64>> = v.iter().map(|&x| Some(x)).collect();
+    rolling_mean(&opt, w)
+}
+
 fn rolling_mean(v: &[Option<f64>], w: usize) -> Vec<Option<f64>> {
     let n = v.len();
     let mut out = vec![None; n];
