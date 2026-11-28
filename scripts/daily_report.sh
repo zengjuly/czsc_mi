@@ -50,9 +50,17 @@ fi
 XLSX_URL="https://github.com/zengjuly/misteryresult/blob/main/每日股票分析报告_${TODAY}.xlsx"
 
 # 发送飞书消息（interactive card 格式，链接可点击）
-WEBHOOK_FILE="${HOME}/.config/czsc_mi/feishu_webhook"
-if [ -f "$WEBHOOK_FILE" ]; then
+# W191：扫描/日报走 scan 独立机器人；scan 专属 env/文件 > 内置默认
+SCAN_WEBHOOK_DEFAULT="https://open.feishu.cn/open-apis/bot/v2/hook/63b6ae47-72ca-4f08-9d4c-6c40e0260a0f"
+WEBHOOK_FILE="${HOME}/.config/czsc_mi/feishu_webhook_scan"
+WEBHOOK="$(printenv FEISHU_WEBHOOK_SCAN 2>/dev/null | tr -d '[:space:]')"
+if [ -z "$WEBHOOK" ] && [ -f "$WEBHOOK_FILE" ]; then
   WEBHOOK="$(cat "$WEBHOOK_FILE" | tr -d '[:space:]')"
+fi
+if [ -z "$WEBHOOK" ]; then
+  WEBHOOK="$SCAN_WEBHOOK_DEFAULT"
+fi
+if [ -n "$WEBHOOK" ]; then
   if [ -n "$WEBHOOK" ]; then
     curl -s -X POST "$WEBHOOK" \
       -H 'Content-Type: application/json' \

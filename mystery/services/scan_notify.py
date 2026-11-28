@@ -146,7 +146,8 @@ def notify_scan_result(job_id: int, *, title: str, n_ok: Optional[int] = None,
                         extra_lines=extra_lines, report_link=link)
     text_ok = False
     try:
-        text_ok = _feishu.send_text(text)
+        # W191：后台扫描完成 / 日报走 scan 独立机器人（与 MACD、观测条件分群）
+        text_ok = _feishu.send_text(text, channel="scan")
     except Exception as e:  # pragma: no cover
         logger.warning("[scan_notify] 发送文本通知失败: %s", str(e)[:120])
     return {"text_ok": text_ok, "report_url": link, "excel": excel}

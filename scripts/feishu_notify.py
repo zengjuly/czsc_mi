@@ -5,9 +5,11 @@
   python feishu_notify.py                 # 成功消息（读最新 scan_job + Top N + 真三振）
   python feishu_notify.py --error "..."   # 失败告警（附 pipeline 错误片段）
 
-webhook 来源（按优先级）:
-  1. 环境变量 FEISHU_WEBHOOK
-  2. 文件 ~/.config/czsc_mi/feishu_webhook（一行 URL）
+webhook 来源（W191：扫描/日报走 scan 独立机器人，按优先级）:
+  1. 环境变量 FEISHU_WEBHOOK_SCAN
+  2. 文件 ~/.config/czsc_mi/feishu_webhook_scan（一行 URL）
+  3. mystery.services.feishu 内置的 scan 机器人默认 URL
+  4. 通用 FEISHU_WEBHOOK / ~/.config/czsc_mi/feishu_webhook（回退）
 未配置 → 打印"未配置飞书 webhook，跳过发送"，exit 0（不阻塞定时任务）。
 
 环境: MYSTERY_DB_PATH / MYSTERY_REPORT_DIR（可缺省，用默认路径）。
@@ -24,6 +26,9 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+# W191：复用 mystery.services.feishu 的渠道 webhook 解析（scan 独立机器人）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 # 从脚本位置推导 stock/data/db（scripts/ 的上级是仓库根，再上级是 stock）
 _STOCK_DIR = Path(__file__).resolve().parents[2]
 _DEFAULT_DB = os.fspath(_STOCK_DIR / "data/db/mystery_cache.db")
@@ -37,6 +42,24 @@ def _server_name() -> str:
 
 
 def _webhook() -> str:
+    """W191：扫描/日报走 scan 独立机器人；复用统一出口的渠道解析，含回退。"""
+    try:
+        from mystery.services.feishu import channel_webhook_url
+        return channel_webhook_url("scan")
+    except Exception:
+        pass
+    # 回退（feishu 模块不可用时）：scan 专属 env/文件 > 通用
+    url = os.environ.get("FEISHU_WEBHOOK_SCAN", "").strip()
+    if url:
+        return url
+    try:
+        scan_file = Path.home() / ".config" / "czsc_mi" / "feishu_webhook_scan"
+        if scan_file.exists():
+            url = scan_file.read_text(encoding="utf-8").strip()
+            if url:
+                return url
+    except Exception:
+        pass
     url = os.environ.get("FEISHU_WEBHOOK", "").strip()
     if url:
         return url
@@ -157,7 +180,7 @@ def _build_ok_message() -> str:
 def _send(text: str) -> bool:
     url = _webhook()
     if not url:
-        print("未配置飞书 webhook（FEISHU_WEBHOOK 或 ~/.config/czsc_mi/feishu_webhook），跳过发送")
+        print("未配置 scan 飞书 webhook（FEISHU_WEBHOOK_SCAN 或 ~/.config/czsc_mi/feishu_webhook_scan），跳过发送")
         print("---- 消息预览 ----")
         print(f"【{_server_name()}】{text}")
         print("------------------")

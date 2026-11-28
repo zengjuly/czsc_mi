@@ -10,7 +10,8 @@
 # 可覆盖:
 #   VENV / CZSC_MI_ROOT / MYSTERY_DB_PATH / MYSTERY_REPORT_DIR
 #   THS_FUYAO_SCRIPT / THS_MARKETDB_DIR / TDX_API_URL / TDX_VIPDOC_DIR
-#   FEISHU_WEBHOOK（或用 ~/.config/czsc_mi/feishu_webhook 文件）
+#   FEISHU_WEBHOOK_SCAN（或 ~/.config/czsc_mi/feishu_webhook_scan 文件）
+#   W191：扫描/日报走 scan 独立机器人；MACD、观测条件各走各自机器人。
 #
 # 日志: ~/.local/state/czsc_mi/daily.log
 set -uo pipefail

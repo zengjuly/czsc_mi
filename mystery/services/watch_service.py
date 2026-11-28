@@ -186,7 +186,7 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
                         f"命中标的（{len(hit_symbols)}）：{'；'.join(hit_symbols)}\n"
                         f"{period_tag}条件（{rule['logic']}）：{_summary}\n"
                         f"观测理由：{rule.get('reason') or '（未填写）'}")
-                if feishu.send_text(text, prefix="观测提醒 "):
+                if feishu.send_text(text, prefix="观测提醒 ", channel="watch"):
                     notified += 1
                 else:
                     logger.warning(f"[watch] 飞书通知发送失败 rule={rule['id']}")
