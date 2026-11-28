@@ -118,6 +118,9 @@ def test_excel_uses_new_dividend_column():
     src = (root / 'mystery' / 'apps' / 'reports' / 'excel_report.py').read_text(encoding='utf-8')
     assert '("股息率%", fin.get("dividend_yield"))' in src
     assert '("每股股息(元)", fin.get("dividend_per_share"))' in src
+    # 汇总表列也要有（用户主要看汇总表）
+    assert '("dividend_yield", "股息率%")' in src
+    assert '"dividend_yield": fin.get("dividend_yield")' in src
     assert 'fin.get("divid_cash")' not in src
 
 

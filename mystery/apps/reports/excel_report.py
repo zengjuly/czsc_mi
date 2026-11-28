@@ -52,6 +52,9 @@ SUMMARY_COLS = [
     ("style_tag", "风格"),
     ("pe", "PE"),
     ("pb", "PB"),
+    # W187：汇总表补股息率%/每股股息（新列，读 fin → to_dict）
+    ("dividend_yield", "股息率%"),
+    ("dividend_per_share", "每股股息(元)"),
     ("trade_date", "分析日期"),
     # W69：三浪主升策略结论（合并到扫描结果；旧任务无字段显示 '-'）
     ("w3_verdict", "三浪结论"),
@@ -92,6 +95,7 @@ YEARLINE_COND_KEYS = [
 _DETAIL_SKIP = {
     "股票代码", "股票名称", "分析日期", "最新价", "综合评分", "操作建议",
     "真三振", "行业", "主升浪状态", "主升浪满足", "平台状态", "PE", "PB",
+    "股息率%", "每股股息(元)",  # W187：汇总表已展示，详情不重复
 }
 # section 前缀（避免「突破信号」等跨段同名冲突）
 _SECTION_PREFIX = {
@@ -160,6 +164,9 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
         "vap_break": "✅" if vap.get("突破信号") or plat.get("突破信号") else "❌",
         "pe": fin.get("PE"),
         "pb": fin.get("PB"),
+        # W187：汇总表股息率%/每股股息（fin 来自 to_dict，含新列）
+        "dividend_yield": fin.get("dividend_yield"),
+        "dividend_per_share": fin.get("dividend_per_share"),
         "trade_date": d.get("trade_date", ""),
         # W80：turnover_20 数值 + chip 三态标签 + 换手来源（只读 payload 顶层）
         "turnover_20": _rf.turnover_20_value(d),
