@@ -37,6 +37,7 @@ SCAN_SIG_OPTIONS = {
     "假突破": "false_breakout",
     "250日线主升浪": "yearline_candidate",  # W178
     "仅大盘不匹配": "__market_mismatch__",
+    "除大盘外全满足": "__all_but_market__",  # W193：评分/资金/行业/个股四门闩全过
 }
 _SIGNAL_TO_LABEL = {v: k for k, v in SCAN_SIG_OPTIONS.items()}
 
@@ -48,7 +49,8 @@ def _sig_key_to_service(sig_key: str | None) -> tuple[str | None, bool]:
     """
     if sig_key is None or sig_key == "":
         return None, False
-    if sig_key == "__market_mismatch__":
+    if sig_key in ("__market_mismatch__", "__all_but_market__"):
+        # 两个都是纯展示层六门闩过滤（不走 DB 列），具体处理函数见调用处
         return None, True
     label = _SIGNAL_TO_LABEL.get(sig_key)
     if label is None:
@@ -634,11 +636,13 @@ def view_scan_job_detail():
     active_label = _SIGNAL_TO_LABEL.get(sig_key, "全部")
     st.caption(f"当前：{active_label}")
 
-    service_sig, only_mm = _sig_key_to_service(sig_key)
+    service_sig, display_filter = _sig_key_to_service(sig_key)
     rows = scan_results_of(job_id, signal=service_sig, slim=True)
-    if only_mm:
-        from mystery.apps.reports.resonance_diag import only_market_mismatch
-        rows = only_market_mismatch(rows)
+    if display_filter:
+        from mystery.apps.reports import resonance_diag as _diag
+        # W193：除大盘外四门闩全满足（含真三振）；W99：仅大盘不匹配
+        rows = (_diag.all_but_market(rows) if sig_key == "__all_but_market__"
+                else _diag.only_market_mismatch(rows))
     st.caption(f"job #{job_id}（{active_label}）共 {len(rows)} 只")
     if not rows:
         st.info("该任务在此过滤条件下无满足条件的标的")

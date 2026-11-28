@@ -140,6 +140,32 @@ def only_market_mismatch(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             out.append(d)
     return out
 
+def all_but_market(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """W193：筛出「除大盘外其他条件全满足」的个股（纯展示过滤，不改判信号）。
+
+    口径（用户拍板：大盘两道门闩都排除，且不排除真三振）::
+
+        评分达标 ✓ 且 资金活跃 ✓ 且 行业向上 ✓ 且 个股严格腿 ✓
+
+    大盘两道门闩（market_up / market_not_high）**不参与筛选**——无论它们
+    通过与否都保留，因此已是真三振的股票（六门闩全过）也会出现在结果里。
+    这样看到的是「万事俱备」的股票池，再按大盘门闩自行判断。
+
+    - 四道门闩用 ``row_gates()`` 还原，与六门闩诊断/Excel/HTML 同口径；
+      缺失字段返回 None（unknown）一律不算满足，绝不伪造。
+    - 指数行（is_index）直接剔除——本筛选只面向个股。
+    """
+    out: List[Dict[str, Any]] = []
+    for d in (rows or []):
+        if not isinstance(d, dict) or d.get("is_index"):
+            continue
+        g = row_gates(d)
+        if all(g.get(k) is True for k in
+               ("score_ok", "capital_active", "industry_up", "stock_strict")):
+            out.append(d)
+    return out
+
+
 def effective_options(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     """从 results 里取本次扫描生效的共振口径（任一含 resonance 的行即可）。
 

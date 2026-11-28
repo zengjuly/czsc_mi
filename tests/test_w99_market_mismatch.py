@@ -119,5 +119,6 @@ def test_web_radio_contains_new_option():
     with open(scan_py, encoding="utf-8") as f:
         src = f.read()
     assert '"仅大盘不匹配"' in src
-    assert '"仅大盘不匹配": None' in src
-    assert 'only_market_mismatch(rows)' in src
+    # W119 起该选项为展示层过滤 key（不再是 None），W193 新增并列的 all_but_market
+    assert '"仅大盘不匹配": "__market_mismatch__"' in src
+    assert 'only_market_mismatch(rows)' in src  # W193 后为 _diag.only_market_mismatch(rows)
