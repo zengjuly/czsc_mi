@@ -284,6 +284,7 @@ fn TaskPanel() -> impl IntoView {
     let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
     let (msg, set_msg) = signal::<String>(String::new());
     let (write_on, set_write_on) = signal::<bool>(false);
+    let (busy, set_busy) = signal::<bool>(false); // 防止重复点击启动
 
     let load_tasks = move || {
         wasm_bindgen_futures::spawn_local(async move {
@@ -298,20 +299,32 @@ fn TaskPanel() -> impl IntoView {
             set_write_on.set(v.get("write_enabled").and_then(|x| x.as_bool()).unwrap_or(false));
         }
     });
+    // 自动轮询台账（每 3 秒），实时刷新任务进度（零新增依赖：web_sys set_interval）
+    let poller = load_tasks.clone();
+    let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || poller())
+        as Box<dyn FnMut()>);
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(), 3_000);
+    }
+    cb.forget();
 
     let launch = move |kind: String| {
+        if busy.get() { return; } // 防重复点击
         let k = kind.clone();
+        set_busy.set(true);
         set_msg.set("启动中…".to_string());
         wasm_bindgen_futures::spawn_local(async move {
             let body = serde_json::json!({"kind": k});
             match fetch_post("/api/task/start", &body).await {
                 Ok(v) => {
                     let tid = jstr(&v, "task_id");
-                    set_msg.set(format!("已启动任务 {}", tid));
+                    set_msg.set(format!("已启动任务 {} —— 请勿重复点击，进度见下方台账（每 3 秒自动刷新）", tid));
                     load_tasks();
                 }
                 Err(e) => set_msg.set(format!("启动失败: {}", e)),
             }
+            set_busy.set(false);
         });
     };
     let stop = move |tid: String| {
@@ -334,9 +347,20 @@ fn TaskPanel() -> impl IntoView {
                 {move || if write_on.get() { "写操作已启用（MYSTERY_WRITE_ENABLED=1）" }
                     else { "写操作未启用：启动/终止按钮将在服务端返回 403（默认只读保护）" }}
             </p>
+            <p class="muted">
+                {move || {
+                    let n = tasks.get().iter().filter(|t| jstr(t, "status") == "running").count();
+                    if n > 0 { format!("⚠️ 有 {} 个任务正在运行（并发扫描互斥，请勿重复启动）", n) }
+                    else { "当前无运行中任务".to_string() }
+                }}
+            </p>
             <div class="chip-list">
-                <button on:click=move |_| launch("market".to_string())>"🚀 后台扫描全部股票"</button>
-                <button on:click=move |_| launch("watchlist".to_string())>"🚀 后台扫描自选股"</button>
+                <button
+                    prop:disabled=move || busy.get() || tasks.get().iter().any(|t| jstr(t, "status") == "running")
+                    on:click=move |_| launch("market".to_string())>"🚀 后台扫描全部股票"</button>
+                <button
+                    prop:disabled=move || busy.get() || tasks.get().iter().any(|t| jstr(t, "status") == "running")
+                    on:click=move |_| launch("watchlist".to_string())>"🚀 后台扫描自选股"</button>
                 <button on:click=move |_| load_tasks()>"🔄 刷新台账"</button>
             </div>
             {move || if msg.get().is_empty() { None }
