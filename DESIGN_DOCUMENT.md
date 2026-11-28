@@ -630,6 +630,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W208 · P0-2 扫描结果全字段 + 名字链接 + 表格冻结（rust_main）
+- 产物：`/workspace/W208_P0-2扫描结果全字段_自测与交付.md`
+- 核心：`mystery-server/src/scan_table.rs` 纯 Rust 复刻原版 `_scan_table_data`/`result_fields`/`turnover_tag`/`bc_resonance`/`accumulation`，单个 payload_json 派生 **66 列**（含 ★速览6列/三浪/250/吸筹/年线7项/主升浪8项），只读字段不重算；`data.rs::scan_payloads()` + `GET /api/scan/table` 返回 `{columns,rows,n}`。前端 ScanView 全量渲染：名称/详情列可点直达个股（跨页 context 自动查询）、序号+名称 CSS 冻结、W188 表头筛选（8列下拉+关键字+清除）、W189 全量排序（13字段升降序）。详情链接口径：原版带 nav_key/at token，Rust SPA 改稳定 `?stock=`。
+- 验证：Rust workspace 全绿（新增 scan_table 3 项 + 金标逐列对拍，66 列顺序与值与 Python `_scan_table_data` 完全一致，含 round(3.55,1)=3.5 half-even）；Playwright E2E 16/16（桌面+手机，表头66列/★列/冻结/名字链接跳详情/筛选/排序/侧栏收起）；公网 wasm/css/api 200、Streamlit 200 未受影响。
+- 结构：派生模块 / 数据层+API / 前端表格 / 与 Python 对拍 / E2E 自测
+
 #### W207 · P0-1 首字母搜索联想（对齐原版 W104，rust_web commit 5cddda8）
 - 产物：`/workspace/W207_P0-1首字母搜索联想_自测与交付.md`（rust_web commit `5cddda8`）
 - 核心：`pinyin.rs` 用 pypinyin 0.55 预生成 1426 汉字首字母表（`pinyin_table.tsv` 12KB，include_str! 编译进二进制，零新增依赖）；`/api/stock/search?q=&limit=` 查 `stock_industry_info` 全市场 5589 只，OnceLock 缓存全表零 DB 往返。语义对齐 Python W104 `initials/matches`：gzmt→贵州茅台、bd→34命中、tcl→3、xyz→6，命中集合与原版逐项一致（排序做了前缀优先优化）。前端个股分析页输入即搜、下拉候选（名称·代码·首字母）、点选填代码并自动查询，支持中文/代码/首字母三种查法。
