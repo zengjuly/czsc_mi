@@ -39,6 +39,26 @@ def _warn_once(key: str, msg: str) -> None:
         _warned_once.add(key)
         logger.warning(msg)
 
+
+def refresh_cached_financial(fin: Optional[Dict], db, symbol: str) -> Dict:
+    """W187c：缓存命中时用当前库财务补齐旧 payload 缺失的字段。
+
+    缓存键按 K线指纹，日K不变时长期命中；W187 批量估值同步回填股行后，
+    旧 payload 的 financial 无股息率列，报告会长期显示 None。本函数只补
+    None 字段（不覆盖缓存已有值），与 W103 MACD/W139 5周线的实时填充同模式。
+    """
+    out = dict(fin or {})
+    try:
+        db_fin = db.get_financial(symbol) or {}
+        for k in ('dividend_yield', 'dividend_per_share', 'PB', 'PE',
+                  'report_date'):
+            if out.get(k) is None and db_fin.get(k) is not None:
+                out[k] = db_fin[k]
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 _INDEX_CODE = 'sh.000001'   # 上证指数
 
 
@@ -675,6 +695,13 @@ class AnalysisService:
                     if res.above_5w is None:
                         res.above_5w = _above_5w_of(
                             self.market.resample_bars(daily, '1w'))
+                    # W187c：缓存 payload 的 financial 是旧结构（无股息率列）。
+                    # 批量估值同步(W187)回填库后，缓存命中仍读到旧 fin，
+                    # 导致报告股息率%长期 None。此处按当前库实时补齐缺失的
+                    # 股息字段（与 W103 MACD/W139 5周线的实时填充同模式），
+                    # 不改缓存键、不重算其它字段。
+                    res.financial = refresh_cached_financial(
+                        res.financial, self.market.db, daily.symbol)
                     return res
             except Exception as e:
                 logger.debug(f"[cache] 读缓存失败({symbol}): {str(e)[:80]}")

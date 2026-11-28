@@ -133,6 +133,27 @@ def test_web_uses_new_dividend_column():
     assert "_fmt(fin.get('divid_cash'))" not in src
 
 
+def test_refresh_cached_financial_fills_dividend():
+    """W187c：旧缓存 payload 缺股息率时，按当前库补齐，且不覆盖已有值。"""
+    from mystery.services.analyze import refresh_cached_financial
+    db = type("DB", (), {'get_financial': lambda self, s: {
+        'PE': 19.0, 'PB': 2.5, 'dividend_yield': 2.3759,
+        'dividend_per_share': 0.45, 'report_date': '2026-3'}})()
+    fin = {'PE': 18.0, 'roe': 6.2, 'report_date': '2026-1'}  # 旧缓存结构
+    out = refresh_cached_financial(fin, db, '600872.SH')
+    assert out['dividend_yield'] == 2.3759
+    assert out['dividend_per_share'] == 0.45
+    assert out['PE'] == 18.0  # 已有值不覆盖
+    assert out['roe'] == 6.2
+
+
+def test_refresh_cached_financial_db_failure_keeps_fin():
+    from mystery.services.analyze import refresh_cached_financial
+    db = type("DB", (), {'get_financial': lambda self, s: (_ for _ in ()).throw(RuntimeError('off'))})()
+    fin = {'PE': 18.0}
+    assert refresh_cached_financial(fin, db, '600872.SH') == {'PE': 18.0}
+
+
 def test_cli_subcommand_registered():
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
