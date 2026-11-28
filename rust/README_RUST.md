@@ -41,4 +41,17 @@ curl http://127.0.0.1:18620/api/health
 
 ## 推送约定
 
-每次修改从 O2 提交并推送到 `git@github.com:zengjuly/czsc_mi.git` 的 `rust_main` 分支。
+开发阵地为 **O3 隔离目录** `/home/ubuntu/czsc_rust_dev`（不在 O2 开发、不影响 O3 现有 Streamlit）。
+每次修改从 O3 提交并推送到 `git@github.com:zengjuly/czsc_mi.git` 的 `rust_main` 分支。
+
+## M3d 灰度切流（部署配置见 `deploy/`）
+
+- **里程碑状态**：M1 骨架 → M2a 指标 → M2b 评分 → M2c 展示 → M3 真实数据看板 → M3b 只读展示迁移 → M3c 后台任务编排 → **M3d 灰度切流配置**，均已完成。
+- **切流配置**（`deploy/` 目录，面向 O2 生产）：
+  - `deploy/systemd/mystery-rust.service`：Rust Web 独立 unit（端口 18620，写操作默认关闭，复用 `czsc-sql.service` 通道与 token）。
+  - `deploy/nginx/gray-independent.conf`：方案 A 独立入口灰度（18621，完全不碰现有 18601）。
+  - `deploy/nginx/gray-weighted.conf`：方案 B upstream 权重灰度（Streamlit:Rust 逐步 100:1 → 0:100）。
+  - `deploy/CUTOVER.md`：切流操作手册（前置核对 / 4 阶段灰度 / 决策门 / 秒级回滚）。
+- **铁律**：Streamlit 全程存活；灰度期只读（`MYSTERY_WRITE_ENABLED=0`）；`/sql`、`/reports/` 两个 location 保留给 nginx/Python 不动；不删任何 Python 文件，Rust 与 Python 长期共存。
+- **O3 隔离验证结果**：health 绿、6 个只读 API 返回真实数据、前端 wasm 668K、写操作 403 保护、生产库指纹零变化、nginx 配置 `nginx -t` 通过、现有 Streamlit HTTPS 200。
+- **未做**：真正切流/下线 Streamlit（需按 `deploy/CUTOVER.md` 在 O2 人工分阶段执行）；数据同步/日报/通知等 cron services 保持 Python 现状。

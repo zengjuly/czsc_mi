@@ -1,0 +1,36 @@
+# /home/ubuntu/.config/systemd/user/mystery-rust.service
+# czsc_mi 全栈 Rust 重构 —— Axum 后端 + Leptos 前端单二进制（M3d 灰度切流）
+# 安装：cp 到上述路径后 systemctl --user daemon-reload && systemctl --user enable --now mystery-rust
+[Unit]
+Description=czsc_mi Rust Web (Axum + Leptos WASM) - gray cutover
+After=network-online.target czsc-sql.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/czsc_rust_dev/rust
+# 灰度监听端口（与现有 Streamlit 18601/18602 隔离，互不冲突）
+Environment=MYSTERY_RUST_PORT=18620
+Environment=MYSTERY_WEB_DIR=/home/ubuntu/czsc_rust_dev/rust/crates/mystery-web/dist
+# 复用 O2 常驻 sql_server（czsc-sql.service @ 18610），只读+写均经此通道
+Environment=MYSTERY_SQL_ENABLED=1
+Environment=MYSTERY_SQL_URL=http://127.0.0.1:18610/sql
+# token 与 czsc-sql.service 同源，避免明文；必须 source 同一份 env
+EnvironmentFile=/home/ubuntu/.config/czsc_mi/sql_server.env
+# 写操作总开关：灰度期默认 0（只读），确认后再置 1
+Environment=MYSTERY_WRITE_ENABLED=0
+# 写开启时拉起扫描 CLI 的路径与运行时目录（M3c）
+Environment=MYSTERY_CLI_PATH=/home/ubuntu/stock/venv/bin/czsc-mi
+Environment=MYSTERY_DB_PATH=/home/ubuntu/stock/data/db/mystery_cache.db
+Environment=MYSTERY_LOG_DIR=/home/ubuntu/.local/state/czsc-mi
+Environment=XDG_RUNTIME_DIR=/run/user/1001
+ExecStart=/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server
+Restart=always
+RestartSec=5
+MemoryMax=256M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
