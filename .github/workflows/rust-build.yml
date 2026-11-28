@@ -1,0 +1,65 @@
+name: Rust M1 CI
+
+on:
+  push:
+    branches: [rust_main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Install trunk
+        uses: jetli/trunk-action@v0.5
+        with:
+          version: latest
+
+      - name: Test + build core (native)
+        run: cargo test -p mystery-core --locked --release
+
+      - name: Build server (native, x86_64)
+        run: cargo build -p mystery-server --locked --release
+
+      - name: Build web (wasm32)
+        working-directory: rust/crates/mystery-web
+        run: trunk build --release --dist dist
+
+      - name: Package
+        working-directory: rust
+        run: |
+          mkdir -p pkg/web-dist
+          cp target/release/mystery-server pkg/
+          cp -r crates/mystery-web/dist/* pkg/web-dist/
+          tar czf czsc-mi-rust-m1.tar.gz -C pkg .
+          sha256sum czsc-mi-rust-m1.tar.gz > czsc-mi-rust-m1.tar.gz.sha256
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: czsc-mi-rust-m1
+          path: |
+            rust/czsc-mi-rust-m1.tar.gz
+            rust/czsc-mi-rust-m1.tar.gz.sha256
