@@ -45,6 +45,7 @@ from mystery.apps.web.views.scan import *  # noqa: E402,F403
 from mystery.apps.web.views.sector import *  # noqa: E402,F403
 from mystery.apps.web.views.system import *  # noqa: E402,F403
 from mystery.apps.web.views.cron import *  # noqa: E402,F403  # W108：定时任务配置
+from mystery.apps.web.views.dataops import *  # noqa: E402,F403  # W190：数据维护页
 from mystery.apps.web.views.components import *  # noqa: E402,F403
 
 
@@ -93,7 +94,7 @@ def main():
 
     page = st.sidebar.radio("导航", ["个股分析", "自选股", "全市场扫描", "板块钻取",
                                     "真三振池", "系统状态", "板块强度表", "定时任务", "观测条件",
-                                    "250战法参数"],
+                                    "250战法参数", "数据维护"],
                             key="nav_page",
                             on_change=_clear_subview)
     
@@ -128,6 +129,8 @@ def main():
         view_watch_rules_page()
     elif page == "250战法参数":
         view_yearline_page()
+    elif page == "数据维护":
+        view_dataops()
     elif page == "板块强度表":
         view_sector_strength()
     else:

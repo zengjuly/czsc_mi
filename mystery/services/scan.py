@@ -653,6 +653,13 @@ def _scan_market_impl(limit: Optional[int] = None,
     # W79：本次扫描的可解释性元数据（范围/股票池/耗时/三浪口径）。t0 从 impl
     # 入口计时，覆盖 auto_sync、逐票扫描、三浪收尾、写库；锁等待不计入。
     _t0 = time.time()
+    # W190：cfg 规范为可写 dict——预取成功后把标志写进来，进程池 worker 用
+    # 同一 cfg 自建 svc 时继承（fork），从而跳过逐票财务外呼。
+    if cfg is None:
+        from ..config import load_config as _load_config
+        cfg = dict(_load_config() or {})
+    else:
+        cfg = dict(cfg)
     if scan_type is None:
         if watchlist:
             scan_type = "watchlist"
@@ -686,6 +693,27 @@ def _scan_market_impl(limit: Optional[int] = None,
         aux_note = _ensure_index_sector_data(cfg, None)
         if aux_note:
             logger.info(f"[scan] {aux_note}")
+
+    # W190 治本：扫描前批量预取 PE/PB 入库（100 只/批），让 worker 只读库内
+    # 财务，消除 W186 引入的「逐票 fuyao 外呼」——实测全市场慢 40 分钟的根因。
+    # 预取只写 PE/PB（roe 接口无法批量，用库内已有值）；失败/关闭时扫描链
+    # 回退 fill_financial=True 逐票补齐，保证 PE/PB 不空。硬隔离，绝不影响扫描。
+    _fin_prefetched = False
+    try:
+        from . import financial_prefetch as _fp
+        if _fp.prefetch_enabled() and codes:
+            _fp_out = _fp.prefetch_financials(svc, codes)
+            _fin_prefetched = bool(_fp_out.get("ok"))
+            # 写进 cfg：进程池 worker 用同一 cfg 自建 svc（fork）继承该标志，
+            # 线程池共享 svc.cfg 同样可见；逐票补齐据此跳过外呼。
+            cfg["_w190_fin_prefetched"] = _fin_prefetched
+            if progress_cb and _fp_out.get("note"):
+                # done=0 只更新 stage 文字，避免进度条先跳满再退回 0。
+                progress_cb(0, len(codes),
+                            f"⓪ 财务预取 {_fp_out.get('updated')} 只（只读缓存扫描）")
+            logger.info(f"[scan] W190 财务预取: {_fp_out.get('note')}")
+    except Exception as e:  # noqa: BLE001 预取失败不影响扫描主体
+        logger.warning(f"[scan] W190 财务预取跳过（回退逐票补齐）: {str(e)[:100]}")
 
     # W89：全市场大池改走「阶段化流式流水线」——大盘→板块→个股，每 10 只
     # 一批 INSERT OR REPLACE 落盘（幂等、可续跑），批对象随即释放；组合层用

@@ -665,6 +665,41 @@ def _cmd_valuation_sync(args: argparse.Namespace) -> int:
     return 0 if out.get('ok') else 1
 
 
+def _cmd_rebuild(args: argparse.Namespace) -> int:
+    """W190：`czsc-mi rebuild --target X` 单项数据全量重建。
+
+    带 ``--bg-task-id`` 时把进度/终态写 bg_task_log 台账（供 Web「数据维护」
+    页跨进程渲染），无该参数时行为等价直接调用。
+    """
+    from ..services import bg_task_log as _btl
+    from ..services.data_rebuild import run_rebuild
+
+    tid = getattr(args, "bg_task_id", None)
+    db_path = _btl.db_path_of(getattr(args, "cfg", None))
+    if tid:
+        _btl.log_progress(db_path, tid, 0, 1, f"启动重建 {args.target}")
+
+    def _cb(done, total, stage=""):
+        if tid:
+            _btl.log_progress(db_path, tid, done, total, stage)
+
+    try:
+        out = run_rebuild(args.target, cfg=args.cfg, progress_cb=_cb,
+                          days=getattr(args, "days", None),
+                          limit=getattr(args, "limit", None),
+                          force=getattr(args, "force", True),
+                          skip_dividend=getattr(args, "skip_dividend", False))
+        rc = 0 if out.get("ok") else 1
+    except Exception as e:  # noqa: BLE001
+        out = {"ok": False, "note": f"重建命令失败: {str(e)[:160]}"}
+        rc = 1
+    print(json.dumps(out, ensure_ascii=False, default=str))
+    if tid:
+        _btl.log_finish(db_path, tid, "done" if rc == 0 else "error",
+                        error="" if rc == 0 else out.get("note", "")[:300])
+    return rc
+
+
 def _cmd_sync_shares(args: argparse.Namespace) -> int:
     """处理 `czsc-mi sync-shares`：流通股本快照刷新；--from-adjustments 走除权事件增量路径（无事件零 HTTP 秒回）。"""
     from ..services.sync_shares import sync_shares
@@ -1180,6 +1215,22 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--force", action="store_true",
                    help="忽略盘中拒绝（调试用）")
     p.set_defaults(func=_cmd_valuation_sync)
+
+    p = sub.add_parser("rebuild", help="W190：各类数据全量重建（Web 数据维护页支撑）")
+    p.add_argument("--target", required=True,
+                   choices=["indexes", "stocks", "sectors", "daily",
+                            "weekly", "monthly", "min30", "financial"],
+                   help="重建目标")
+    p.add_argument("--days", type=int, default=None,
+                   help="日/周/月K重灌天数（默认 365）")
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--skip-dividend", action="store_true",
+                   help="financial 目标跳过逐票股息（只刷 PE/PB）")
+    p.add_argument("--no-force", dest="force", action="store_false", default=True,
+                   help="不强制全量（默认强制）")
+    p.add_argument("--bg-task-id", default=None,
+                   help="W190：Web 后台任务台账 id；传入后 CLI 自写进度/终态")
+    p.set_defaults(func=_cmd_rebuild)
 
     p = sub.add_parser("sync-shares",
                        help="流通股本快照刷新（低频：初始化/每周对账/除权事件，W22/W26c）")

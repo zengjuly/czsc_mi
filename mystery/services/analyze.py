@@ -516,7 +516,13 @@ class AnalysisService:
         # PE/PB 长期为空，即因库内仅有 roe 而 PE/PB 为 NULL 时不会补。
         _need_fin = (not fin.get('roe') or fin.get('PE') is None
                      or fin.get('PB') is None)
-        if fill_financial and _need_fin:
+        # W190：扫描前已批量预取 PE/PB 入库时，扫描链只读库内缓存、不再逐票
+        # 外呼 roe（其接口无法批量，是扫描慢 40 分钟的根因）。缺 roe 的票规则
+        # 按 unknown 降级；个股交互路径（CLI/Web 详情）不带该标志，行为不变。
+        # 标志存 cfg：进程池 worker 用同一 cfg 自建 svc，fork 后值保留。
+        _prefetched = bool((getattr(self, 'cfg', None) or {}).get(
+            "_w190_fin_prefetched"))
+        if fill_financial and _need_fin and not _prefetched:
             try:
                 val = self.market.ths.get_financial(symbol) or {}
                 ind = self.market.ths.get_indicators(symbol) or {}

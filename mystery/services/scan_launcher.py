@@ -141,3 +141,50 @@ def launch(db_path: str, task_id: str, scan_kind: str, *,
     logger.info(f"[scan_launcher] 已启动独立扫描 task={task_id} "
                 f"kind={scan_kind} mode={mode} argv={argv} log={lp}")
     return info
+
+
+def launch_command(argv: List[str], task_id: str, *,
+                   prefer_systemd: bool = True,
+                   env: Optional[Dict[str, str]] = None,
+                   log_base: Optional[Path] = None,
+                   cwd: Optional[str] = None) -> Dict[str, object]:
+    """W190：把任意 czsc-mi 命令拉起为独立进程（供 Web 数据维护页重建/同步）。
+
+    与 ``launch`` 同机制（systemd-run --user transient unit → Popen 回退），
+    unit 名沿用 ``czsc-mi-scan-{task_id}``，使 task_control.stop_task 能统一
+    stop。argv 由调用方构造（如 ``[czsc-mi, rebuild, --target, daily,
+    --bg-task-id, task_id]``），本函数不解释其语义。
+    """
+    child_env = dict(os.environ if env is None else env)
+    lp = log_file(task_id, base=log_base)
+    workdir = cwd or os.getcwd()
+    cmd: List[str]
+    if prefer_systemd and systemd_available():
+        inner = f"exec {shlex.join(argv)} >> {shlex.quote(str(lp))} 2>&1"
+        cmd = [shutil.which("systemd-run"), "--user",
+               f"--unit={unit_name(task_id)}", "--collect",
+               f"--property=WorkingDirectory={workdir}"]
+        for _k in ("MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN",
+                   "MYSTERY_LOCAL_DB_PATTERNS", "MYSTERY_DB_PATH"):
+            if _k in child_env:
+                cmd.append(f"--setenv={_k}={child_env[_k]}")
+        cmd += ["/bin/bash", "-c", inner]
+        mode = "systemd-run"
+        stdout = stderr = subprocess.DEVNULL
+        proc = subprocess.Popen(cmd, stdout=stdout, stderr=stderr,
+                                env=child_env, stdin=subprocess.DEVNULL,
+                                start_new_session=True, cwd=workdir)
+    else:
+        cmd = list(argv)
+        mode = "popen"
+        with open(lp, "ab", buffering=0) as fh:
+            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                                    env=child_env, stdin=subprocess.DEVNULL,
+                                    start_new_session=True, cwd=workdir)
+    info: Dict[str, object] = {
+        "mode": mode, "pid": proc.pid, "argv": argv,
+        "unit": unit_name(task_id), "log": str(lp),
+    }
+    logger.info(f"[scan_launcher] 已启动独立命令 task={task_id} "
+                f"mode={mode} argv={argv} log={lp}")
+    return info
