@@ -880,6 +880,79 @@ def apply_table_filters(table_data: list, selections: dict,
     return [r for r in table_data if _hit(r)]
 
 
+# W189：全量排序——用户点击表头的原生排序只作用于当前页(200条)，
+# 这里提供显式「排序字段 + 升降序」对**筛选后的全部数据**排序后再分页。
+# 仅列常用可判别列；数值列按数值、文本列按字符串，None/空值恒排末尾。
+_SORT_COLS = [
+    ('评分', '评分'),
+    ('序号', '序号'),
+    ('回撤%', '回撤%'),
+    ('★主升浪8项', '主升浪8项'),
+    ('★三浪铁律', '三浪铁律'),
+    ('★250六要素', '250六要素'),
+    ('★PB', 'PB'),
+    ('★PE', 'PE'),
+    ('★股息率%', '股息率%'),
+    ('换手分档', '换手分档'),
+    ('所属板块', '所属板块'),
+    ('名称', '名称'),
+    ('代码', '代码'),
+]
+
+# 数值型排序列（其余按文本排）。用 set 便于 O(1) 判定。
+_SORT_NUMERIC_COLS = {
+    '评分', '序号', '回撤%', '★主升浪8项', '★三浪铁律', '★250六要素',
+    '★PB', '★PE', '★股息率%',
+}
+
+
+def _sort_key_value(v):
+    """把单元格值归一为可比较键：数值列转 float，文本列转 str。
+
+    None/''/'-' 视为空，返回 None；调用方把空值统一排到末尾。
+    """
+    if v is None:
+        return None
+    s = str(v).strip()
+    if s in ('', '-', '—', 'None'):
+        return None
+    return s
+
+
+def sort_table_data(table_data: list, sort_col: str,
+                    descending: bool = True) -> list:
+    """W189：对全部表数据按指定列排序（纯函数，稳定排序，不改原数据）。
+
+    - 数值列(_SORT_NUMERIC_COLS)：能转 float 的按数值排，不能转的视作空；
+    - 文本列：按字符串排（中文按 Unicode 码点，够用且无外部依赖）；
+    - 空值(None/''/'-')恒排末尾，与升降序无关；
+    - 同值时保持原相对顺序（Python sorted 稳定），即仍按「评分」原序兜底。
+
+    ``sort_col`` 不在已知列或为空时原样返回（不改数据、不报错）。
+    """
+    if not sort_col or not table_data:
+        return table_data
+    if sort_col not in {c for c, _ in _SORT_COLS}:
+        return table_data
+    numeric = sort_col in _SORT_NUMERIC_COLS
+
+    def _norm(row):
+        raw = _sort_key_value(row.get(sort_col))
+        if raw is None:
+            return None
+        if numeric:
+            try:
+                return float(raw)
+            except (ValueError, TypeError):
+                return None
+        return str(raw)
+
+    has_val = [r for r in table_data if _norm(r) is not None]
+    no_val = [r for r in table_data if _norm(r) is None]
+    ordered = sorted(has_val, key=_norm, reverse=bool(descending))
+    return ordered + no_val
+
+
 def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
                        job_id: int | None = None):
     """扫描结果表格（股票名称可点击进入详情，名称列冻结）+ 加入自选。
@@ -927,7 +1000,30 @@ def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
         st.info("当前筛选条件下无匹配标的，请调整筛选或清除。")
         return
 
-    # W90 渲染层把详情链接挂到名称列（筛选后）
+    # W189：全量排序。表头点击的原生排序只作用于当前页 200 条，
+    # 这里用显式控件对**筛选后的全部数据**排序，再分页；两种排序互不冲突
+    # （原生点击仅改当前页显示顺序，显式控件改的是跨页的全局顺序）。
+    _sort_labels = ['— 保持默认（按分降序）—'] + [lab for _c, lab in _SORT_COLS]
+    _label_to_col = {'— 保持默认（按分降序）—': ''}
+    _label_to_col.update({lab: c for c, lab in _SORT_COLS})
+    _sort_bar = st.columns([3, 2])
+    with _sort_bar[0]:
+        _sort_label = st.selectbox(
+            "排序字段（对全部结果生效）", _sort_labels,
+            key=f"{key}_sort_col",
+            help="表头点击排序只对当前页生效；此处选择会对全部筛选结果排序后再分页。")
+    with _sort_bar[1]:
+        _desc = st.radio(
+            "排序方向", ["降序 ↓", "升序 ↑"],
+            horizontal=True, key=f"{key}_sort_dir")
+    if _sort_label and _sort_label in _label_to_col:
+        _sort_col = _label_to_col[_sort_label]
+        filtered = sort_table_data(
+            filtered, _sort_col, descending=(_desc == "降序 ↓"))
+        st.caption(f"已按「{_sort_label}」{'降' if _desc == '降序 ↓' else '升'}序"
+                   f"对全部 {len(filtered)} 只排序（跨页生效）")
+
+    # W90 渲染层把详情链接挂到名称列（筛选+排序后）
     table_data = _name_link_rows(filtered)
 
     # W122 P2b：大表分页展示，避免首屏一次性序列化全部行（scan_results 可达 4万+ 行）。
