@@ -54,7 +54,10 @@ def _pkill(task_id: str) -> int:
     """
     exe = shutil.which("pkill") or "pkill"
     try:
-        r = subprocess.run([exe, "-f", f"--bg-task-id {task_id}"],
+        # 匹配串不能以 '--' 开头（否则被 pkill 当成自己的选项 → exit 2）。
+        # 用 `czsc-mi.*bg-task-id <id>` 限定只匹配 CLI 进程本身，避免命中
+        # 执行 pkill 的 shell（其命令行也含 task_id 字样）。
+        r = subprocess.run([exe, "-f", f"czsc-mi.*bg-task-id {task_id}"],
                            capture_output=True, text=True, timeout=10)
         # pkill: 0=杀到, 1=无匹配
         return 0 if r.returncode in (0, 1) else r.returncode
