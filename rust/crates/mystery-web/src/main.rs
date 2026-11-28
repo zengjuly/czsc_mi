@@ -50,22 +50,36 @@ fn page_title(t: Tab) -> &'static str {
 #[component]
 fn App() -> impl IntoView {
     let (tab, set_tab) = signal(Tab::Indices);
+    let (drawer_open, set_drawer_open) = signal(false);
     let items = nav_items();
+    // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
+    let pick = move |t: Tab| {
+        set_tab.set(t);
+        set_drawer_open.set(false);
+    };
     view! {
         <div class="app-shell">
-            <aside class="sidebar">
+            // 遮罩：仅移动端抽屉打开时显示，点遮罩关闭
+            <div
+                class=move || if drawer_open.get() { "drawer-backdrop show" } else { "drawer-backdrop" }
+                on:click=move |_| set_drawer_open.set(false)
+            ></div>
+            <aside class=move || if drawer_open.get() { "sidebar drawer-open" } else { "sidebar" }>
                 <div class="brand">
                     <h1>"czsc_mi · Rust Web"</h1>
                     <p>"全栈 Rust 重构 M3d"</p>
+                    // 抽屉内关闭按钮（移动端）
+                    <button class="drawer-close" on:click=move |_| set_drawer_open.set(false) aria-label="关闭菜单">"✕"</button>
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
                     {items.into_iter().take(5).map(|(t, label, _)| {
                         let l = label.to_string();
+                        let on_pick = pick;
                         view! {
                             <button
                                 class=move || if tab.get() == t { "side-link sel" } else { "side-link" }
-                                on:click=move |_| set_tab.set(t)
+                                on:click=move |_| on_pick(t)
                             >{l}</button>
                         }
                     }).collect_view()}
@@ -74,10 +88,11 @@ fn App() -> impl IntoView {
                 <nav class="side-nav">
                     {nav_items().into_iter().skip(5).map(|(t, label, _)| {
                         let l = label.to_string();
+                        let on_pick = pick;
                         view! {
                             <button
                                 class=move || if tab.get() == t { "side-link sel todo" } else { "side-link todo" }
-                                on:click=move |_| set_tab.set(t)
+                                on:click=move |_| on_pick(t)
                             >{l}</button>
                         }
                     }).collect_view()}
@@ -88,6 +103,8 @@ fn App() -> impl IntoView {
             </aside>
             <main class="content">
                 <header class="content-head">
+                    // 移动端汉堡菜单按钮（桌面端 CSS 隐藏）
+                    <button class="menu-toggle" on:click=move |_| set_drawer_open.set(true) aria-label="打开菜单">"☰"</button>
                     <h2>{move || page_title(tab.get())}</h2>
                     <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
                 </header>

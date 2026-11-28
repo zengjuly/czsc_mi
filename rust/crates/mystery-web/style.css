@@ -26,9 +26,42 @@ button.side-link.todo { color: #6b7280; }
 button.side-link.todo:hover { background: rgba(255,255,255,.05); color: #9ca3af; }
 button.side-link.todo.sel { background: #4b5563; color: #e5e7eb; }
 .side-foot { margin-top: 18px; padding: 12px 10px 0; border-top: 1px solid rgba(255,255,255,.12); font-size: 11px; color: #6b7280; }
+/* 抽屉/遮罩/汉堡：默认桌面端隐藏，移动端媒体查询启用 */
+.drawer-backdrop, .menu-toggle, .drawer-close { display: none; }
 .content { flex: 1; min-width: 0; max-width: 1100px; padding: 28px 32px 60px; }
 .content-head { margin-bottom: 20px; }
 .content-head h2 { margin: 0 0 5px; font-size: 24px; }
+
+/* ===== 移动端：侧边栏改抽屉，点导航后自动收起 ===== */
+@media (max-width: 760px) {
+  .app-shell { display: block; }
+  .drawer-backdrop {
+    display: block; position: fixed; inset: 0; z-index: 40;
+    background: rgba(0,0,0,.45); opacity: 0; visibility: hidden;
+    transition: opacity .2s ease, visibility .2s ease;
+  }
+  .drawer-backdrop.show { opacity: 1; visibility: visible; }
+  .sidebar {
+    position: fixed; z-index: 50; top: 0; left: 0; height: 100vh;
+    width: 250px; transform: translateX(-105%);
+    transition: transform .22s ease; box-shadow: 2px 0 16px rgba(0,0,0,.2);
+  }
+  .sidebar.drawer-open { transform: translateX(0); }
+  .drawer-close {
+    display: block; position: absolute; top: 14px; right: 12px;
+    background: transparent; color: #9ca3af; font-size: 18px; padding: 2px 8px;
+  }
+  .drawer-close:hover { background: rgba(255,255,255,.08); color: #fff; }
+  .menu-toggle {
+    display: inline-block; background: #1f2430; color: #fff;
+    font-size: 18px; padding: 6px 12px; margin: 0 0 10px; border-radius: 6px;
+  }
+  .menu-toggle:hover { background: #374151; }
+  .content { padding: 16px 14px 50px; }
+  .content-head h2 { font-size: 21px; }
+  .card { padding: 16px 14px; }
+  .query input { max-width: none; }
+}
 .sub { color: #6b7280; margin: 0 0 6px; }
 .todo-card { border-style: dashed; background: #fafafa; }
 .todo-card h3 { color: #b45309; }
