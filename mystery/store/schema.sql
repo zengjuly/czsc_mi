@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS stock_financial_data (
     roe REAL, roe_avg REAL, np_margin REAL, gp_margin REAL,
     net_profit REAL, eps_ttm REAL, PB REAL, PE REAL,
     divid_cash REAL,
+    dividend_yield REAL, dividend_per_share REAL,  -- W187: TTM股息率% / 每股股息(元)
     PRIMARY KEY (code, report_date)
 );
 CREATE INDEX IF NOT EXISTS idx_financial_query

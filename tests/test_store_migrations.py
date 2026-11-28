@@ -13,7 +13,9 @@ from mystery.store.db import MysteryDB
 
 MIG_FILES = ['001_scan_type.sql', '002_analysis_cache.sql', '003_turnover.sql',
              '004_drop_orphan_analysis_cache.sql', '005_bg_task_log.sql',
-             '006_scan_job_meta.sql']
+             '006_scan_job_meta.sql', '007_kline_aggregate_indexes.sql',
+             '008_watch_conditions.sql', '009_watch_rule_target.sql',
+             '010_financial_dividend.sql']
 
 
 def _migs(db_path):

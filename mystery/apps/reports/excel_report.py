@@ -391,7 +391,9 @@ def _detail_flat(d: Dict[str, Any]) -> Dict[str, Any]:
         ("PE", fin.get("PE")),
         ("PB", fin.get("PB")),
         ("ROE", fin.get("roe")),
-        ("股息", fin.get("divid_cash")),
+        # W187：股息率统一取新列 dividend_yield（旧 divid_cash 语义混乱已弃用）
+        ("股息率%", fin.get("dividend_yield")),
+        ("每股股息(元)", fin.get("dividend_per_share")),
         ("报告期", fin.get("report_date", "")),
     ])
 

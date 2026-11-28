@@ -12,7 +12,8 @@ from ._helpers import *
 class AnalysisRepoMixin(BaseRepoMixin):
     def set_financial(self, code: str, report_date: str,
                           roe=None, roe_avg=None, np_margin=None, gp_margin=None,
-                          pe=None, pb=None, eps_ttm=None, divid_cash=None) -> None:
+                          pe=None, pb=None, eps_ttm=None, divid_cash=None,
+                          dividend_yield=None, dividend_per_share=None) -> None:
             """upsert 财务快照（code 归一为 sh.600519，与 get_financial 一致）。
 
             W36 P1-2：改列级合并（旧实现整行 INSERT OR REPLACE，调用方只传
@@ -24,7 +25,9 @@ class AnalysisRepoMixin(BaseRepoMixin):
                 else code
             cols = {"roe": roe, "roe_avg": roe_avg, "np_margin": np_margin,
                     "gp_margin": gp_margin, "PE": pe, "PB": pb,
-                    "eps_ttm": eps_ttm, "divid_cash": divid_cash}
+                    "eps_ttm": eps_ttm, "divid_cash": divid_cash,
+                    "dividend_yield": dividend_yield,
+                    "dividend_per_share": dividend_per_share}
             names = ", ".join(cols)
             upd = ", ".join(f"{c}=COALESCE(excluded.{c}, {c})" for c in cols)
             with self._lock:
@@ -49,7 +52,8 @@ class AnalysisRepoMixin(BaseRepoMixin):
                     try:
                         row = conn.execute(
                             "SELECT report_date, roe, roe_avg, np_margin, gp_margin, "
-                            "net_profit, eps_ttm, PB, PE, divid_cash "
+                            "net_profit, eps_ttm, PB, PE, divid_cash, "
+                            "dividend_yield, dividend_per_share "
                             "FROM stock_financial_data WHERE code=? "
                             "ORDER BY report_date DESC LIMIT 1", (db_code,)).fetchone()
                         if not row:
@@ -60,7 +64,8 @@ class AnalysisRepoMixin(BaseRepoMixin):
                         fin = {'report_date': row[0]}
                         for k, v in zip(['roe', 'roe_avg', 'np_margin', 'gp_margin',
                                          'net_profit', 'eps_ttm', 'PB', 'PE',
-                                         'divid_cash'], row[1:]):
+                                         'divid_cash', 'dividend_yield',
+                                         'dividend_per_share'], row[1:]):
                             fin[k] = float(v) if v is not None else None
                         return fin
                     finally:
@@ -87,7 +92,8 @@ class AnalysisRepoMixin(BaseRepoMixin):
                     ph = ",".join("?" * len(db_codes))
                     sql = ("SELECT f.code, f.report_date, f.roe, f.roe_avg, "
                            "f.np_margin, f.gp_margin, f.net_profit, f.eps_ttm, "
-                           "f.PB, f.PE, f.divid_cash "
+                           "f.PB, f.PE, f.divid_cash, "
+                           "f.dividend_yield, f.dividend_per_share "
                            "FROM stock_financial_data f "
                            "JOIN (SELECT code, MAX(report_date) AS mr "
                            "FROM stock_financial_data WHERE code IN (%s) "
@@ -100,7 +106,8 @@ class AnalysisRepoMixin(BaseRepoMixin):
                         fin = {'report_date': row[1]}
                         for k, v in zip(['roe', 'roe_avg', 'np_margin', 'gp_margin',
                                          'net_profit', 'eps_ttm', 'PB', 'PE',
-                                         'divid_cash'], row[2:]):
+                                         'divid_cash', 'dividend_yield',
+                                         'dividend_per_share'], row[2:]):
                             fin[k] = float(v) if v is not None else None
                         out[db_code] = fin
                 finally:

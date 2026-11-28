@@ -441,18 +441,21 @@ if should_skip cron; then warn "跳过"; else
   DAILY_LINE="0 18 * * 1-5 /bin/bash ${CZSC_MI_DIR}/scripts/daily_feishu.sh >> ${CZSC_MI_DIR}/logs/daily_feishu_cron.log 2>&1"
   # W185-C：收盘后重建当日日K（覆盖盘中半成品bar），18:05 触发
   REBUILD_LINE="5 18 * * 1-5 /bin/bash ${CZSC_MI_DIR}/scripts/daily_rebuild.sh >> ${CZSC_MI_DIR}/logs/daily_rebuild_cron.log 2>&1"
+  # W187：收盘后批量估值(PE/PB/PS)+股息率同步，18:15 触发（日K重建之后）
+  VALUATION_LINE="15 18 * * 1-5 /bin/bash ${CZSC_MI_DIR}/scripts/valuation_sync.sh >> ${CZSC_MI_DIR}/logs/valuation_sync_cron.log 2>&1"
   # W115坑C: marketdb auto-sync 需同时加载 .env 的 LEGACY API_KEY
   MDB_LINE="30 17 * * 1-5 /bin/bash -c 'set -a; source ${BASE_DIR}/.stockrc; set -a; source ${STOCK_DIR}/Financial-API/.env; set +a; exec ${VENV}/bin/marketdb auto-sync' >> ${STOCK_DIR}/data/logs/marketdb_auto_sync.log 2>&1"
   if [ "$DRY_RUN" = "1" ]; then
     echo "    [DRY-RUN] 追加 crontab: $CRON_LINE"
     echo "    [DRY-RUN] 追加 crontab: $DAILY_LINE"
     echo "    [DRY-RUN] 追加 crontab: $REBUILD_LINE"
+    echo "    [DRY-RUN] 追加 crontab: $VALUATION_LINE"
     echo "    [DRY-RUN] 追加 crontab: $MDB_LINE"
   else
     mkdir -p "${STOCK_DIR}/data/logs"
-    ( crontab -l 2>/dev/null | grep -vE "minute_macd_watch.sh|daily_feishu.sh|daily_rebuild.sh|marketdb auto-sync" ; \
-      echo "$CRON_LINE"; echo "$DAILY_LINE"; echo "$REBUILD_LINE"; echo "$MDB_LINE" ) | crontab -
-    ok "cron 已安装：分钟MACD + 18:00日报 + 18:05当日日K重建 + 17:30本地库同步"
+    ( crontab -l 2>/dev/null | grep -vE "minute_macd_watch.sh|daily_feishu.sh|daily_rebuild.sh|valuation_sync.sh|marketdb auto-sync" ; \
+      echo "$CRON_LINE"; echo "$DAILY_LINE"; echo "$REBUILD_LINE"; echo "$VALUATION_LINE"; echo "$MDB_LINE" ) | crontab -
+    ok "cron 已安装：分钟MACD + 18:00日报 + 18:05当日日K重建 + 18:15批量估值 + 17:30本地库同步"
   fi
 fi
 

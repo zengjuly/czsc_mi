@@ -244,9 +244,12 @@ def render_stock(d: dict):
         c4.metric("报告期", str(fin.get('report_date', '-') or '-'))
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("EPS(TTM)", _fmt(fin.get('eps_ttm')))
-        c2.metric("股息率%", _fmt(fin.get('divid_cash')))
+        # W187：股息率统一取新列 dividend_yield（旧 divid_cash 语义混乱已弃用）
+        c2.metric("股息率%", _fmt(fin.get('dividend_yield')))
         c3.metric("净利率%", _fmt(fin.get('np_margin')))
         c4.metric("毛利率%", _fmt(fin.get('gp_margin')))
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("每股股息(元)", _fmt(fin.get('dividend_per_share')))
 
 def _add_watchlist_widget(rows: list, key: str = "wl"):
     """扫描/真三振/板块钻取表下方：选一只加入自选（source=scan）。"""
