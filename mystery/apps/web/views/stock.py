@@ -417,13 +417,18 @@ def view_watchlist_subpage():
         name = it['name'] or '未知'
         blist = _wl.boards_of_symbol(sym, _boards_snap)
         src = _wl.source_label(it['source'], it.get('source_file') or '')
+        # W192：持仓=最高挡；非持仓按 priority 显示 1/2/3/默认9
+        tier = _wl.tier_of(bool(it.get("held")), it.get("priority"))
+        tier_label = {"held": "⭐持仓", "P1": "🔴优先级1", "P2": "🟠优先级2",
+                      "P3": "🟡优先级3", "P9": "⚪默认9"}.get(tier, "⚪默认9")
         rows.append({
             "股票名称": name,
             "代码": sym,
-            "持仓": "⭐持仓" if it.get("held") else "—",
+            "级别": tier_label,
+            "持仓": "⭐" if it.get("held") else "—",
             "来源/板块": f"{src} ｜ {'·'.join(blist)}" if blist else src,
         })
-    df_wl = pd.DataFrame(rows, columns=["股票名称", "持仓", "代码", "来源/板块"])
+    df_wl = pd.DataFrame(rows, columns=["股票名称", "级别", "持仓", "代码", "来源/板块"])
     event = st.dataframe(
         df_wl,
         hide_index=True,
@@ -434,6 +439,7 @@ def view_watchlist_subpage():
             # 名称列固定最左 + 固定宽度（Streamlit 原生不支持冻结列，这里
             # 以「名称第一列 + 定宽」保证横向滚动时名称始终可见）
             "股票名称": st.column_config.TextColumn("股票名称", width="medium"),
+            "级别": st.column_config.TextColumn("级别", width="small"),
             "持仓": st.column_config.TextColumn("持仓", width="small"),
             "代码": st.column_config.TextColumn("代码", width="small"),
             "来源/板块": st.column_config.TextColumn("来源/板块", width="large"),
@@ -463,7 +469,21 @@ def view_watchlist_subpage():
         _wl.set_held(sel_sym, held=not _held_now)
         st.rerun()
     if not sel_sym:
-        b4.caption("选中行后可分析 / 删除 / 标记持仓。⭐持仓股通知优先级更高。")
+        b4.caption("选中行后可分析 / 删除 / 标记持仓 / 设优先级。⭐持仓为最高挡。")
+
+    # W192：优先级设置（持仓恒为最高挡，优先级仅对非持仓股生效）
+    st.markdown("**设置盘中通知级别**（持仓恒为最高挡；非持仓按 1→2→3→默认9 从高到低）")
+    p1, p2 = st.columns([2, 3])
+    _pri_choice = p1.selectbox(
+        "级别", options=[1, 2, 3, 9],
+        format_func=lambda v: {1: "🔴 优先级1（高）", 2: "🟠 优先级2",
+                               3: "🟡 优先级3", 9: "⚪ 默认9（低）"}[v],
+        key="wl_priority_sel")
+    if p2.button("应用级别到选中", disabled=not sel_sym, key="wl_set_priority"):
+        if _wl.is_held(sel_sym):
+            st.info("该股为持仓股，通知中恒为最高挡；priority 字段仍已记录。")
+        _wl.set_priority(sel_sym, _pri_choice)
+        st.rerun()
 
 def view_stock():
     st.header("个股分析（输入名称或代码搜索，选中即分析）")

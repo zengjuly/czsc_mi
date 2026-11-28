@@ -8,8 +8,9 @@
 - 30min K线存独立表（最近20天）；60min 由 30min 本地聚合后存独立表（W122：
   不再单独请求 hour 数据源，请求减半；实测聚合 MACD 与原生 hour 完全一致）。
 - 通知走统一飞书 webhook（mystery.services.feishu，纯标准库），不依赖 Hermes/gateway。
-- W113：通知按优先级分组——持仓死叉 > 持仓金叉 > 强势自选(站上5周均线)金叉 >
-  其他自选金叉 > 其他自选死叉；5周均线由日K重采样派生，不读滞后的周线表。
+- W113/W192：通知按五档分组——持仓 > 优先级1 > 优先级2 > 优先级3 > 默认9，
+  每档内部再按 死叉/60分钟金叉/30分钟金叉 细分，强势自选(站上5周均线)金叉加 🔥 标记；
+  5周均线由日K重采样派生，不读滞后的周线表。
 """
 from __future__ import annotations
 
@@ -328,6 +329,8 @@ def annotate_events(events: List[Dict], cfg: Optional[Dict] = None,
         return events
     from . import watchlist as wl
     held = wl.load_held_map()
+    # W192：一次读盘取分级，给事件附加 priority + tier（持仓/1/2/3/9 五挡）
+    priority_map = wl.load_priority_map()
     mc = None
     if check_ma5w:
         try:
@@ -337,6 +340,8 @@ def annotate_events(events: List[Dict], cfg: Optional[Dict] = None,
             mc = None
     for e in events:
         e["held"] = held.get(e["code"], False)
+        e["priority"] = priority_map.get(e["code"], 9)
+        e["tier"] = wl.tier_of(e["held"], e["priority"])
         e["above_5w"] = False
         if check_ma5w and mc is not None and e.get("to") == "金叉":
             e["above_5w"] = above_5week_ma(e["code"], cfg, market_client=mc) is True
@@ -409,16 +414,13 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
 
 def format_notification(events: List[Dict], first_run: bool = False,
                         max_lines: int = 60) -> str:
-    """把变更事件格式化为飞书文本，按用户指定优先级分组（W113）。
+    """把变更事件格式化为飞书文本（W192：五档为一级 + 档内细分）。
 
-    分组顺序：
-      ① 持仓股·死叉（含30m/60m，最高优先级，风险信号）
-      ② 持仓股·60分钟金叉
-      ③ 持仓股·30分钟金叉
-      ④ 其他自选·站上5周均线·60分钟金叉（强势股）
-      ⑤ 其他自选·60分钟金叉
-      ⑥ 其他自选·30分钟金叉
-      ⑦ 其他自选·死叉（含30m/60m，兜底，任何死叉都不漏）
+    一级分组（从高到低，共五挡）：
+      持仓股 → 优先级1 → 优先级2 → 优先级3 → 默认9
+      （持仓恒为最高挡；priority 仅对非持仓股生效，缺省 9）
+    每挡内部保留信号细分：死叉 / 60分钟金叉 / 30分钟金叉；
+    站上5周均线的强势股在金叉行加 🔥 标记（不再单列一组）。
 
     首次基线（first_run）沿用旧的两段式（金叉/死叉汇总），不分组，
     避免首次数百条时分组标题杂乱。
@@ -458,24 +460,29 @@ def format_notification(events: List[Dict], first_run: bool = False,
         _section(death, "🔴 死叉")
         return "\n".join(lines)
 
-    # 非首次：按优先级分 7 组
+    # 非首次：五档为一级（持仓 > 1 > 2 > 3 > 9），档内按信号细分（W192）
     held = lambda e: bool(e.get("held"))
     golden = lambda e: e["to"] == "金叉"
     death = lambda e: e["to"] == "死叉"
     f30 = lambda e: e["freq"] == "30m"
     f60 = lambda e: e["freq"] == "60m"
 
-    groups = [
-        ("🔴 持仓股·死叉（最高优先级）", [e for e in events if held(e) and death(e)]),
-        ("🟢 持仓股·60分钟金叉", [e for e in events if held(e) and golden(e) and f60(e)]),
-        ("🟢 持仓股·30分钟金叉", [e for e in events if held(e) and golden(e) and f30(e)]),
-        ("🟢 其他自选·站上5周均线·60分钟金叉（强势）",
-         [e for e in events if not held(e) and golden(e) and f60(e) and e.get("above_5w")]),
-        ("🟢 其他自选·60分钟金叉",
-         [e for e in events if not held(e) and golden(e) and f60(e) and not e.get("above_5w")]),
-        ("🟢 其他自选·30分钟金叉", [e for e in events if not held(e) and golden(e) and f30(e)]),
-        ("🔴 其他自选·死叉", [e for e in events if not held(e) and death(e)]),
+    # 五挡顺序与文案（tier 缺省回退 P9，兼容未 annotate 的直接调用）
+    _tiers = [
+        ("held", "⭐ 持仓股（最高优先级）"),
+        ("P1", "🔴 优先级1"),
+        ("P2", "🟠 优先级2"),
+        ("P3", "🟡 优先级3"),
+        ("P9", "⚪ 默认（优先级9）"),
     ]
+
+    def e_tier(e):
+        t = e.get("tier")
+        if t in {k for k, _ in _tiers}:
+            return t
+        if e.get("held"):
+            return "held"
+        return {1: "P1", 2: "P2", 3: "P3"}.get(e.get("priority", 9), "P9")
 
     shown = 0
 
@@ -490,15 +497,22 @@ def format_notification(events: List[Dict], first_run: bool = False,
                 lines.append(f"  … 本类另有 {len(group) - n} 条未展开")
                 break
             tag = f"{e['name']} " if e.get("name") else ""
-            hl = "⭐" if held(e) else ""
             fr = f"（原{e['from']}）" if e.get("from") not in (None, "首次") else ""
-            lines.append(f"  · {hl}{tag}{e['code']} {e['freq']} DIF={e['dif']} DEA={e['dea']}{fr}")
+            strong = " 🔥强势" if (e.get("above_5w") and golden(e) and f60(e)) else ""
+            lines.append(f"  · {tag}{e['code']} {e['freq']} DIF={e['dif']} DEA={e['dea']}{fr}{strong}")
             shown += 1
             n += 1
         lines.append(f"  （本类展示 {n}/{len(group)} 条）")
 
-    for label, grp in groups:
-        _section(grp, label)
+    # 每个挡位一个大标题，内部保留 死叉 / 60分钟金叉 / 30分钟金叉 细分
+    for tier_key, tier_label in _tiers:
+        bucket = [e for e in events if e_tier(e) == tier_key]
+        if not bucket:
+            continue
+        lines.append(f"\n━━ {tier_label}（共 {len(bucket)} 条）━━")
+        _section([e for e in bucket if death(e)], "🔴 死叉")
+        _section([e for e in bucket if golden(e) and f60(e)], "🟢 60分钟金叉")
+        _section([e for e in bucket if golden(e) and f30(e)], "🟢 30分钟金叉")
     return "\n".join(lines)
 
 

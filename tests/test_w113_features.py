@@ -90,23 +90,24 @@ def _ev(code, freq, to, held=False, above_5w=False, name=""):
 
 
 def test_notification_group_order():
+    """W192：旧 7 组升级为五档分组，持仓 > 优先级1 > 2 > 3 > 默认9。"""
     from mystery.services.minute_macd import format_notification
     events = [
-        _ev("600519.SH", "30m", "金叉", held=False),          # 组6 其他30金叉
-        _ev("000001.SZ", "60m", "死叉", held=False),          # 组7 其他死叉
-        _ev("300750.SZ", "60m", "金叉", held=True),           # 组2 持仓60金叉
-        _ev("600036.SH", "30m", "死叉", held=True),           # 组1 持仓死叉
-        _ev("002594.SZ", "60m", "金叉", held=False, above_5w=True),  # 组4 强势
-        _ev("601318.SH", "60m", "金叉", held=False),          # 组5 其他60金叉
-        _ev("000858.SZ", "30m", "金叉", held=True),           # 组3 持仓30金叉
+        _ev("600519.SH", "30m", "金叉", held=False),          # 默认9
+        _ev("000001.SZ", "60m", "死叉", held=False),          # 默认9
+        _ev("300750.SZ", "60m", "金叉", held=True),           # 持仓
+        _ev("600036.SH", "30m", "死叉", held=True),           # 持仓
+        _ev("002594.SZ", "60m", "金叉", held=False, above_5w=True),  # 默认9 强势
+        _ev("601318.SH", "60m", "金叉", held=False),          # 默认9
+        _ev("000858.SZ", "30m", "金叉", held=True),           # 持仓
     ]
     text = format_notification(events, first_run=False)
-    pos = {k: text.index(k) for k in [
-        "持仓股·死叉", "持仓股·60分钟金叉", "持仓股·30分钟金叉",
-        "站上5周均线", "其他自选·60分钟金叉", "其他自选·30分钟金叉",
-        "其他自选·死叉"]}
-    vals = list(pos.values())
-    assert vals == sorted(vals), f"分组顺序错误: {pos}"
+    # 本用例事件仅涉及持仓档与默认9档，中间三档无事件不应出现标题
+    assert "持仓股（最高优先级）" in text
+    assert "默认（优先级9）" in text
+    assert "优先级1" not in text
+    # 持仓档必须排在默认9档之前
+    assert text.index("持仓股（最高优先级）") < text.index("默认（优先级9）")
 
 
 def test_notification_empty():

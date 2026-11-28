@@ -995,6 +995,23 @@ def _cmd_watchlist_hold(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_watchlist_priority(args: argparse.Namespace) -> int:
+    """处理 `watchlist priority <级别> <代码...>`：设置盘中通知级别（W192）。"""
+    from ..services import watchlist as _wl
+    from ..adapters.codes import normalize_symbol
+
+    level = int(args.level)
+    n = _wl.set_priority_many(args.codes or [], level)
+    print(f"已设置优先级 {level}：{n} 只")
+    for code in (args.codes or []):
+        try:
+            sym = normalize_symbol(str(code))
+        except Exception:
+            continue
+        print(f"  {sym}: 级别={_wl.priority_of(sym)} 持仓={_wl.is_held(sym)}")
+    return 0
+
+
 def _cmd_sync_tdx_boards(args: argparse.Namespace) -> int:
     """处理 `watchlist sync-boards`：同步 tdx_local 自选板块（增量合并/覆盖/dry-run）。"""
     from ..services import watchlist as _wl
@@ -1301,6 +1318,12 @@ def main(argv: Optional[list] = None) -> int:
     wp.add_argument("codes", nargs="+", help="股票代码（可多个）")
     wp.add_argument("--off", action="store_true", help="取消持仓标记（默认标记持仓）")
     wp.set_defaults(func=_cmd_watchlist_hold)
+    wp = wsub.add_parser("priority",
+                         help="设置自选股盘中通知级别（W192：1/2/3/9，持仓恒为最高挡）")
+    wp.add_argument("level", type=int, choices=[1, 2, 3, 9],
+                    help="级别：1/2/3 从高到低，9=默认（最低）")
+    wp.add_argument("codes", nargs="+", help="股票代码（可多个）")
+    wp.set_defaults(func=_cmd_watchlist_priority)
     wp = wsub.add_parser("sync-boards",
                          help="同步 tdx_local 自选板块（默认增量合并；--boards 指定部分，省略则全部）")
     wp.add_argument("--boards", nargs="+", metavar="板块名", default=None,

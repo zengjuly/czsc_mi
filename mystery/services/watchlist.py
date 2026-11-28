@@ -4,6 +4,8 @@
 新格式（003.md）：对象列表 [{symbol, name, source, source_file, added_at}]。
 source 枚举：tdx_local | manual | scan。旧字符串数组读到后自动升级为 manual。
 W113：条目新增 held(bool) 持仓标记（缺省 False）；导入导出支持 ths/tdx 券商格式。
+W192：条目新增 priority(int) 分级——1/2/3 从高到低，缺省 9（最低）；持仓股
+     单独作为最高挡，priority 仅对非持仓股生效。盘中通知按五挡分组。
 """
 from __future__ import annotations
 
@@ -40,6 +42,20 @@ SOURCE_LABELS = {
     "scan": "扫描加入",
 }
 
+# W192自选股分级：1/2/3 从高到低，9 = 默认（最低）；持仓单独为最高挡。
+VALID_PRIORITIES = (1, 2, 3, 9)
+DEFAULT_PRIORITY = 9
+PRIORITY_LABELS = {1: "优先级1", 2: "优先级2", 3: "优先级3", 9: "默认"}
+
+
+def _norm_priority(value) -> int:
+    """规范化优先级：仅 1/2/3/9 有效，其余（含空/旧数据）回退 9。"""
+    try:
+        p = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_PRIORITY
+    return p if p in VALID_PRIORITIES else DEFAULT_PRIORITY
+
 
 def _today() -> str:
     return date.today().isoformat()
@@ -47,7 +63,8 @@ def _today() -> str:
 
 def _default_items() -> List[Dict]:
     return [{"symbol": normalize_symbol(c), "name": "", "source": "manual",
-             "source_file": "", "board": [], "added_at": _today(), "held": False}
+             "source_file": "", "board": [], "added_at": _today(), "held": False,
+             "priority": DEFAULT_PRIORITY}
             for c in _DEFAULT_STOCKS]
 
 
@@ -68,6 +85,8 @@ def _normalize_item(it: Dict) -> Optional[Dict]:
         "added_at": str(it.get("added_at") or ""),
         # W113：持仓标记。旧数据缺字段默认 False，读时按需升级写回由 set_held 负责。
         "held": bool(it.get("held", False)),
+        # W192：分级 1/2/3（高→低），旧数据缺字段默认 9。
+        "priority": _norm_priority(it.get("priority")),
     }
 
 
@@ -94,7 +113,8 @@ def _load_items() -> List[Dict]:
             except Exception:
                 continue
             items.append({"symbol": sym, "name": "", "source": "manual",
-                          "source_file": "", "added_at": _today(), "held": False})
+                          "source_file": "", "added_at": _today(), "held": False,
+                          "priority": DEFAULT_PRIORITY})
         _write_items(items, notify=False)  # W149: 读时升级，不触发同步
         return items
     items = []
@@ -140,13 +160,14 @@ def save_watchlist(codes: List[str]) -> None:
             continue
         items.append({"symbol": sym, "name": "", "source": "manual",
                       "source_file": "", "board": [], "added_at": today,
-                      "held": False})
+                      "held": False, "priority": DEFAULT_PRIORITY})
     _write_items(items)
 
 
 def add_to_watchlist(code: str, name: str = "", source: str = "manual",
-                     source_file: str = "", held: bool = False) -> List[Dict]:
-    """加入自选（source ∈ tdx_local|manual|scan）；已存在则保留原 source/held。"""
+                     source_file: str = "", held: bool = False,
+                     priority: int = DEFAULT_PRIORITY) -> List[Dict]:
+    """加入自选（source ∈ tdx_local|manual|scan）；已存在则保留原 source/held/priority。"""
     items = _load_items()
     try:
         sym = normalize_symbol(str(code))
@@ -156,7 +177,8 @@ def add_to_watchlist(code: str, name: str = "", source: str = "manual",
         items.append({"symbol": sym, "name": name or "",
                       "source": source if source in _SOURCES else "manual",
                       "source_file": source_file or "",
-                      "added_at": _today(), "held": bool(held)})
+                      "added_at": _today(), "held": bool(held),
+                      "priority": _norm_priority(priority)})
         _write_items(items)
     return items
 
@@ -219,7 +241,8 @@ def import_from_tdx(cfg: Optional[Dict] = None,
                 name = ""
         items.append({"symbol": sym, "name": name or "未知", "source": "tdx_local",
                       "source_file": os.path.basename(path),
-                      "added_at": _today(), "held": False})
+                      "added_at": _today(), "held": False,
+                      "priority": DEFAULT_PRIORITY})
         existing.add(sym)
         imported += 1
     if imported:
@@ -351,7 +374,8 @@ def sync_tdx_boards(cfg: Optional[Dict] = None,
         return {"symbol": sym, "name": nm or "未知",
                 "source": "tdx_local", "source_file": "",
                 "board": sym_boards.get(sym, []),
-                "added_at": synced_at, "held": False}
+                "added_at": synced_at, "held": False,
+                "priority": DEFAULT_PRIORITY}
 
     if force_full:
         # 整体覆盖（旧行为）：tdx 来源条目重建为所选板块并集
@@ -554,9 +578,9 @@ def search_stock(keyword: str, limit: int = 10, cfg: Optional[Dict] = None) -> L
 def export_watchlist(fmt: str = "json") -> str:
     """导出自选股为文本。
 
-    fmt=json：完整对象列表（symbol/name/source/source_file/board/added_at/held），
+    fmt=json：完整对象列表（symbol/name/source/source_file/board/added_at/held/priority），
         与 data/watchlist.json 同构，可直接用于跨服务器同步（无损）。
-    fmt=csv ：列 代码,名称,来源,板块,持仓；Excel 可直接打开。
+    fmt=csv ：列 代码,名称,来源,来源文件,板块,持仓,优先级,加入日期；Excel 可直接打开。
     fmt=txt ：每行一个代码（600519.SH），最简格式。
     fmt=ths ：同花顺可导入格式（每行「代码 名称」）。
     fmt=tdx ：通达信可导入格式（每行首位市场标志+6位代码：1沪/0深/2北）。
@@ -570,11 +594,12 @@ def export_watchlist(fmt: str = "json") -> str:
         import io
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["代码", "名称", "来源", "来源文件", "板块", "持仓", "加入日期"])
+        w.writerow(["代码", "名称", "来源", "来源文件", "板块", "持仓", "优先级", "加入日期"])
         for it in items:
             w.writerow([it["symbol"], it.get("name", ""), it.get("source", ""),
                         it.get("source_file", ""), "|".join(it.get("board", []) or []),
-                        "是" if it.get("held") else "", it.get("added_at", "")])
+                        "是" if it.get("held") else "", it.get("priority", DEFAULT_PRIORITY),
+                        it.get("added_at", "")])
         return buf.getvalue()
     if fmt in ("txt", "codes"):
         return "\n".join(it["symbol"] for it in items) + ("\n" if items else "")
@@ -647,6 +672,7 @@ def import_watchlist(text: str, fmt: str = "auto", mode: str = "merge") -> Dict:
             idx_src = next((i for i, c in enumerate(header) if c in ("来源", "source")), None)
             idx_board = next((i for i, c in enumerate(header) if c in ("板块", "board")), None)
             idx_held = next((i for i, c in enumerate(header) if c in ("持仓", "held")), None)
+            idx_pri = next((i for i, c in enumerate(header) if c in ("优先级", "priority", "级别")), None)
             for r in rows[1:]:
                 if not r or not r[idx_code].strip():
                     continue
@@ -656,6 +682,8 @@ def import_watchlist(text: str, fmt: str = "auto", mode: str = "merge") -> Dict:
                      "board": [b for b in r[idx_board].split("|") if b] if idx_board is not None and idx_board < len(r) else []}
                 if idx_held is not None and idx_held < len(r):
                     d["held"] = r[idx_held].strip() in ("是", "1", "true", "True", "Y", "y")
+                if idx_pri is not None and idx_pri < len(r):
+                    d["priority"] = r[idx_pri].strip()
                 incoming.append(d)
         else:
             for r in rows:
@@ -685,7 +713,8 @@ def import_watchlist(text: str, fmt: str = "auto", mode: str = "merge") -> Dict:
                         "source": src, "source_file": str(d.get("source_file") or ""),
                         "board": d.get("board") if isinstance(d.get("board"), list) else [],
                         "added_at": str(d.get("added_at") or _today()),
-                        "held": bool(d.get("held", False))})
+                        "held": bool(d.get("held", False)),
+                        "priority": _norm_priority(d.get("priority"))})
 
     before = _load_items()
     if mode == "replace":
@@ -715,7 +744,7 @@ def set_held(symbol: str, held: bool = True) -> List[Dict]:
     else:
         items.append({"symbol": sym, "name": "", "source": "manual",
                       "source_file": "", "board": [], "added_at": _today(),
-                      "held": bool(held)})
+                      "held": bool(held), "priority": DEFAULT_PRIORITY})
     _write_items(items)
     return items
 
@@ -738,7 +767,7 @@ def set_held_many(symbols: List[str], held: bool = True) -> int:
     for sym in targets - have:
         items.append({"symbol": sym, "name": "", "source": "manual",
                       "source_file": "", "board": [], "added_at": _today(),
-                      "held": bool(held)})
+                      "held": bool(held), "priority": DEFAULT_PRIORITY})
         n += 1
     if n:
         _write_items(items)
@@ -761,6 +790,80 @@ def held_codes() -> List[str]:
 def load_held_map() -> Dict[str, bool]:
     """返回 {code: held}，供通知分组使用（一次读盘）。"""
     return {it["symbol"]: bool(it.get("held")) for it in _load_items()}
+
+
+# ---------------- W192：自选股分级 API（持仓 / 优先级1-3 / 默认9） ----------------
+def set_priority(symbol: str, priority: int) -> List[Dict]:
+    """设置某只自选股的优先级（1/2/3/9，其余回退 9）；不在自选里则自动加入。
+    返回最新条目列表。持仓股的 priority 字段也会更新，但通知分档以持仓为准。
+    """
+    sym = normalize_symbol(str(symbol))
+    p = _norm_priority(priority)
+    items = _load_items()
+    for it in items:
+        if it["symbol"] == sym:
+            it["priority"] = p
+            break
+    else:
+        items.append({"symbol": sym, "name": "", "source": "manual",
+                      "source_file": "", "board": [], "added_at": _today(),
+                      "held": False, "priority": p})
+    _write_items(items)
+    return items
+
+
+def set_priority_many(symbols: List[str], priority: int) -> int:
+    """批量设置优先级。返回变更只数。"""
+    p = _norm_priority(priority)
+    targets = set()
+    for c in symbols:
+        try:
+            targets.add(normalize_symbol(str(c)))
+        except Exception:
+            continue
+    items = _load_items()
+    have = {it["symbol"] for it in items}
+    n = 0
+    for it in items:
+        if it["symbol"] in targets and it.get("priority", DEFAULT_PRIORITY) != p:
+            it["priority"] = p
+            n += 1
+    for sym in sorted(targets - have):
+        items.append({"symbol": sym, "name": "", "source": "manual",
+                      "source_file": "", "board": [], "added_at": _today(),
+                      "held": False, "priority": p})
+        n += 1
+    if n:
+        _write_items(items)
+    return n
+
+
+def load_priority_map() -> Dict[str, int]:
+    """返回 {code: priority}，供通知分组使用（一次读盘）。"""
+    return {it["symbol"]: _norm_priority(it.get("priority"))
+            for it in _load_items()}
+
+
+def priority_of(symbol: str) -> int:
+    """返回某只自选股的优先级（不在自选返回 9）。"""
+    try:
+        sym = normalize_symbol(str(symbol))
+    except Exception:
+        return DEFAULT_PRIORITY
+    for it in _load_items():
+        if it["symbol"] == sym:
+            return _norm_priority(it.get("priority"))
+    return DEFAULT_PRIORITY
+
+
+def tier_of(held: bool, priority: int) -> str:
+    """把 held + priority 折算为通知分档 key：held / P1 / P2 / P3 / P9。
+
+    持仓永远最高挡（held），priority 仅对非持仓股生效。
+    """
+    if held:
+        return "held"
+    return {1: "P1", 2: "P2", 3: "P3"}.get(_norm_priority(priority), "P9")
 
 
 # ---------------- W113：券商格式解析（同花顺 / 通达信） ----------------
