@@ -1,9 +1,29 @@
 name: ci
 
+# 2026-11-28：GitHub Actions 存储用量告警（0.45/0.5GB）后止血。
+# 文档/数据类改动不触发 pytest 矩阵；日常提交一律在 commit message 带 [skip ci]。
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'DESIGN_DOCUMENT.md'
+      - 'W*.md'
+      - 'docs/**'
+      - '*.xlsx'
+      - '*.json'
+      - 'scripts/**'
+      - '.github/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'DESIGN_DOCUMENT.md'
+      - 'W*.md'
+      - 'docs/**'
+      - '*.xlsx'
+      - '*.json'
+      - 'scripts/**'
+      - '.github/**'
 
 jobs:
   test:
