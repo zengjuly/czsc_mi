@@ -2,11 +2,9 @@
 //! 由 trunk 构建为 wasm32-unknown-unknown，产物由 mystery-server 托管。
 
 use leptos::prelude::*;
-use leptos_meta::{provide_meta_context, Meta, Stylesheet, Title};
 use serde::{Deserialize, Serialize};
 
 fn main() {
-    provide_meta_context();
     mount_to_body(|| view! { <App/> });
 }
 
@@ -36,10 +34,6 @@ fn App() -> impl IntoView {
     };
 
     view! {
-        <Title text="czsc_mi · Rust Web"/>
-        <Meta name="description" content="czsc_mi 全栈 Rust 重构 M1 (Leptos WASM + Axum)"/>
-        <Stylesheet id="leptos" href="/assets/style.css"/>
-
         <main class="container">
             <header>
                 <h1>"czsc_mi · Rust Web"</h1>
@@ -52,14 +46,16 @@ fn App() -> impl IntoView {
                 <div class="result">
                     {move || match health.get() {
                         Some(h) => view! {
-                            <p><span class="ok">"● 已连接"</span></p>
-                            <ul>
-                                <li>"service: " {h.service.clone()}</li>
-                                <li>"engine: " {h.engine.clone()}</li>
-                                <li>"started_at: " {h.started_at.clone()}</li>
-                            </ul>
-                        }.into_view(),
-                        None => view! { <p class="muted">"尚未连接，点击按钮测试。"</p> }.into_view(),
+                            <div>
+                                <p><span class="ok">"● 已连接"</span></p>
+                                <ul>
+                                    <li>"service: " {h.service.clone()}</li>
+                                    <li>"engine: " {h.engine.clone()}</li>
+                                    <li>"started_at: " {h.started_at.clone()}</li>
+                                </ul>
+                            </div>
+                        }.into_any(),
+                        None => view! { <p class="muted">"尚未连接，点击按钮测试。"</p> }.into_any(),
                     }}
                     {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
                 </div>
@@ -79,7 +75,7 @@ fn App() -> impl IntoView {
     }
 }
 
-async fn request_health(navigator: &web_sys::Navigator) -> Result<Health, String> {
+async fn request_health() -> Result<Health, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 

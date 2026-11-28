@@ -5,13 +5,12 @@
 use axum::{
     extract::State,
     http::StatusCode,
-    response::Html,
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf};
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
 #[derive(Clone)]
@@ -56,10 +55,14 @@ async fn main() {
         .route("/api/series", post(series))
         .with_state(state.clone());
 
+    // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
+    // API 路由在上层优先匹配；其余路径（含 /）由 ServeDir 处理，找不到文件时回退 index.html。
+    let static_files = ServeDir::new(&state.web_dir).fallback(
+        tower_http::services::ServeFile::new(state.web_dir.join("index.html")),
+    );
     let app = Router::new()
         .merge(api)
-        .nest_service("/assets", ServeDir::new(state.web_dir.join("assets")))
-        .fallback(get(index_html).with_state(state))
+        .fallback_service(static_files)
         .layer(CorsLayer::permissive());
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -102,17 +105,4 @@ async fn series(
     let sma = mystery_core::sma(&req.values, req.period);
     let ema = mystery_core::ema(&req.values, req.period);
     Ok(Json(SeriesResp { sma, ema }))
-}
-
-async fn index_html(State(st): State<AppState>) -> Html<String> {
-    let path = st.web_dir.join("index.html");
-    match tokio::fs::read_to_string(&path).await {
-        Ok(html) => Html(html),
-        Err(_) => Html(
-            "<!doctype html><html><body><h1>mystery-server</h1>\
-             <p>WASM 前端未构建或 MYSTERY_WEB_DIR 未指向正确目录。</p>\
-             <p><a href=\"/api/health\">/api/health</a></p></body></html>"
-                .to_string(),
-        ),
-    }
 }
