@@ -628,6 +628,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W206 · 手机端侧边栏改抽屉，点导航后自动收起（rust_web commit 76fc664）
+- 产物：`/workspace/W206_手机端抽屉导航修复与规格校准_交付说明.md`（rust_web commit `76fc664`）
+- 核心：移动端(<760px)侧栏由固定栏改 fixed 抽屉，默认 translateX(-105%) 隐藏；点导航项 set_tab 切页同时 set_drawer_open(false) 自动收起；加汉堡按钮(内容区左上)打开、关闭按钮与遮罩层，点遮罩可关；桌面端样式零变化。
+- 验证：Python Playwright 手机视口 390x844 真机 E2E 7/7 通过（默认隐藏/汉堡打开/遮罩显示/点导航收起/页面切换/点遮罩关闭），截图留证；公网新 wasm+css 200，现有 Streamlit 200 未受影响。
+- 结构：修复动机 / 抽屉实现 / E2E 自测 / 提交推送
+
+
+
 #### W195 · W195 交付说明：czsc_mi 全栈 Rust 重构 M1（严格 Leptos WASM / 方案 C）
 - 产物：`W195_全栈Rust重构M1_LeptosWASM_Axum_交付说明.md`
 - 核心：Cargo.toml / rust-toolchain.toml / .gitignore / README_RUST.md crates/mystery-core    纯计算核心SMA/EMA/MACD + 3 单测，native+wasm 双端
