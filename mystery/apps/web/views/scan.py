@@ -391,6 +391,16 @@ def _wave3_cell(row: dict, key: str):
     return '-' if v is None or v == '' else v
 
 
+def _fin_num(row: dict, key: str):
+    """W188：从 payload.financial 取估值数值（PB/PE/股息率）；缺则 '-'。
+
+    slim 白名单已含 financial（W176）；旧 job 无该键时显示 '-'。
+    """
+    fin = row.get('financial') or {}
+    v = fin.get(key)
+    return v if v is not None else '-'
+
+
 def _yearline_cell(row: dict, key: str):
     """W178：取扫描行内 250 日线战法字段；旧 job 缺字段统一显示 '-'。"""
     y = row.get('yearline_wave') or {}
@@ -652,9 +662,15 @@ def _scan_table_data(rows: list, nav_key: str = "") -> list:
     from mystery.apps.web.auth import make_auth_token
     at_tok = make_auth_token()
     at_qs = f"&at={at_tok}" if at_tok else ""
-    # 所属自选板块：一次加载 tdx 板块快照，逐行反查（与 Excel 报告一致）
+    # 所属自选板块：一次加载 tdx 板块快照，逐行反查（与 Excel 报告一致）。
+    # W188：无 .blk 板块文件的前端机上快照为空，此时回退到 payload 的行业名称
+    # （slim 白名单已含 sector/W176），避免列恒空。
     _boards_snap = _wl.load_tdx_boards()
     for idx, row in enumerate(rows):
+        _board = ('·'.join(_wl.boards_of_symbol(row['symbol'], _boards_snap))
+                  if _boards_snap else '')
+        if not _board:
+            _board = str((row.get('sector') or {}).get('行业名称') or '')
         item = {
             '序号': idx + 1,
             # W76：用户要求「名称在前，代码在后」（与 Excel 汇总/日报同口径）。
@@ -662,13 +678,20 @@ def _scan_table_data(rows: list, nav_key: str = "") -> list:
             '代码': row['symbol'],
             # W84：指数行标记「指数」，与个股区分（位于代码之后，不影响 W76 列序）
             '类型': '指数' if row.get('is_index') else '个股',
-            '所属板块': ('·'.join(_wl.boards_of_symbol(row['symbol'], _boards_snap))
-                        if _boards_snap else ''),
+            '所属板块': _board,
             '评分': row.get('score'),
             '建议': row.get('advice', ''),
             '年线滤网': _sig_flag(row, '年线滤网'),
             '周线锚定': _sig_flag(row, '周线锚定'),
             '5周线': _five_week_cell(row),
+            # W188：每种战法结论复制一份到「5周线」列后，便于横向对比。
+            # ★ 前缀标识速览副本；原结论列保留在右侧，口径一致、只展示不重算。
+            '★主升浪8项': _main_wave_count(row),
+            '★三浪铁律': _wave3_cell(row, 'hard'),
+            '★250六要素': _yearline_six_text(row),
+            '★PB': _fin_num(row, 'PB'),
+            '★PE': _fin_num(row, 'PE'),
+            '★股息率%': _fin_num(row, 'dividend_yield'),
             'MACD30': _macd_state_cell(row, '30m'),
             'MACD60': _macd_state_cell(row, '60m'),
             '破五反五': _sig_flag(row, '破五反五'),
@@ -803,6 +826,60 @@ def paginate_table_data(table_data: list, page: int, page_size: int) -> tuple:
     return table_data[start:start + page_size], total_pages
 
 
+# W188：筛选条——(列名, 展示标签)。值从当前表数据去重生成，空值不进选项。
+# 只列「低基数、可判别」的列，避免 130+ 列全铺开导致 UI 爆炸。
+_TABLE_FILTER_COLS = [
+    ('所属板块', '所属板块'),
+    ('建议', '操作建议'),
+    ('5周线', '5周线'),
+    ('MACD30', 'MACD30'),
+    ('MACD60', 'MACD60'),
+    ('★主升浪8项', '主升浪8项'),
+    ('★三浪铁律', '三浪铁律'),
+    ('★250六要素', '250六要素'),
+]
+
+
+def table_filter_options(table_data: list, columns: list) -> dict:
+    """W188：为筛选下拉生成选项（纯函数）。返回 {列名: [选项...]}，首项为「全部」。"""
+    out: dict = {}
+    for col, _label in columns:
+        vals = set()
+        for r in table_data:
+            v = r.get(col)
+            if v is None or v == '':
+                continue
+            vals.add(str(v))
+        out[col] = ['全部'] + sorted(vals)
+    return out
+
+
+def apply_table_filters(table_data: list, selections: dict,
+                        columns: list, keyword: str = '') -> list:
+    """W188：按筛选条下拉选择 + 关键字过滤表数据（纯函数，不改原数据）。
+
+    - selections: {列名: 选中值}，'全部'/缺省/未知列 → 不过滤。
+    - keyword: 对「名称/代码/所属板块」做大小写不敏感子串匹配。
+    """
+    kw = (keyword or '').strip().lower()
+
+    def _hit(row) -> bool:
+        if kw:
+            hay = ' '.join(str(row.get(c) or '') for c in
+                           ('名称', '代码', '所属板块')).lower()
+            if kw not in hay:
+                return False
+        for col, _label in columns:
+            sel = selections.get(col)
+            if sel in (None, '', '全部'):
+                continue
+            if str(row.get(col) or '') != str(sel):
+                return False
+        return True
+
+    return [r for r in table_data if _hit(r)]
+
+
 def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
                        job_id: int | None = None):
     """扫描结果表格（股票名称可点击进入详情，名称列冻结）+ 加入自选。
@@ -824,8 +901,34 @@ def _render_scan_table(rows: list, key: str = "scan", *, market_ctx=None,
     # 存当前列表到进程级缓存（跨标签页/会话），供详情页恢复导航
     nav_key = _nav_cache_put(rows)
 
-    # 构建表格数据（纯函数字段不变）→ W90 渲染层把详情链接挂到名称列
-    table_data = _name_link_rows(_scan_table_data(rows, nav_key=nav_key))
+    # 构建表格数据（纯函数字段不变）；W188 筛选须在链接化之前基于原始值过滤
+    base_data = _scan_table_data(rows, nav_key=nav_key)
+
+    # W188：表头下方下拉筛选条（每列一个 selectbox + 关键字搜索）。
+    # 筛选只作用于展示，不改变导航/下载/加入自选所用的全量 rows。
+    _opts = table_filter_options(base_data, _TABLE_FILTER_COLS)
+    _sel: dict = {}
+    with st.expander("🔎 表头筛选（按列筛选 / 关键字搜索）", expanded=False):
+        _kw = st.text_input("关键字（名称/代码/板块）", key=f"{key}_flt_kw")
+        _cols = st.columns(4)
+        for _i, (_col, _label) in enumerate(_TABLE_FILTER_COLS):
+            with _cols[_i % 4]:
+                _sel[_col] = st.selectbox(
+                    _label, _opts.get(_col, ['全部']),
+                    key=f"{key}_flt_{_i}")
+        if st.button("清除筛选", key=f"{key}_flt_reset"):
+            for _i in range(len(_TABLE_FILTER_COLS)):
+                st.session_state[f"{key}_flt_{_i}"] = '全部'
+            st.session_state[f"{key}_flt_kw"] = ''
+            st.rerun()
+    filtered = apply_table_filters(base_data, _sel, _TABLE_FILTER_COLS, _kw)
+    st.caption(f"筛选后 {len(filtered)} / {len(base_data)} 只")
+    if not filtered:
+        st.info("当前筛选条件下无匹配标的，请调整筛选或清除。")
+        return
+
+    # W90 渲染层把详情链接挂到名称列（筛选后）
+    table_data = _name_link_rows(filtered)
 
     # W122 P2b：大表分页展示，避免首屏一次性序列化全部行（scan_results 可达 4万+ 行）。
     # 序号列仍是全局编号，导航/下载/加入自选均用全量 rows，不受分页影响。

@@ -1151,6 +1151,44 @@ def _compact_row(t: tuple) -> Dict[str, Any]:
     return d
 
 
+def _backfill_macd_from_state(rows: List[Dict[str, Any]], conn) -> None:
+    """W188：payload 缺 ``macd`` 时（老 job），用 macd_state 表当前状态回填。
+
+    - 该表是分钟 MACD 状态的唯一真相源（minute_macd 定时任务写入），字段与
+      ``_macd_state_cell`` 读取口径一致（``macd[freq]['state']``）。
+    - 只读展示回填：仅补 state/dif/dea/hist/ts，不进评分、不改信号。
+    - 批量一次查（IN），表不存在或无匹配时静默降级（老库兼容）。
+    """
+    need = [r for r in rows if isinstance(r, dict)
+            and not (r.get("macd") or {}).get("30m")
+            and not (r.get("macd") or {}).get("60m")]
+    if not need:
+        return
+    codes = sorted({r.get("symbol") for r in need if r.get("symbol")})
+    if not codes:
+        return
+    try:
+        # 分批，规避 SQLite 变量上限（999）
+        by_code: Dict[str, Dict[str, Any]] = {}
+        for i in range(0, len(codes), 400):
+            chunk = codes[i:i + 400]
+            ph = ",".join("?" for _ in chunk)
+            for code, freq, state, dif, dea, hist, ts in conn.execute(
+                f"SELECT code,freq,state,dif,dea,hist,ts FROM macd_state "
+                f"WHERE code IN ({ph})", chunk):
+                by_code.setdefault(code, {})[freq] = {
+                    "state": state, "dif": dif, "dea": dea,
+                    "hist": hist, "ts": ts}
+    except Exception:  # noqa: BLE001 老库无 macd_state → 静默降级
+        return
+    if not by_code:
+        return
+    for r in need:
+        st = by_code.get(r.get("symbol"))
+        if st:
+            r["macd"] = st
+
+
 def scan_results_of(job_id: int, signal: Optional[str] = None,
                     cfg: Optional[Dict] = None,
                     slim: bool = False) -> List[Dict[str, Any]]:
@@ -1159,7 +1197,14 @@ def scan_results_of(job_id: int, signal: Optional[str] = None,
     W96：``slim=True`` 时按展示白名单裁剪（内存约降 4~5 倍），字段名与嵌套
     结构不变，仅供 Web 大表/诊断使用；Excel 导出等需要完整明细的场景保持
     默认 ``False``。
+
+    W188：``cfg=None`` 时不再用空 cfg（否则全栈机上 ``AnalysisService({})``
+    把 DB 指向 cwd 下的 ``data/mystery_cache.db`` 空库，job 详情读 0 行），
+    改为默认 ``load_config()``——前端 SQL shim 环境下同样被透明重定向，零回归。
     """
+    if cfg is None:
+        from ..config import load_config
+        cfg = load_config()
     svc = AnalysisService(cfg)
     conn = svc.market.db._connect()
     try:
@@ -1174,13 +1219,16 @@ def scan_results_of(job_id: int, signal: Optional[str] = None,
             sql += " AND chip_low=1"
         rows = conn.execute(sql, params).fetchall()
         if slim:
-            return [_compact_row(tuple(r)) for r in rows]
+            out = [_compact_row(tuple(r)) for r in rows]
+            _backfill_macd_from_state(out, conn)
+            return out
         out = []
         for (payload,) in rows:
             try:
                 out.append(json.loads(payload))
             except Exception:
                 continue
+        _backfill_macd_from_state(out, conn)
         return out
     finally:
         conn.close()

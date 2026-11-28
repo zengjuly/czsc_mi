@@ -35,6 +35,13 @@ SUMMARY_COLS = [
     ("price", "最新价"),
     # W177：与 Web 扫描结果表格同口径，汇总页补 5周线 / MACD30 / MACD60
     ("above_5w", "5周线"),
+    # W188：每种战法结论复制一份到「5周线」列后（★速览，与原结论列同口径）
+    ("star_checklist_n", "★主升浪8项"),
+    ("star_w3_hard", "★三浪铁律"),
+    ("star_yl_six", "★250六要素"),
+    ("star_pb", "★PB"),
+    ("star_pe", "★PE"),
+    ("star_div_yield", "★股息率%"),
     ("macd_30", "MACD30"),
     ("macd_60", "MACD60"),
     ("main_wave", "主升浪状态"),
@@ -145,6 +152,12 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
     fin = d.get("financial", {}) or {}
     sec = d.get("sector", {}) or {}
     pr = vap.get("平台范围") or {}
+    # W188：★速览列所需的战法结论（从 payload 只读，不重算；旧 job 缺字段 '-'）
+    _w3s = d.get("wave3") or {}
+    _ylws = d.get("yearline_wave") or {}
+    _six_s = ''.join(('✅' if _ylws.get(k) else '❌')
+                     if isinstance(_ylws.get(k), bool) else '-'
+                     for k in ('平', '粘', '翘', '穿', '踩', '涨')) if _ylws else '-'
     row: Dict[str, Any] = {
         "symbol": d.get("symbol", ""),
         "name": d.get("name") or "未知",
@@ -155,6 +168,14 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
         "price": d.get("price"),
         # W177：5周线 + 30/60 分钟 MACD 状态（只读顶层 payload，与 Web 同口径）
         "above_5w": _five_week_text(d),
+        # W188：★速览副本——每种战法结论复制到 5周线 列后（与原结论列同口径）
+        "star_checklist_n": f"{cl.get('满足数量', 0)}/8" if cl else "-",
+        "star_w3_hard": _w3s.get("hard") or "-",
+        "star_yl_six": _six_s,
+        "star_pb": fin.get("PB") if fin.get("PB") is not None else "-",
+        "star_pe": fin.get("PE") if fin.get("PE") is not None else "-",
+        "star_div_yield": (fin.get("dividend_yield")
+                           if fin.get("dividend_yield") is not None else "-"),
         "macd_30": _macd_state_text(d, "30m"),
         "macd_60": _macd_state_text(d, "60m"),
         "main_wave": main_wave.get("主升浪状态", "-"),
@@ -477,8 +498,13 @@ def _build_buffer(results: List[Dict[str, Any]]) -> "io.BytesIO":
     from mystery.services import watchlist as _wl
     _snap = _wl.load_tdx_boards()
     for r in rows:
-        r["board"] = ("·".join(_wl.boards_of_symbol(r.get("symbol", ""), _snap))
-                      if _snap else "")
+        _board = ("·".join(_wl.boards_of_symbol(r.get("symbol", ""), _snap))
+                  if _snap else "")
+        # W188：无 .blk 板块文件时回退到 payload 行业名称（sector_name）
+        if not _board:
+            _industry = r.get("sector_name")
+            _board = str(_industry) if _industry and _industry != "未知" else ""
+        r["board"] = _board
     df = pd.DataFrame(rows)
     # 固定列顺序：核心列 + 年线条件列 + 详情列（按出现顺序）
     col_order = [k for k, _ in SUMMARY_COLS]
