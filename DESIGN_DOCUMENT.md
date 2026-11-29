@@ -630,6 +630,13 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W214 · P2-a 定时任务管理页（rust_main 29c203b，侧栏全迁移）
+- 产物：`/workspace/W214_P2-a_定时任务管理页_自测与交付.md`
+- 核心：新增 `mystery-server/src/cron.rs`（纯 Rust 复刻 cron_manager.py：entry_id=整行UTF-8 SHA1前12位、parse_crontab 识别env/纯注释/禁用行、valid_schedule、set_enabled 注释/取消注释只改目标行、add_job/remove_job）；API `GET /api/cron/list`（只读）+ `POST /api/cron/toggle|add|remove`（写，write_guard）；前端 `CronView`（任务表+友好名映射+启停/删除二次确认+新增表单，env行过滤）；侧栏 take/skip 11→12，Cron 标记已迁移，待迁移组空时整组隐藏。
+- 验证：cron 单测 3/3（SHA1 job_id 对 Python 金标逐条一致）；Rust vs Python 对 O3 真实 crontab 13 条 job_id 集合一致 + 五字段零差异；写操作闭环 add→toggle→remove 后 crontab 与操作前 diff 零残留；Playwright E2E 17/17（含12项全迁移、待迁移组隐藏、13条任务表、友好名、job_id 12位hex、P0/P1 全回归、移动端侧栏收起、无JS异常）。
+- 边界：写操作真实改 crontab（与原版一致）；job_id 基于整行，启停会变 id（前端刷新拿最新 id）；飞书/CLI/图表/数据治理属 P2 剩余/P3。
+- 里程碑：侧栏 12 项全部迁移完成，待迁移组隐藏。
+
 #### W213 · P1-d 数据维护页八类重建+任务终止（rust_main eb62c4e，P1 收官）
 - 产物：`/workspace/W213_P1-d_数据维护页八类重建与任务终止_自测与交付.md`
 - 核心：新增 `GET /api/rebuild/targets`（8类元数据对齐原版 REBUILD_TARGETS）+ `POST /api/rebuild/start`（write_guard+target白名单+days限界30~2000+systemd-run 拉 `czsc-mi rebuild --target X --bg-task-id`+台账）；前端 `DataOpsView`（快速项indexes/stocks按钮、耗时项6类下拉+天数+跳过股息、后台任务终止复用 /api/task/stop、台账30条）；侧栏 take/skip 10→11，DataOps 移入已迁移组，待迁移仅 Cron。
