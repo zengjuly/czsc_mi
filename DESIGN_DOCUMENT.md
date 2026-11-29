@@ -630,6 +630,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W209 · P0-3 Excel 报告下载（4 sheet / 65+ 列 / MACD 明细，rust_main）
+- 产物：`/workspace/W209_P0-3_Excel报告下载_自测与交付.md`
+- 核心：`GET /api/scan/reports` 扫描 output 目录列出 `扫描报告_job{id}_{date}.xlsx`（返回 url 指向 nginx `/reports/` 直链，已配 Content-Disposition+sendfile，对齐 W189）；前端扫描页「📥 Excel 报告下载」区列出最近 12 份（job#/日期/KB，当前 job 高亮，`<a download>` 直链下载）。架构决策：复用生产 Python 生成的 Excel（openpyxl 4-sheet/185 列/MACD 明细已对齐），Rust 只做下载入口，零新增依赖。报告由后台扫描 `--report` 自动生成。
+- 验证：真实 xlsx openpyxl 复核 4 sheet（汇总/指数/板块/三振诊断）+ 汇总 185 列含 MACD 全套；下载直链 200 / 5.5MB / 正确 xlsx MIME；Playwright E2E 7 项通过 + P0-2 表格 66 列回归 OK。
+- 结构：报告列表 API / 前端下载区 / 规格对齐 / E2E 自测
+
 #### W208 · P0-2 扫描结果全字段 + 名字链接 + 表格冻结（rust_main）
 - 产物：`/workspace/W208_P0-2扫描结果全字段_自测与交付.md`
 - 核心：`mystery-server/src/scan_table.rs` 纯 Rust 复刻原版 `_scan_table_data`/`result_fields`/`turnover_tag`/`bc_resonance`/`accumulation`，单个 payload_json 派生 **66 列**（含 ★速览6列/三浪/250/吸筹/年线7项/主升浪8项），只读字段不重算；`data.rs::scan_payloads()` + `GET /api/scan/table` 返回 `{columns,rows,n}`。前端 ScanView 全量渲染：名称/详情列可点直达个股（跨页 context 自动查询）、序号+名称 CSS 冻结、W188 表头筛选（8列下拉+关键字+清除）、W189 全量排序（13字段升降序）。详情链接口径：原版带 nav_key/at token，Rust SPA 改稳定 `?stock=`。
