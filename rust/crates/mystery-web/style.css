@@ -167,3 +167,19 @@ a.report-link { display: inline-block; padding: 5px 10px; margin: 3px 5px 3px 0;
   background: #fff; color: #059669; border: 1px solid #a7f3d0; border-radius: 14px;
   font-size: 12px; text-decoration: none; }
 a.report-link:hover, a.report-link.sel { background: #d1fae5; color: #065f46; }
+/* P1-d 数据维护页 */
+.ok-tip { color: #059669; background: #ecfdf5; border: 1px solid #a7f3d0;
+  padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+.rebuild-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px; margin: 10px 0; }
+.rebuild-cell { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px;
+  background: #f8fafc; display: flex; flex-direction: column; gap: 6px; }
+.rebuild-cell strong { font-size: 13px; color: #1f2937; }
+.rebuild-cell .muted { font-size: 11px; line-height: 1.4; flex: 1; }
+.rebuild-cell button { align-self: flex-start; padding: 5px 12px; font-size: 12px; }
+.rebuild-slow { display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  margin: 10px 0; padding: 12px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
+.rebuild-slow label { font-size: 13px; color: #374151; }
+.rebuild-slow select, .rebuild-slow input[type=number] { padding: 6px 8px;
+  border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
+.rebuild-slow input[type=number] { width: 90px; }

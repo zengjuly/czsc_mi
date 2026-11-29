@@ -33,8 +33,8 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::System, "🖥️ 系统状态", true),
         (Tab::WatchRules, "🔔 观测条件", true),
         (Tab::Yearline, "📐 250战法参数", true),
+        (Tab::DataOps, "🛠️ 数据维护", true),
         (Tab::Cron, "⏰ 定时任务", false),
-        (Tab::DataOps, "🛠️ 数据维护", false),
     ]
 }
 
@@ -78,7 +78,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(10).map(|(t, label, _)| {
+                    {items.into_iter().take(11).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -91,7 +91,7 @@ fn App() -> impl IntoView {
                 </nav>
                 <div class="nav-caption">"策略与系统（待迁移）"</div>
                 <nav class="side-nav">
-                    {nav_items().into_iter().skip(10).map(|(t, label, _)| {
+                    {nav_items().into_iter().skip(11).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -124,6 +124,7 @@ fn App() -> impl IntoView {
                     Tab::System => view! { <SystemView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
                     Tab::Yearline => view! { <YearlineView/> }.into_any(),
+                    Tab::DataOps => view! { <DataOpsView/> }.into_any(),
                     _ => view! {
                         <section class="card todo-card">
                             <h3>"🚧 该页面尚未迁移"</h3>
@@ -980,6 +981,172 @@ fn YearlineView() -> impl IntoView {
             </table></div>
             <p class="muted">"ⓘ 参数覆盖层（resonance_override.json / MYSTERY_YL_* env）由 CLI 维护；网页只读展示，修改请走 `czsc-mi yearline-wave` 或配置覆盖层。"</p>
             <p class="muted">"回测基准见 W178_250日线主升浪_回测报告.md；生产默认口径见 W178 交付说明。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-d：数据维护（八类重建 + 后台任务终止 + 统一台账）
+// 对齐原版 views/dataops.py；写操作走 /api/rebuild/start 与 /api/task/stop。
+// ===========================================================================
+#[component]
+fn DataOpsView() -> impl IntoView {
+    let (targets, set_targets) = signal::<Vec<Value>>(Vec::new());
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (slow_sel, set_slow_sel) = signal(String::new());
+    let (days, set_days) = signal(String::from("365"));
+    let (skip_div, set_skip_div) = signal(true);
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (busy, set_busy) = signal(false);
+
+    let reload_tasks = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = fetch_json("/api/task/list?limit=30").await {
+                    set_tasks.set(arr_of(&v, "items"));
+                }
+            });
+        }
+    };
+
+    {
+        let reload0 = reload_tasks.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json("/api/rebuild/targets").await {
+                let items = arr_of(&v, "items");
+                if let Some(first) = items.iter().find(|x| jbool(x, "slow")) {
+                    set_slow_sel.set(jstr(first, "target"));
+                }
+                set_targets.set(items);
+            }
+            reload0();
+        });
+    }
+
+    let do_rebuild = move |target: String, d: Option<i64>, sd: bool| {
+        let tlabel = target.clone();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut body = serde_json::json!({"target": tlabel});
+            if let Some(x) = d { body["days"] = serde_json::json!(x); }
+            if sd { body["skip_dividend"] = serde_json::json!(true); }
+            let r = fetch_post("/api/rebuild/start", &body).await;
+            set_busy.set(false);
+            match r {
+                Ok(v) => {
+                    let tid = jstr(&v, "task_id");
+                    set_msg.set(Some((true, format!("已启动重建 {}（任务 {}）", jstr(&v, "label"), tid))));
+                }
+                Err(e) => set_msg.set(Some((false, format!("启动失败：{}", e)))),
+            }
+            reload_tasks();
+        });
+    };
+
+    let on_stop = move |tid: String| {
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"task_id": tid.clone()});
+            match fetch_post("/api/task/stop", &body).await {
+                Ok(_) => set_msg.set(Some((true, format!("已终止任务 {}", tid)))),
+                Err(e) => set_msg.set(Some((false, format!("终止失败：{}", e)))),
+            }
+            reload_tasks();
+        });
+    };
+
+    // 关键：所有数据读取放闭包内，才能随 signal 更新重新渲染（P1-d E2E 曾因一次性 get 全空）。
+    let do_rebuild_quick = do_rebuild.clone();
+    let do_rebuild_slow = do_rebuild.clone();
+
+    view! {
+        <section class="card">
+            <h2>"🛠️ 数据维护（全量重建 / 任务终止）"</h2>
+            <p class="muted">"每项以独立进程执行并写入任务台账，页面刷新/重启不影响；耗时项建议收盘后运行，进度见下方任务台账。"</p>
+            {move || msg.get().map(|(ok, m)| view! {
+                <p class=if ok { "ok-tip" } else { "bad" }>{m}</p>
+            })}
+            {move || if busy.get() { view! { <p class="muted">"正在提交…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+
+            <h3>"🔁 全量重建 · 快速项"</h3>
+            <div class="rebuild-grid">
+                {move || targets.get().into_iter().filter(|t| !jbool(t, "slow")).map(|t| {
+                    let label = jstr(&t, "label");
+                    let desc = jstr(&t, "desc");
+                    let c = jstr(&t, "target");
+                    let f = do_rebuild_quick.clone();
+                    view! { <div class="rebuild-cell">
+                        <div><strong>{label}</strong></div>
+                        <div class="muted">{desc}</div>
+                        <button on:click=move |_| f(c.clone(), None, false)>"重建"</button>
+                    </div> }
+                }).collect::<Vec<_>>()}
+            </div>
+
+            <h3>"⚠️ 全量重建 · 耗时项（建议收盘后）"</h3>
+            <div class="rebuild-slow">
+                <label>"目标 "</label>
+                <select on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    set_slow_sel.set(v);
+                }>
+                    {move || targets.get().into_iter().filter(|t| jbool(t, "slow")).map(|t| {
+                        let val = jstr(&t, "target");
+                        let lab = jstr(&t, "label");
+                        let v2 = val.clone();
+                        view! { <option value=val selected=move || slow_sel.get() == v2>{lab}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <label>" 重灌天数 "</label>
+                <input type="number" min="30" max="2000" value=days
+                    on:input=move |ev| set_days.set(event_target_value(&ev)) />
+                {move || if slow_sel.get() == "financial" {
+                    view! { <label><input type="checkbox" prop:checked=skip_div.get()
+                        on:change=move |ev| set_skip_div.set(event_target_checked(&ev)) /> "跳过逐票股息（快）"</label> }.into_any()
+                } else { view! { <span></span> }.into_any() }}
+                <button class="danger" on:click=move |_| {
+                    let sel = slow_sel.get();
+                    let is_fin = sel == "financial";
+                    let dd = if sel == "daily" || sel == "weekly" || sel == "monthly" {
+                        days.get().parse::<i64>().ok().filter(|d| (30..=2000).contains(d))
+                    } else { None };
+                    do_rebuild_slow(sel, dd, is_fin && skip_div.get());
+                }>"⚠️ 开始重建"</button>
+            </div>
+
+            <h3>"⏹ 后台任务管理"</h3>
+            {move || {
+                let running: Vec<Value> = tasks.get().into_iter().filter(|t| jstr(t, "status") == "running").collect();
+                if running.is_empty() {
+                    view! { <p class="muted">"当前无运行中的后台任务。"</p> }.into_any()
+                } else {
+                    view! { <div class="table-wrap"><table class="grid">
+                        <tr><th>"任务ID"</th><th>"标签"</th><th>"进度"</th><th>"阶段"</th><th>"操作"</th></tr>
+                        {running.into_iter().map(|r| {
+                            let tid = jstr(&r, "id");
+                            let tid2 = tid.clone();
+                            let f = on_stop.clone();
+                            view! { <tr>
+                                <td>{tid}</td><td>{jstr(&r, "label")}</td>
+                                <td>{format!("{}/{}", jf64(&r,"done") as i64, jf64(&r,"total") as i64)}</td>
+                                <td>{jstr(&r, "stage")}</td>
+                                <td><button class="danger" on:click=move |_| f(tid2.clone())>"🛑 终止"</button></td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
+                    </table></div> }.into_any()
+                }
+            }}
+
+            <h3>"任务台账（最近 30 条）"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"任务ID"</th><th>"标签"</th><th>"状态"</th><th>"进度"</th><th>"结果数"</th><th>"更新"</th></tr>
+                {move || tasks.get().into_iter().map(|t| view! { <tr>
+                    <td>{jstr(&t,"id")}</td><td>{jstr(&t,"label")}</td><td>{jstr(&t,"status")}</td>
+                    <td>{format!("{}/{}", jf64(&t,"done") as i64, jf64(&t,"total") as i64)}</td>
+                    <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
         </section>
     }
 }

@@ -112,6 +112,9 @@ async fn main() {
         .route("/api/task/start", post(task_start_handler))
         .route("/api/task/stop", post(task_stop_handler))
         .route("/api/task/list", get(task_list_handler))
+        // P1-d：数据维护（八类重建，写操作受 MYSTERY_WRITE_ENABLED 保护）
+        .route("/api/rebuild/targets", get(rebuild_targets_handler))
+        .route("/api/rebuild/start", post(rebuild_start_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -628,6 +631,128 @@ async fn stock_detail_handler(
 // M3c：后台任务编排（写操作，受 MYSTERY_WRITE_ENABLED 保护）
 // 底层仍调用现有 Python CLI（systemd-run --user），不重写扫描引擎。
 // ===========================================================================
+
+// ===========================================================================
+// P1-d：数据维护 —— 八类重建（对齐 Python data_rebuild.REBUILD_TARGETS）
+// ===========================================================================
+/// (target, label, desc, slow, after_close) — 顺序与 Python 一致。
+const REBUILD_TARGETS: &[(&str, &str, &str, bool, bool)] = &[
+    ("indexes",   "大盘指数日K", "8 只宽基指数日K（上证/深成/创业板等）强制重拉", false, false),
+    ("stocks",    "个股证券列表", "刷新全市场证券主数据缓存（tickers-list）", false, false),
+    ("sectors",   "板块成分+K线", "全量板块成分股与板块指数日K", true, false),
+    ("daily",     "个股日K", "全市场个股日K强制全量重灌（耗时长）", true, false),
+    ("weekly",    "个股周K", "全市场个股周K强制全量重灌", true, false),
+    ("monthly",   "个股月K", "全市场个股月K强制全量重灌", true, false),
+    ("min30",     "30分钟K（含60m）", "自选股 30m K 全量重建 + 60m 聚合重建", true, false),
+    ("financial", "财务估值(PE/PB/股息)", "全市场 PE/PB/股息率批量重算写库（建议收盘后）", true, true),
+];
+
+/// 只读：返回八类重建目标元数据（供前端分组渲染）。
+async fn rebuild_targets_handler() -> Result<Json<Value>, StatusCode> {
+    let items: Vec<Value> = REBUILD_TARGETS.iter().map(|(t, label, desc, slow, after)| {
+        json!({"target": t, "label": label, "desc": desc, "slow": slow, "after_close": after})
+    }).collect();
+    Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
+}
+
+#[derive(Debug, Deserialize)]
+struct RebuildStartReq {
+    target: String,
+    #[serde(default)]
+    days: Option<i64>,
+    #[serde(default)]
+    skip_dividend: bool,
+}
+
+/// 写操作：校验 target 后拉起独立 `czsc-mi rebuild --target X` CLI 进程 + 台账。
+async fn rebuild_start_handler(
+    State(st): State<AppState>,
+    Json(req): Json<RebuildStartReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    let meta = REBUILD_TARGETS.iter().find(|(t, _, _, _, _)| *t == req.target);
+    let (_, label, _, _, _) = match meta {
+        Some(m) => *m,
+        None => return Err(StatusCode::BAD_REQUEST),
+    };
+    // target 已白名单校验；days 限界对齐原版 Web（30..2000）
+    let days = match req.days {
+        Some(d) if (30..=2000).contains(&d) => Some(d),
+        Some(_) => return Err(StatusCode::BAD_REQUEST),
+        None => None,
+    };
+    let task_id = data::new_task_id();
+    let label = format!("重建·{}", label);
+    let ts = data::local_iso_now();
+    let scan_type = format!("rebuild:{}", req.target);
+
+    st.sql.log_task_start(&task_id, &label, &scan_type, &ts).await
+        .map_err(|e| { eprintln!("[rebuild/start ledger] {}", e); StatusCode::BAD_GATEWAY })?;
+
+    let cli = st.cli_path.clone();
+    let dbp = st.db_path.clone();
+    let log_dir = st.log_dir.clone();
+    let tid = task_id.clone();
+    let target = req.target.clone();
+    let skip_div = req.skip_dividend;
+    let launch = tokio::task::spawn_blocking(move || {
+        launch_rebuild(&cli, &dbp, &log_dir, &tid, &target, days, skip_div)
+    }).await.map_err(|e| { eprintln!("[rebuild/start join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+
+    if let Err(e) = &launch {
+        eprintln!("[rebuild/start launch] {}", e);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(Json(json!({
+        "ok": true, "task_id": task_id, "target": req.target, "label": label,
+        "launched_at": ts, "detail": launch.unwrap(),
+    })))
+}
+
+/// systemd-run 拉起 `czsc-mi rebuild --target X --bg-task-id id`。
+fn launch_rebuild(
+    cli: &str, dbp: &str, log_dir: &PathBuf, task_id: &str,
+    target: &str, days: Option<i64>, skip_dividend: bool,
+) -> Result<Value, String> {
+    use std::process::Command;
+    let unit = format!("czsc-mi-scan-{}", task_id);
+    let log_file = log_dir.join(format!("rebuild_{}_{}.log", target, task_id));
+    let mut inner = format!(
+        "exec {} rebuild --target {} --bg-task-id {}",
+        shell_quote(cli), shell_quote(target), shell_quote(task_id)
+    );
+    if let Some(d) = days { inner.push_str(&format!(" --days {}", d)); }
+    if target == "financial" && skip_dividend { inner.push_str(" --skip-dividend"); }
+    inner.push_str(&format!(" >> {} 2>&1", shell_quote(&log_file.to_string_lossy())));
+
+    let mut cmd = Command::new("systemd-run");
+    cmd.arg("--user")
+        .arg(format!("--unit={}", unit))
+        .arg("--collect")
+        .arg(format!("--setenv=MYSTERY_DB_PATH={}", dbp))
+        .arg(format!("--property=WorkingDirectory={}", std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/stock/czsc_mi")).to_string_lossy()))
+        .arg("/bin/bash").arg("-c").arg(&inner);
+    for key in ["MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() { cmd.arg(format!("--setenv={}={}", key, v)); }
+        }
+    }
+    if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
+        let uid = libc_getuid();
+        cmd.arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{}", uid));
+    }
+    let out = cmd.output().map_err(|e| format!("spawn systemd-run: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("systemd-run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(json!({
+        "mode": "systemd-run", "unit": unit,
+        "log": log_file.to_string_lossy(),
+        "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    }))
+}
 
 #[derive(Debug, Deserialize)]
 struct TaskStartReq {
