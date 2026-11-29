@@ -630,6 +630,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W217 · 缠论交互图复用原版 czsc plot_html（rust_main 6643070，收官后对齐增强）
+- 产物：`/workspace/W217_缠论交互图复用原版czsc_plot_html_自测与交付.md`
+- 背景：W216 如实标注的最后一处功能降级——原版 plotly 缠论交互图（日/周/月）未用 Rust 重绘，Rust 仅结构文本降级；本批补齐，达成真正全对齐。
+- 方案（同源复用，不重算）：原版 `CzscAdapter.plot_html()` 已能生成自包含 plotly HTML（K线+MA+分型/笔/中枢盒，失败降级 lightweight），原版 Web 每天即此链路；Rust server 进程本身是 ubuntu 用户（db 可写），在 spawn_blocking 里 fork 生产 venv python 内联脚本 `AnalysisService.market.fetch_bars → CzscAdapter.plot_html` 取 stdout HTML，`HOME=/tmp` 绕开 czsc 缓存权限，无需改原版代码/提权。
+- 后端：`AppState.venv_python`（CLI 同目录推导，`MYSTERY_VENV_PYTHON` 可覆盖）；`GET /api/stock/chan-image?symbol=&freq=` 返回 text/html；symbol 白名单（字母数字+至多一个点 5~12 字符）、freq 白名单(1d/1w/1M) 非法 400；sys.argv 传参防注入。
+- 前端：`StockFullView` 缠论区加「📈 缠论交互图」按钮，展开 iframe 指向 chan-image，日/周/月切换自动重载、可收起；结构文本/中枢表保留作降级对照。
+- 验证：后端/前端编译通过；单测 2/2（白名单）；API 实测 600872.SH→200/text-html/236KB/2s，非法参数 400；图表结构含 candlestick+11 scatter+8 rect(中枢盒)+bar+table，与原版同源；公网 HTTPS 200；Playwright E2E 24/24（API6+按钮/iframe/src/加载/收起+P3八区+6页回归+移动端+无JS异常）。
+- 边界：图由原版 czsc 生成、plotly.js 走 CDN；首次约 2s、每次请求重算（未加缓存，避免盘后 K 线代际不一致）。至此 W216 标注的最后一处功能降级已补齐。
+
 #### W216 · P3 个股完整明细 + 数据治理核对（rust_main e45e01d，分批迁移收官）
 - 产物：`/workspace/W216_P3_个股完整明细与数据治理核对_自测与交付.md`
 - 数据治理结论：W185(盘中日K污染防护)/W186(PE/PB补齐)/W187(估值股息率)均为扫描链/数据层逻辑，随 launch_scan 复用的原版 czsc-mi CLI 继承；payload 已含 dividend_yield/dividend_per_share/PE/PB，验证 W187 生效；Rust 不重写避免双份处理。
