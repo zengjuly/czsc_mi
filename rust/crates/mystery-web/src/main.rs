@@ -315,6 +315,8 @@ fn ScanView() -> impl IntoView {
     let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
     let (sort_idx, set_sort_idx) = signal::<usize>(0);   // 默认按评分
     let (sort_desc, set_sort_desc) = signal::<bool>(true);
+    // P0-3：可用 Excel 报告列表
+    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
 
     // 派生：筛选 + 排序（对全部原始行，跨页生效）
     let recompute = move || {
@@ -371,6 +373,13 @@ fn ScanView() -> impl IntoView {
         let _ = cols; // 保留列元数据的响应式依赖
         set_shown.set(out);
     };
+
+    // P0-3：加载可用报告列表
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/scan/reports").await {
+            set_reports.set(arr_of(&v, "items"));
+        }
+    });
 
     let load_jobs = move || {
         set_err.set(None);
@@ -448,6 +457,32 @@ fn ScanView() -> impl IntoView {
                             on:click=move |_| on_sig(k.clone())>{lab}</button> }
                     }).collect::<Vec<_>>()
                 }}
+            </div>
+            // P0-3：Excel 报告下载（4 sheet / 65+ 列 / MACD 明细，点击直链下载）
+            <div class="report-bar">
+                <strong>"📥 Excel 报告下载"</strong>
+                <span class="muted">"（4 sheet：汇总/指数/板块/三振诊断，含 MACD 明细）"</span>
+                <div class="chip-list">
+                    {move || {
+                        let rpts = reports.get();
+                        if rpts.is_empty() {
+                            view! { <span class="muted">"暂无已生成报告（扫描完成后自动生成）"</span> }.into_any()
+                        } else {
+                            view! { <span class="chip-list">
+                                {rpts.into_iter().take(12).map(|r| {
+                                    let url = r.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let jid = r.get("job_id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                                    let date = r.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let kb = r.get("size_kb").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                                    let label = format!("job#{} {} ({}KB) ↗", jid, date, kb);
+                                    let active = job_id.get() == jid;
+                                    view! { <a class=if active { "chip sel report-link" } else { "chip report-link" }
+                                        href=url download>{label}</a> }
+                                }).collect::<Vec<_>>()}
+                            </span> }.into_any()
+                        }
+                    }}
+                </div>
             </div>
             // W188 筛选条 + W189 排序控件
             <div class="filter-bar">

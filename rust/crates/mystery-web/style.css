@@ -158,3 +158,12 @@ td.detail-col button.name-link { color: #059669; }
 .filter-bar button { padding: 6px 10px; font-size: 12px; }
 .col-filter { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #6b7280; }
 .col-filter select { padding: 4px 6px; max-width: 130px; }
+/* P0-3 Excel 报告下载条 */
+.report-bar { margin: 12px 0; padding: 10px 12px; background: #f8fafc;
+  border: 1px solid #e5e7eb; border-radius: 8px; }
+.report-bar strong { font-size: 13px; color: #1f2937; }
+.report-bar .chip-list { margin-top: 8px; }
+a.report-link { display: inline-block; padding: 5px 10px; margin: 3px 5px 3px 0;
+  background: #fff; color: #059669; border: 1px solid #a7f3d0; border-radius: 14px;
+  font-size: 12px; text-decoration: none; }
+a.report-link:hover, a.report-link.sel { background: #d1fae5; color: #065f46; }

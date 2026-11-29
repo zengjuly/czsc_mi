@@ -94,6 +94,7 @@ async fn main() {
         .route("/api/scan/jobs", get(scan_jobs_handler))
         .route("/api/scan/results", get(scan_results_handler))
         .route("/api/scan/table", get(scan_table_handler))
+        .route("/api/scan/reports", get(scan_reports_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
@@ -272,6 +273,44 @@ async fn scan_results_handler(
 
 #[derive(Debug, Deserialize)]
 struct ScanPayloadQuery { job_id: i64, symbol: String }
+
+/// 百分号编码（UTF-8 字节），用于中文文件名下载链接。
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/' | b'?' | b'&' | b'=') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// P0-3：列出生产 output 目录的扫描报告 Excel（复用 Python 生成的 4-sheet/65+ 列文件）。
+/// 返回 {items:[{name, job_id, date, size_kb, url}], n}；url 指向 nginx /reports/ 静态直链。
+async fn scan_reports_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let out_dir = std::path::Path::new("/home/ubuntu/stock/output");
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(out_dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            // 扫描报告_job{id}_{yyyymmdd}.xlsx
+            if !name.starts_with("扫描报告_job") || !name.ends_with(".xlsx") { continue; }
+            let rest = name.trim_start_matches("扫描报告_job");
+            let job_id = rest.split('_').next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+            let date_part = rest.split('_').nth(1).unwrap_or("").trim_end_matches(".xlsx").to_string();
+            let size_kb = ent.metadata().map(|m| m.len() / 1024).unwrap_or(0);
+            let url = format!("/reports/{}", pct_encode(&name));
+            items.push(json!({"name": name, "job_id": job_id, "date": date_part,
+                              "size_kb": size_kb, "url": url}));
+        }
+    }
+    items.sort_by(|a, b| b.get("date").and_then(|v| v.as_str()).cmp(&a.get("date").and_then(|v| v.as_str())));
+    let n = items.len();
+    let _ = &st;
+    Ok(Json(json!({"ok": true, "n": n, "items": items})))
+}
 
 /// P0-2：扫描结果展示表（全 ~66 列派生，对齐原版 _scan_table_data）。
 /// 返回 {columns:[{name,type}], rows:[[...]], n}；前端据此渲染冻结/链接/筛选/排序。
