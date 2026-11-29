@@ -17,6 +17,7 @@ mod analysis;
 mod data;
 mod pinyin;
 mod scan_table;
+mod resonance;
 
 use data::SqlClient;
 
@@ -319,19 +320,33 @@ async fn scan_table_handler(
 ) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     if q.job_id <= 0 || q.n == 0 || q.n > 3000 { return Err(StatusCode::BAD_REQUEST); }
-    let sig = match q.signal.as_str() {
+    // P1-a：W193/W99 为 payload 层门闩筛选，不能用 SQL 标量表列
+    let adv = match q.signal.as_str() {
+        "all_but_market" | "market_mismatch" => Some(q.signal.as_str()),
+        _ => None,
+    };
+    let sql_sig = match q.signal.as_str() {
         "true_resonance" | "vap_atr" | "chip_low" => Some(q.signal.as_str()),
         _ => None,
     };
-    let rs = st.sql.scan_payloads(q.job_id, sig, q.min_score, q.n).await
+    // 高级筛选需拉全量再过滤（不受 SQL LIMIT 过早截断）
+    let fetch_n = if adv.is_some() { 20000 } else { q.n };
+    let rs = st.sql.scan_payloads(q.job_id, sql_sig, q.min_score, fetch_n).await
         .map_err(|e| { eprintln!("[scan/table] {}", e); StatusCode::BAD_GATEWAY })?;
     let items = rs.as_items();
-    let rows: Vec<Value> = items.iter().enumerate().filter_map(|(i, item)| {
-        // as_items() 把 payload_json 解析后放在同名键下；取出真正的 payload 对象
+    let rows: Vec<Value> = items.iter().filter_map(|item| {
         let payload = item.get("payload_json")?;
+        let keep = match adv {
+            Some("all_but_market") => resonance::all_but_market(payload),
+            Some("market_mismatch") => resonance::only_market_mismatch(payload),
+            _ => true,
+        };
+        if !keep { return None; }
+        Some(payload.clone())
+    }).enumerate().take(q.n).map(|(i, payload)| {
         let board = payload.get("sector").and_then(|s| s.get("行业名称"))
             .and_then(|v| v.as_str()).unwrap_or("");
-        Some(Value::Array(scan_table::build_row(payload, i + 1, board)))
+        Value::Array(scan_table::build_row(&payload, i + 1, board))
     }).collect();
     Ok(Json(json!({
         "ok": true, "job_id": q.job_id, "n": rows.len(),

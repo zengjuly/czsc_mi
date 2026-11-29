@@ -27,8 +27,8 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::Stock, "📈 个股分析", true),
         (Tab::Watch, "⭐ 自选股", true),
         (Tab::Scan, "🔍 全市场扫描", true),
+        (Tab::Resonance, "🎯 真三振池", true),
         (Tab::Sector, "🏭 板块钻取", true),
-        (Tab::Resonance, "🎯 真三振池", false),
         (Tab::System, "🖥️ 系统状态", false),
         (Tab::SectorStrength, "📋 板块强度表", false),
         (Tab::Cron, "⏰ 定时任务", false),
@@ -76,7 +76,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(5).map(|(t, label, _)| {
+                    {items.into_iter().take(6).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -89,7 +89,7 @@ fn App() -> impl IntoView {
                 </nav>
                 <div class="nav-caption">"策略与系统（待迁移）"</div>
                 <nav class="side-nav">
-                    {nav_items().into_iter().skip(5).map(|(t, label, _)| {
+                    {nav_items().into_iter().skip(6).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -114,6 +114,7 @@ fn App() -> impl IntoView {
                 {move || match tab.get() {
                     Tab::Indices => view! { <IndicesView/> }.into_any(),
                     Tab::Scan => view! { <ScanView/> }.into_any(),
+                    Tab::Resonance => view! { <ResonanceView/> }.into_any(),
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::Watch => view! { <WatchView/> }.into_any(),
                     Tab::Stock => view! { <StockView/> }.into_any(),
@@ -449,7 +450,8 @@ fn ScanView() -> impl IntoView {
             <div class="chip-list">
                 {move || {
                     let opts = [("全部", ""), ("真三振", "true_resonance"),
-                        ("VAP-ATR突破", "vap_atr"), ("筹码低位", "chip_low")];
+                        ("VAP-ATR突破", "vap_atr"), ("筹码低位", "chip_low"),
+                        ("除大盘外全满足", "all_but_market"), ("仅大盘不匹配", "market_mismatch")];
                     opts.into_iter().map(|(lab, key)| {
                         let sel = sig_filter.get() == key;
                         let k = key.to_string();
@@ -700,6 +702,67 @@ fn load_table(job_id: i64, sig: String,
             Err(e) => set_err.set(Some(e)),
         }
     });
+}
+
+// ===========================================================================
+// P1-a：真三振池（对齐原版 view_true_resonance，最近一次扫描 true_resonance）
+// ===========================================================================
+#[component]
+fn ResonanceView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (job, set_job) = signal::<i64>(0);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let jid = match fetch_json("/api/scan/jobs?n=1").await {
+            Ok(v) => arr_of(&v, "items").first()
+                .and_then(|x| x.get("id")).and_then(|x| x.as_f64()).unwrap_or(0.0) as i64,
+            Err(e) => { set_err.set(Some(e)); 0 }
+        };
+        if jid <= 0 { return; }
+        set_job.set(jid);
+        let url = format!("/api/scan/table?job_id={}&signal=true_resonance&n=3000", jid);
+        match fetch_json(&url).await {
+            Ok(v) => set_rows.set(arr_of(&v, "rows").into_iter().filter_map(|r| r.as_array().cloned()).collect()),
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"真三振池（最近一次全市场扫描）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"来自 scan job #" {job} " · 共 " {move || rows.get().len()} " 只真三振（六门闩全过；点名称进详情）"</p>
+            <p class="muted">"快捷筛选见「全市场扫描」页：除大盘外全满足(W193) / 仅大盘不匹配(W99)"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>
+                    <th class="pin pin-0">"序号"</th><th class="pin pin-1">"名称"</th>
+                    <th>"代码"</th><th>"评分"</th><th>"建议"</th><th>"日期"</th><th>"★三浪铁律"</th><th>"真三振"</th>
+                </tr>
+                {move || rows.get().into_iter().map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    let ctx2 = ctx;
+                    let name = row.get(NAME_COL).map(cell_text).unwrap_or_default();
+                    let score = row.get(5).map(cell_text).unwrap_or_default();
+                    let advice = row.get(6).map(cell_text).unwrap_or_default();
+                    let date = row.get(25).map(cell_text).unwrap_or_default();
+                    let hard = row.get(11).map(cell_text).unwrap_or_default();
+                    let code_cell = code.clone();
+                    view! { <tr>
+                        <td class="pin pin-0">{cell_text(row.get(0).unwrap_or(&Value::Null))}</td>
+                        <td class="pin pin-1"><button class="name-link" on:click=move |_| {
+                            if let Some(cx) = ctx2 { cx.goto_stock.set(code.clone()); cx.set_tab.set(Tab::Stock); }
+                        }>{name}</button></td>
+                        <td>{code_cell}</td><td>{score}</td><td>{advice}</td><td>{date}</td><td>{hard}</td><td>"✅"</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            {move || if rows.get().is_empty() { Some(view! { <p class="muted">"最近一次扫描无真三振标的（可调宽共振口径后重扫）。"</p> }) } else { None }}
+        </section>
+    }
 }
 
 // ===========================================================================
