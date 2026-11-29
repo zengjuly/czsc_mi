@@ -215,3 +215,14 @@ details li { margin: 2px 0; }
 @media (max-width: 720px) {
   .chan-chart-wrap iframe.chan-chart { height: 520px; }
 }
+/* W218 运行时配置覆盖层表单 */
+.cfg-group { margin: 12px 0; border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px 12px; }
+.cfg-group > summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.cfg-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px 16px; margin: 12px 0; }
+.cfg-field { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.cfg-field span { color: #555; }
+.cfg-field input, .cfg-field select { padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 5px; font-size: 13px; }
+.cfg-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.cfg-actions button { padding: 7px 16px; border-radius: 6px; cursor: pointer; }
+.cfg-actions button.primary { background: #2563eb; color: #fff; border: none; }
+.cfg-actions button:disabled { opacity: .5; cursor: not-allowed; }

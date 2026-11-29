@@ -38,6 +38,10 @@ struct AppState {
     db_path: String,
     /// 后台扫描日志目录。
     log_dir: PathBuf,
+    /// W218：原版 Python 项目根目录（config_panel 脚本 import mystery 用）。
+    repo_dir: PathBuf,
+    /// W218：config_panel 桥接脚本路径。
+    config_script: PathBuf,
 }
 
 impl AppState {
@@ -87,6 +91,11 @@ async fn main() {
         .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
     let log_dir = PathBuf::from(std::env::var("MYSTERY_LOG_DIR")
         .unwrap_or_else(|_| format!("{}/.local/state/czsc-mi", std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into()))));
+    // W218：原版项目根 + config_panel 脚本（可 env 覆盖，默认生产绝对路径）。
+    let repo_dir = PathBuf::from(std::env::var("MYSTERY_REPO_DIR")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi".to_string()));
+    let config_script = PathBuf::from(std::env::var("MYSTERY_CONFIG_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/config_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -96,6 +105,8 @@ async fn main() {
         venv_python,
         db_path,
         log_dir,
+        repo_dir,
+        config_script,
     };
 
     let api = Router::new()
@@ -139,6 +150,10 @@ async fn main() {
         .route("/api/stock/full", get(stock_full_handler))
         // W217：缠论交互图（复用原版 CzscAdapter.plot_html 生成自包含 HTML）
         .route("/api/stock/chan-image", get(chan_image_handler))
+        // W218：运行时配置覆盖层网页读写（5组，复用原版函数原子写）
+        .route("/api/config/overview", get(config_overview_handler))
+        .route("/api/config/save", post(config_save_handler))
+        .route("/api/config/reset", post(config_reset_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -1184,5 +1199,109 @@ mod chan_image_tests {
         assert!(!valid_chan_freq("1D"));
         assert!(!valid_chan_freq("1d;drop"));
         assert!(!valid_chan_freq(""));
+    }
+}
+
+// ===========================================================================
+// W218：运行时配置覆盖层网页读写（5 组）—— 复用原版函数，口径零偏差。
+// 桥接脚本 scripts/config_panel.py 调用原版 runtime_settings/analyze 的
+// *_options_display / save_*_override / clear_*_override；Rust 只做白名单分发、
+// write_guard 保护、备份目录注入。字段元数据由原版单一来源驱动，前端据此渲染。
+// ===========================================================================
+
+/// group 白名单：仅允许原版 5 组配置覆盖层。
+fn valid_config_group(g: &str) -> bool {
+    matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline")
+}
+
+/// 调用 config_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
+/// cwd = 原版项目根（import mystery 可用）；HOME=/tmp 绕开 czsc 缓存权限。
+fn run_config_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.config_script)
+        .args(args)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .output()
+        .map_err(|e| { eprintln!("[config-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if !out.status.success() {
+        eprintln!("[config-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(raw.trim())
+        .map_err(|e| { eprintln!("[config-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        eprintln!("[config-script biz] {}", v.get("error").and_then(|e| e.as_str()).unwrap_or(""));
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(v)
+}
+
+/// 只读：聚合 5 组配置的 fields/display/defaults/exists。
+async fn config_overview_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let v = tokio::task::spawn_blocking(move || run_config_script(&st, &["overview"]))
+        .await.map_err(|e| { eprintln!("[config/overview join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigSaveReq {
+    group: String,
+    opts: Value,
+}
+
+/// 写：保存某组配置（原版原子写），写前备份到 log_dir/config_backups。
+async fn config_save_handler(
+    State(st): State<AppState>, Json(req): Json<ConfigSaveReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if !valid_config_group(&req.group) || !req.opts.is_object() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let backup_dir = st.log_dir.join("config_backups").to_string_lossy().to_string();
+    let opts_str = req.opts.to_string();
+    let group = req.group.clone();
+    let st2 = st.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        run_config_script(&st2, &["save", &group, &opts_str, &backup_dir])
+    }).await.map_err(|e| { eprintln!("[config/save join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigResetReq { group: String }
+
+/// 写：一键还原某组配置（删除覆盖层），写前备份。
+async fn config_reset_handler(
+    State(st): State<AppState>, Json(req): Json<ConfigResetReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if !valid_config_group(&req.group) { return Err(StatusCode::BAD_REQUEST); }
+    let backup_dir = st.log_dir.join("config_backups").to_string_lossy().to_string();
+    let group = req.group.clone();
+    let st2 = st.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        run_config_script(&st2, &["reset", &group, &backup_dir])
+    }).await.map_err(|e| { eprintln!("[config/reset join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[cfg(test)]
+mod config_group_tests {
+    use super::*;
+    #[test]
+    fn group_whitelist() {
+        assert!(valid_config_group("resonance"));
+        assert!(valid_config_group("wave3"));
+        assert!(valid_config_group("candle"));
+        assert!(valid_config_group("sector"));
+        assert!(valid_config_group("yearline"));
+        assert!(!valid_config_group(""));
+        assert!(!valid_config_group("resonance;rm"));
+        assert!(!valid_config_group("../evil"));
+        assert!(!valid_config_group("RESONANCE"));
     }
 }

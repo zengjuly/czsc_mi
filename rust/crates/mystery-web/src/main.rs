@@ -878,6 +878,184 @@ fn SystemView() -> impl IntoView {
                 </tr> }).collect::<Vec<_>>()}
             </table></div>
         </section>
+        <ConfigPanelView/>
+    }
+}
+
+// ===========================================================================
+// W218：运行时配置覆盖层（对齐原版 system.py 四组表单 + yearline_view 参数页）
+// 字段元数据/默认值/生效值由原版单一来源驱动（/api/config/overview）；
+// 保存/还原写操作受 write_guard 保护，后端复用原版原子写并留备份。
+// ===========================================================================
+#[component]
+fn ConfigPanelView() -> impl IntoView {
+    let (ov, set_ov) = signal::<Value>(serde_json::json!({}));
+    let (edits, set_edits) = signal::<Value>(serde_json::json!({}));
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (busy, set_busy) = signal(false);
+
+    // 用 display 值初始化编辑态（深拷贝 value）。
+    let load = move || {
+        let set_ov2 = set_ov;
+        let set_edits2 = set_edits;
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/config/overview").await {
+                Ok(v) => {
+                    let data = v.get("data").cloned().unwrap_or(serde_json::json!({}));
+                    let mut e = serde_json::json!({});
+                    if let Some(m) = data.as_object() {
+                        for (g, gv) in m {
+                            let d = gv.get("display").cloned().unwrap_or(serde_json::json!({}));
+                            e[g] = d;
+                        }
+                    }
+                    set_edits2.set(e);
+                    set_ov2.set(data);
+                }
+                Err(err) => set_msg.set(Some((false, format!("读取配置失败：{}", err)))),
+            }
+        });
+    };
+    load();
+
+    // 更新某组某字段的编辑值。
+    let set_field = move |group: String, key: String, val: String| {
+        set_edits.update(|e| {
+            if e.get(group.clone()).is_none() { e[group.clone()] = serde_json::json!({}); }
+            e[group][key] = serde_json::Value::String(val);
+        });
+    };
+
+    let group_names = vec![
+        ("resonance", "⚙️ 三振共振口径（W74）"),
+        ("wave3", "🌊 三浪扫描参数（W76/W75）"),
+        ("candle", "🕯️ K线形态配置（W82）"),
+        ("sector", "🏭 行业板块关注（W85）"),
+        ("yearline", "📐 250日线主升浪参数（W178）"),
+    ];
+
+    let post_action = move |url: &str, body: Value, tip: String| {
+        let url = url.to_string();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(&url, &body).await {
+                Ok(_) => set_msg.set(Some((true, tip))),
+                Err(e) => set_msg.set(Some((false, format!("操作失败：{}", e)))),
+            }
+            set_busy.set(false);
+            // 重新拉取配置；load 闭包已在上方定义，这里内联重读
+            match fetch_json("/api/config/overview").await {
+                Ok(v) => {
+                    let data = v.get("data").cloned().unwrap_or(serde_json::json!({}));
+                    let mut e = serde_json::json!({});
+                    if let Some(m) = data.as_object() {
+                        for (g, gv) in m {
+                            e[g] = gv.get("display").cloned().unwrap_or(serde_json::json!({}));
+                        }
+                    }
+                    set_edits.set(e);
+                    set_ov.set(data);
+                }
+                Err(_) => {}
+            }
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⚙️ 运行时配置（网页可改 + 一键还原）"</h2>
+            <p class="muted">"下列参数由原版同一套配置驱动，保存后立即热生效（下次分析/扫描即用新口径）；「一键还原」恢复生产默认。所有写操作自动备份覆盖层。"</p>
+            {move || msg.get().map(|(ok, m)| view! { <p class=if ok {"ok"} else {"bad"}>{m}</p> })}
+            {move || if busy.get() { view! { <p class="muted">"处理中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+            {move || {
+              let ov_snap = ov.get();
+              group_names.iter().map(|(gkey, gtitle)| {
+                let gkey = (*gkey).to_string();
+                let gtitle = (*gtitle).to_string();
+                let gkey_s = gkey.clone();
+                let gkey_r = gkey.clone();
+                let ov_g = ov_snap.get(gkey.clone()).cloned().unwrap_or(serde_json::json!({}));
+                let exists = ov_g.get("exists").and_then(|b| b.as_bool()).unwrap_or(false);
+                let fields = ov_g.get("fields").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+                let display = ov_g.get("display").cloned().unwrap_or(serde_json::json!({}));
+                let defaults = ov_g.get("defaults").cloned().unwrap_or(serde_json::json!({}));
+                let set_field = set_field.clone();
+                let post_action = post_action.clone();
+
+                view! {
+                    <details class="cfg-group">
+                        <summary>
+                            {gtitle} " " {if exists { "✅ 已自定义" } else { "默认" }}
+                        </summary>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>"参数"</th><th>"当前生效"</th><th>"生产默认"</th></tr>
+                            {fields.iter().map(|f| {
+                                let key = f.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let label = f.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let cur = display.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                let def = defaults.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                view! { <tr><td>{label}</td><td>{cur}</td><td>{def}</td></tr> }
+                            }).collect::<Vec<_>>()}
+                        </table></div>
+                        <div class="cfg-form">
+                            {fields.iter().map(|f| {
+                                let key = f.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let label = f.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let kind = f.get(2).and_then(|x| x.as_str()).unwrap_or("text").to_string();
+                                let extra = f.get(3).cloned().unwrap_or(serde_json::json!([]));
+                                let cur = display.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                let gk = gkey_s.clone();
+                                let kk = key.clone();
+                                let init = cur.clone();
+                                let input = match kind.as_str() {
+                                    "select" => {
+                                        let opts = extra.as_array().cloned().unwrap_or_default();
+                                        view! { <select prop:value=init.clone() on:change=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            set_field(gk.clone(), kk.clone(), v);
+                                        }>
+                                            {opts.into_iter().map(|o| {
+                                                let val = o.as_str().unwrap_or("").to_string();
+                                                view! { <option value=val.clone()>{val.clone()}</option> }
+                                            }).collect::<Vec<_>>()}
+                                        </select> }.into_any()
+                                    },
+                                    "number" => {
+                                        let mn = extra.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                        let mx = extra.get(1).and_then(|x| x.as_f64()).unwrap_or(100000.0);
+                                        let step = extra.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0);
+                                        view! { <input type="number" prop:value=init.clone() min=mn max=mx step=step on:input=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            set_field(gk.clone(), kk.clone(), v);
+                                        } /> }.into_any()
+                                    },
+                                    _ => view! { <input type="text" prop:value=init.clone() on:input=move |ev| {
+                                        let v = event_target_value(&ev);
+                                        set_field(gk.clone(), kk.clone(), v);
+                                    } /> }.into_any(),
+                                };
+                                view! { <label class="cfg-field"><span>{label}</span>{input}</label> }
+                            }).collect::<Vec<_>>()}
+                        </div>
+                        <div class="cfg-actions">
+                            <button class="primary" disabled=move || busy.get() on:click=move |_| {
+                                let body = serde_json::json!({"group": gkey_s.clone(), "opts": edits.get().get(gkey_s.clone()).cloned().unwrap_or(serde_json::json!({}))});
+                                let tip = format!("已保存「{}」并热生效", gkey_s.clone());
+                                post_action("/api/config/save", body, tip);
+                            }>"💾 保存配置"</button>
+                            <button disabled=move || busy.get() on:click=move |_| {
+                                if !web_sys::window().and_then(|w| w.confirm_with_message("确认一键还原到生产默认？（当前配置会自动备份）").ok()).unwrap_or(false) { return; }
+                                let body = serde_json::json!({"group": gkey_r.clone()});
+                                let tip = format!("「{}」已还原到生产默认", gkey_r.clone());
+                                post_action("/api/config/reset", body, tip);
+                            }>"♻ 一键还原默认"</button>
+                        </div>
+                    </details>
+                }
+              }).collect::<Vec<_>>()
+            }}
+        </section>
     }
 }
 
