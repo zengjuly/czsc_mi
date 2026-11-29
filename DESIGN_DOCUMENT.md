@@ -630,6 +630,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W213 · P1-d 数据维护页八类重建+任务终止（rust_main eb62c4e，P1 收官）
+- 产物：`/workspace/W213_P1-d_数据维护页八类重建与任务终止_自测与交付.md`
+- 核心：新增 `GET /api/rebuild/targets`（8类元数据对齐原版 REBUILD_TARGETS）+ `POST /api/rebuild/start`（write_guard+target白名单+days限界30~2000+systemd-run 拉 `czsc-mi rebuild --target X --bg-task-id`+台账）；前端 `DataOpsView`（快速项indexes/stocks按钮、耗时项6类下拉+天数+跳过股息、后台任务终止复用 /api/task/stop、台账30条）；侧栏 take/skip 10→11，DataOps 移入已迁移组，待迁移仅 Cron。
+- 边界：八类重建是真实写操作（与原版一致，耗时项建议收盘后）；Cron 归 P2；飞书/CLI/图表/数据治理属 P2-P3。
+- 验证：后端+前端 release 编译通过；安全校验非法 target/days/task_id 均 400；写操作 E2E 触发 indexes 重建 task c3f25591 → systemd-run 独立 unit → 台账 status=done 1/1、日志「8拉齐/0失败 elapsed7.82s」；Playwright E2E 17/17（含8类目标、target集合对齐、台账13行、P0/P1 回归、移动端侧栏收起、无JS异常）。
+- 排障：初版 view! 外一次性 targets.get() 致数据全空(12/17)，改为闭包内读取随 signal 重渲染(17/17)。
+- P1 收官：W210 真三振池 / W211 板块强度 / W212 三页只读 / W213 数据维护——W204 六个缺失页全部迁移完成。
+
 #### W212 · P1-c 系统状态/观测条件/250战法参数三页只读迁移（rust_main 177ef5b）
 - 产物：`/workspace/W212_P1-c_系统状态观测条件250参数_自测与交付.md`
 - 核心：新增 `GET /api/system/status`（14项运行配置，guard_sql 保护，库内K线最新日取 MAX(date)）；前端 `SystemView`（配置表+任务台账12条）/`WatchRulesView`（观测条件4条规则+点行展开 conditions/targets/reason）/`YearlineView`（W178 口径 250战法8项默认参数只读）；侧栏 take/skip 由 7 扩到 10，System/WatchRules/Yearline 移入已迁移组，待迁移组仅 Cron/DataOps。
