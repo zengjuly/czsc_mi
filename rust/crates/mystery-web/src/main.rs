@@ -123,7 +123,7 @@ fn App() -> impl IntoView {
                     Tab::Resonance => view! { <ResonanceView/> }.into_any(),
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
-                    Tab::Watch => view! { <WatchView/> }.into_any(),
+                    Tab::Watch => view! { <><WatchlistTierView/><WatchView/></> }.into_any(),
                     Tab::Stock => view! { <StockView/> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
@@ -1278,6 +1278,117 @@ fn CronView() -> impl IntoView {
                 <button class="danger" on:click=on_add>"新增"</button>
             </div>
             <p class="muted">"⚠️ 写操作会真实修改当前用户 crontab；新增/删除不可自动回滚，请谨慎。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P2-b：自选股分级（W192）——自选股列表 + 级别设置（五档：持仓/P1/P2/P3/P9）
+// 读 /api/watchlist/items；写复用 CLI /api/watchlist/priority。
+// ===========================================================================
+#[component]
+fn WatchlistTierView() -> impl IntoView {
+    let (items, set_items) = signal::<Vec<Value>>(Vec::new());
+    let (sel, set_sel) = signal::<Vec<String>>(Vec::new());
+    let (level, set_level) = signal(String::from("1"));
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (filter, set_filter) = signal(String::from("all"));
+    let (busy, set_busy) = signal(false);
+
+    let reload = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_json("/api/watchlist/items").await {
+                    Ok(v) => set_items.set(arr_of(&v, "items")),
+                    Err(e) => set_msg.set(Some((false, format!("读取失败：{}", e)))),
+                }
+            });
+        }
+    };
+    let reload0 = reload.clone();
+    wasm_bindgen_futures::spawn_local(async move { reload0(); });
+
+    let toggle_sel = move |code: String| {
+        let mut cur = sel.get();
+        if let Some(i) = cur.iter().position(|x| x == &code) { cur.remove(i); }
+        else { cur.push(code); }
+        set_sel.set(cur);
+    };
+    let on_apply = move |_| {
+        let codes = sel.get();
+        if codes.is_empty() {
+            set_msg.set(Some((false, "请先勾选股票".into())));
+            return;
+        }
+        let lv = level.get().parse::<i64>().unwrap_or(9);
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"priority": lv, "codes": codes});
+            let r = fetch_post("/api/watchlist/priority", &body).await;
+            set_busy.set(false);
+            match r {
+                Ok(_) => { set_msg.set(Some((true, format!("已应用级别 {} 到选中股票", lv)))); set_sel.set(Vec::new()); }
+                Err(e) => set_msg.set(Some((false, format!("设置失败：{}", e)))),
+            }
+            reload();
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⭐ 自选股分级（W192 五档通知）"</h2>
+            <p class="muted">"持仓恒为最高挡；优先级 1/2/3 从高到低，9 为默认。盘中 MACD 通知按五档分组推送。"</p>
+            {move || msg.get().map(|(ok, m)| view! { <p class=if ok { "ok-tip" } else { "bad" }>{m}</p> })}
+            <div class="tier-filter">
+                {move || {
+                    let all = items.get();
+                    let f = filter.get();
+                    ["held", "P1", "P2", "P3", "P9"].iter().map(|t| {
+                        let tv = t.to_string();
+                        let cnt = all.iter().filter(|x| jstr(x, "tier") == *t).count();
+                        let sel_cls = if f == *t { "chip sel" } else { "chip" };
+                        view! { <button class=sel_cls on:click=move |_| set_filter.set(tv.clone())>{format!("{} {}", t, cnt)}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+                <button class=move || if filter.get() == "all" { "chip sel" } else { "chip" }
+                    on:click=move |_| set_filter.set("all".to_string())>"全部"</button>
+            </div>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
+                {move || {
+                    let f = filter.get();
+                    items.get().into_iter().filter(|x| f == "all" || jstr(x, "tier") == f).map(|x| {
+                        let code = jstr(&x, "symbol");
+                        let code2 = code.clone();
+                        let code3 = code.clone();
+                        let tv = jstr(&x, "tier");
+                        view! { <tr>
+                            <td><input type="checkbox" prop:checked=move || sel.get().contains(&code3)
+                                on:change=move |_| toggle_sel(code2.clone()) /></td>
+                            <td>{code}</td>
+                            <td>{jstr(&x, "name")}</td>
+                            <td>{jstr(&x, "source")}</td>
+                            <td>{jstr(&x, "board")}</td>
+                            <td>{if jbool(&x, "held") { "✅" } else { "—" }}</td>
+                            <td>{jf64(&x, "priority") as i64}</td>
+                            <td><span class="tier-badge">{tv}</span></td>
+                        </tr> }
+                    }).collect::<Vec<_>>()
+                }}
+            </table></div>
+            <p class="muted">"共 " {move || items.get().len()} " 只自选股；已选 " {move || sel.get().len()} " 只"</p>
+            <div class="cron-add">
+                <label>"应用级别到选中 "</label>
+                <select on:change=move |ev| set_level.set(event_target_value(&ev))>
+                    <option value="1" selected>"优先级1（最高）"</option>
+                    <option value="2">"优先级2"</option>
+                    <option value="3">"优先级3"</option>
+                    <option value="9">"默认9"</option>
+                </select>
+                <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
+            </div>
+            <p class="muted">"⚠️ 持仓股恒为最高挡（held），级别字段仅记录；设置经原版 CLI 执行，与原版通知分组完全一致。"</p>
         </section>
     }
 }

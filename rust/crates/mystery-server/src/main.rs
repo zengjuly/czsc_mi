@@ -19,6 +19,7 @@ mod pinyin;
 mod scan_table;
 mod resonance;
 mod cron;
+mod watchlist;
 
 use data::SqlClient;
 
@@ -121,6 +122,9 @@ async fn main() {
         .route("/api/cron/toggle", post(cron_toggle_handler))
         .route("/api/cron/add", post(cron_add_handler))
         .route("/api/cron/remove", post(cron_remove_handler))
+        // P2-b：自选股分级（W192）
+        .route("/api/watchlist/items", get(watchlist_items_handler))
+        .route("/api/watchlist/priority", post(watchlist_priority_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -809,6 +813,36 @@ async fn cron_remove_handler(
     let changed = cron::remove_job(&req.job_id)
         .map_err(|e| { eprintln!("[cron/remove] {}", e); StatusCode::BAD_GATEWAY })?;
     Ok(Json(json!({"ok": true, "job_id": req.job_id, "changed": changed})))
+}
+
+// ===========================================================================
+// P2-b：自选股分级 handlers（对齐 Python watchlist tier_of / set_priority）
+// ===========================================================================
+/// 只读：自选股条目（含 priority/tier，对齐 W192 五档）。
+async fn watchlist_items_handler(State(_st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let items = watchlist::list_items()
+        .map_err(|e| { eprintln!("[watchlist/items] {}", e); StatusCode::BAD_GATEWAY })?;
+    let n = items.len();
+    Ok(Json(json!({"ok": true, "n": n, "items": items})))
+}
+
+#[derive(Debug, Deserialize)]
+struct WatchlistPriorityReq { priority: i64, codes: Vec<String> }
+
+/// 写：复用原版 CLI `czsc-mi watchlist priority`（不直接改 json）。
+async fn watchlist_priority_handler(
+    State(st): State<AppState>, Json(req): Json<WatchlistPriorityReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    let cli = st.cli_path.clone();
+    let priority = req.priority;
+    let codes = req.codes.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        watchlist::set_priority(&cli, priority, &codes)
+    }).await.map_err(|e| { eprintln!("[watchlist/priority join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let v = result.map_err(|e| { eprintln!("[watchlist/priority] {}", e); StatusCode::BAD_REQUEST })?;
+    Ok(Json(v))
 }
 
 #[derive(Debug, Deserialize)]

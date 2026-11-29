@@ -194,3 +194,10 @@ td.cron-ops button { padding: 3px 8px; font-size: 11px; margin-right: 4px; }
   border-radius: 6px; font-size: 12px; }
 .cron-add input[placeholder="0 9 * * 1-5 或 @daily"] { width: 170px; }
 .cron-add input[placeholder="/bin/bash /path/to/script.sh"] { width: 260px; }
+/* P2-b 自选股分级页 */
+.tier-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+button.chip { padding: 4px 10px; font-size: 11px; border: 1px solid #d1d5db;
+  background: #fff; border-radius: 14px; cursor: pointer; }
+button.chip.sel { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+span.tier-badge { display: inline-block; padding: 2px 8px; font-size: 11px;
+  border-radius: 10px; background: #f3f4f6; color: #374151; }
