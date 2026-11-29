@@ -1973,6 +1973,19 @@ fn DataOpsView() -> impl IntoView {
         }
     };
 
+    // W227：重建任务自动轮询（每 2 秒），实时刷新进度（对齐 SystemView 3 秒轮询口径）。
+    // 重建是长任务，无轮询则页面静止看不到进度；闭包 forget 常驻，页面卸载由浏览器回收。
+    {
+        let poller = reload_tasks.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || poller())
+            as Box<dyn FnMut()>);
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(), 2_000);
+        }
+        cb.forget();
+    }
+
     {
         let reload0 = reload_tasks.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -2093,7 +2106,7 @@ fn DataOpsView() -> impl IntoView {
                             let f = on_stop.clone();
                             view! { <tr>
                                 <td>{tid}</td><td>{jstr(&r, "label")}</td>
-                                <td>{format!("{}/{}", jf64(&r,"done") as i64, jf64(&r,"total") as i64)}</td>
+                                <td>{task_progress(jf64(&r,"done"), jf64(&r,"total"))}</td>
                                 <td>{jstr(&r, "stage")}</td>
                                 <td><button class="danger" on:click=move |_| f(tid2.clone())>"🛑 终止"</button></td>
                             </tr> }
@@ -2107,7 +2120,7 @@ fn DataOpsView() -> impl IntoView {
                 <tr><th>"任务ID"</th><th>"标签"</th><th>"状态"</th><th>"进度"</th><th>"结果数"</th><th>"更新"</th></tr>
                 {move || tasks.get().into_iter().map(|t| view! { <tr>
                     <td>{jstr(&t,"id")}</td><td>{jstr(&t,"label")}</td><td>{jstr(&t,"status")}</td>
-                    <td>{format!("{}/{}", jf64(&t,"done") as i64, jf64(&t,"total") as i64)}</td>
+                    <td>{task_progress(jf64(&t,"done"), jf64(&t,"total"))}</td>
                     <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
                 </tr> }).collect::<Vec<_>>()}
             </table></div>
@@ -2416,6 +2429,8 @@ fn StockFullView() -> impl IntoView {
     let (loading, set_loading) = signal(false);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
     let (show_chart, set_show_chart) = signal(false);
+    // W227：缠论图强制刷新（重建数据后手动更新，绕过 5 分钟缓存）
+    let (chan_refresh, set_chan_refresh) = signal(false);
     // W222：个股评论（原版个股详情页底部区块，增删改查）
     let (comments, set_comments) = signal::<Vec<Value>>(Vec::new());
     let (cmt_text, set_cmt_text) = signal(String::new());
@@ -2577,14 +2592,21 @@ fn StockFullView() -> impl IntoView {
                                         on:click=move |_| set_show_chart.update(|v| *v = !*v)>
                                         {if show_chart.get() {"📈 收起交互图"} else {"📈 缠论交互图（czsc 原版同源）"}}
                                     </button>
+                                    {move || if show_chart.get() {
+                                        Some(view! { <button class="chip"
+                                            on:click=move |_| set_chan_refresh.update(|v| *v = !*v)>"🔄 刷新图"</button> })
+                                    } else { None }}
                                 </div>
                                 {move || if show_chart.get() {
                                     let sym = jstr(&full.get().unwrap_or(Value::Null), "symbol");
                                     let fq = freq.get();
-                                    let src = format!("/api/stock/chan-image?symbol={}&freq={}", urlencode(&sym), urlencode(&fq));
+                                    let refresh_on = chan_refresh.get();
+                                    let rf = if refresh_on { "&refresh=1" } else { "" };
+                                    let nonce = if refresh_on { 1 } else { 0 };
+                                    let src = format!("/api/stock/chan-image?symbol={}&freq={}{}&_t={}", urlencode(&sym), urlencode(&fq), rf, nonce);
                                     view! { <div class="chan-chart-wrap">
                                         <iframe class="chan-chart" src=src title="缠论交互图"></iframe>
-                                        <p class="muted">"图由原版 czsc plot_html 生成（K线/均线/分型/笔/中枢盒），与原版个股页同源；首次生成约数秒。"</p>
+                                        <p class="muted">"图由原版 czsc plot_html 生成（K线/均线/分型/笔/中枢盒），与原版个股页同源；已本地化 plotly 并缓存，重复打开秒开，重建数据后点「刷新图」更新。"</p>
                                     </div> }.into_any()
                                 } else { view! { <span></span> }.into_any() }}
                                 <p><strong>{f.clone()}</strong>{"：分型 "} {jf64(&chan_node,"n_fx") as i64}" 笔 " {bis.len()}" 中枢 " {zss.len()}" 最新笔 " {jstr(&chan_node,"last_bi_dir")}" 背驰 " {jstr(&chan_node,"divergence")}" 买卖点 " {jstr(&chan_node,"bs_flag")}</p>
@@ -3365,6 +3387,42 @@ fn StockView() -> impl IntoView {
     // P0-1 首字母联想：输入即搜，下拉候选，点选填入并查询
     let (suggests, set_suggests) = signal::<Vec<Value>>(Vec::new());
     let (show_suggest, set_show_suggest) = signal(false);
+    // W227：标的类型 + 实时技术分析（个股/指数/板块统一分析入口）
+    let (kind, set_kind) = signal(String::from("stock"));
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (ana_loading, set_ana_loading) = signal(false);
+
+    // W227：代码类型识别。板块=6位数字(可带.TI后缀)；指数=sh./sz. + 0/3/9 开头指数段；
+    // 其余按个股。与后端 indices/sectors 口径对齐。
+    fn detect_kind(c: &str) -> &'static str {
+        let base = c.trim().split('.').next().unwrap_or("");
+        let lower = c.trim().to_ascii_lowercase();
+        // 板块：纯 6 位数字（881155 / 881155.TI）
+        if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) { return "sector"; }
+        // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
+        if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
+            return "index";
+        }
+        "stock"
+    }
+
+    // W227：统一查询——按类型抓技术分析（板块走 /api/sector/analysis，其余走 /api/analysis）
+    let fetch_analysis = move |c: String, k: String| {
+        set_analysis.set(None);
+        set_ana_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = if k == "sector" {
+                format!("/api/sector/analysis?code={}&n=300", urlencode(&c))
+            } else {
+                format!("/api/analysis?code={}&bars=300", urlencode(&c))
+            };
+            match fetch_json(&url).await {
+                Ok(v) => set_analysis.set(v.get("data").cloned()),
+                Err(_) => set_analysis.set(None),
+            }
+            set_ana_loading.set(false);
+        });
+    };
 
     let do_query = move |c: String| {
         if c.is_empty() { return; }
@@ -3372,11 +3430,18 @@ fn StockView() -> impl IntoView {
         set_detail.set(None);
         set_code.set(c.clone());
         set_show_suggest.set(false);
+        let k = detect_kind(&c).to_string();
+        set_kind.set(k.clone());
+        let fa = fetch_analysis.clone();
+        fa(c.clone(), k.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/stock/detail?code={}", urlencode(&c));
-            match fetch_json(&url).await {
-                Ok(v) => set_detail.set(Some(v)),
-                Err(e) => set_err.set(Some(e)),
+            // 个股走财务详情；指数/板块无财务表，仅技术分析
+            if k == "stock" {
+                let url = format!("/api/stock/detail?code={}", urlencode(&c));
+                match fetch_json(&url).await {
+                    Ok(v) => set_detail.set(Some(v)),
+                    Err(e) => set_err.set(Some(e)),
+                }
             }
         });
     };
@@ -3387,6 +3452,7 @@ fn StockView() -> impl IntoView {
     };
     {
         let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
+        let fa = fetch_analysis.clone();
         create_effect(move |_| {
             let c = goto.map(|g| g.get()).unwrap_or_default();
             if c.is_empty() { return; }
@@ -3394,11 +3460,17 @@ fn StockView() -> impl IntoView {
             set_detail.set(None);
             set_code.set(c.clone());
             set_show_suggest.set(false);
+            let k = detect_kind(&c).to_string();
+            set_kind.set(k.clone());
+            fa(c.clone(), k.clone());
+            let cc = c.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let url = format!("/api/stock/detail?code={}", urlencode(&c));
-                match fetch_json(&url).await {
-                    Ok(v) => set_detail.set(Some(v)),
-                    Err(e) => set_err.set(Some(e)),
+                if k == "stock" {
+                    let url = format!("/api/stock/detail?code={}", urlencode(&cc));
+                    match fetch_json(&url).await {
+                        Ok(v) => set_detail.set(Some(v)),
+                        Err(e) => set_err.set(Some(e)),
+                    }
                 }
             });
         });
@@ -3413,7 +3485,8 @@ fn StockView() -> impl IntoView {
         }
         set_show_suggest.set(true);
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            // W227：统一搜索（个股+指数+板块），对齐原版全标的联想
+            let url = format!("/api/search/all?q={}&limit=10", urlencode(v.trim()));
             if let Ok(res) = fetch_json(&url).await {
                 set_suggests.set(arr_of(&res, "items"));
             }
@@ -3421,10 +3494,10 @@ fn StockView() -> impl IntoView {
     };
     view! {
         <section class="card">
-            <h2>"个股详情（财务 / 行业 / 板块 / 分钟MACD）"</h2>
-            <p class="muted">"支持拼音首字母：输入 gzmt 找贵州茅台、bd 找波导股份、tcl 找 TCL科技"</p>
+            <h2>"标的分析（个股 / 大盘指数 / 板块）"</h2>
+            <p class="muted">"支持个股、大盘指数、行业板块统一分析；拼音首字母联想：gzmt 找贵州茅台、hs300 找沪深300、yx 找银行板块"</p>
             <div class="search-box">
-                <input type="text" placeholder="代码 / 名称 / 首字母，如 600519、茅台、gzmt"
+                <input type="text" placeholder="代码 / 名称 / 首字母，如 600519、sh.000001、881155.TI、gzmt"
                     prop:value=code on:input=on_input />
                 <button on:click=on_query>"查询"</button>
                 {move || if show_suggest.get() && !suggests.get().is_empty() {
@@ -3433,7 +3506,11 @@ fn StockView() -> impl IntoView {
                         {suggests.get().into_iter().map(|s| {
                             let nm = jstr(&s, "name");
                             let cd = jstr(&s, "code");
-                            let label = format!("{}（{}） · {}", nm, cd, jstr(&s, "initials"));
+                            let kd = jstr(&s, "kind");
+                            let tag = match kd.as_str() {
+                                "index" => "指数", "sector" => "板块", _ => "股票",
+                            };
+                            let label = format!("[{}] {}（{}） · {}", tag, nm, cd, jstr(&s, "initials"));
                             let f = pick;
                             view! { <button class="suggest-item" on:click=move |_| f(cd.clone())>{label}</button> }
                         }).collect_view()}
@@ -3441,6 +3518,22 @@ fn StockView() -> impl IntoView {
                 } else { None }}
             </div>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            // W227：三类标的统一技术分析展示（个股/指数/板块同源 analyze_daily 口径）
+            {move || if !code.get().is_empty() {
+                let kd = kind.get();
+                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
+                Some(view! { <div class="analysis-box">
+                    <h3>{format!("实时技术分析（{}）", tag)}</h3>
+                    {move || if ana_loading.get() {
+                        view! { <p class="muted">"计算中…"</p> }.into_any()
+                    } else {
+                        match analysis.get() {
+                            Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                            None => view! { <p class="muted">"该标的暂无技术分析数据（K 线不足或代码未识别）。"</p> }.into_any(),
+                        }
+                    }}
+                </div> })
+            } else { None }}
             {move || match detail.get() {
                 Some(v) => {
                     let fin = v.get("financial").cloned().unwrap_or(Value::Null);
@@ -3499,7 +3592,7 @@ fn StockView() -> impl IntoView {
                         </div>
                     }.into_any()
                 }
-                None => view! { <p class="muted">"输入代码查询个股详情。"</p> }.into_any(),
+                None => view! { <p class="muted">"输入代码查询；个股额外展示财务 / 行业 / 分钟MACD，指数与板块展示实时技术分析。"</p> }.into_any(),
             }}
         </section>
     }
@@ -3511,6 +3604,22 @@ fn StockView() -> impl IntoView {
 fn jstr(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string()
 }
+/// W227：任务进度条（done/total → 百分比 + 可视化条）。
+/// total<=0 时显示等待态（启动初期 total 可能为 0）。
+fn task_progress(done: f64, total: f64) -> impl IntoView {
+    let d = done.max(0.0) as i64;
+    let t = total.max(0.0) as i64;
+    if t <= 0 {
+        view! { <span class="task-prog"><span class="task-prog-txt">"等待中…"</span></span> }.into_any()
+    } else {
+        let pct = ((done / total) * 100.0).clamp(0.0, 100.0);
+        view! { <span class="task-prog">
+            <span class="task-prog-bar"><span class="task-prog-fill" style=format!("width:{:.1}%", pct)></span></span>
+            <span class="task-prog-txt">{format!("{}/{} ({:.0}%)", d, t, pct)}</span>
+        </span> }.into_any()
+    }
+}
+
 /// W225：字符串数组元素直接取值（jstr 读空 key 会返回「—」）。
 fn vstr(v: &Value) -> String {
     match v {

@@ -3,8 +3,9 @@
 //! 环境变量：MYSTERY_RUST_PORT（默认 18620）、MYSTERY_WEB_DIR（前端静态目录）。
 
 use axum::{
+    body::Body,
     extract::{Query, State},
-    http::StatusCode,
+    http::{header, Response, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -143,6 +144,8 @@ async fn main() {
 
     let api = Router::new()
         .route("/api/health", get(health))
+        // W227：本地 plotly.js（缠论图去外网 CDN，消除用户端 15s 卡顿；随源码部署不受 trunk 清空影响）
+        .route("/api/plotly.js", get(plotly_js_handler))
         .route("/api/series", post(series))
         .route("/api/indices", get(indices))
         .route("/api/analysis", get(analysis_handler))
@@ -168,6 +171,7 @@ async fn main() {
         .route("/api/watch/detail", get(watch_detail_handler))
         .route("/api/stock/detail", get(stock_detail_handler))
         .route("/api/stock/search", get(stock_search_handler))
+        .route("/api/search/all", get(unified_search_handler))
         // M3c：后台任务编排（写操作，受 MYSTERY_WRITE_ENABLED 保护）
         .route("/api/task/start", post(task_start_handler))
         .route("/api/task/stop", post(task_stop_handler))
@@ -300,6 +304,15 @@ async fn indices(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> 
         order.iter().position(|x| *x == c).unwrap_or(99)
     });
     Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
+}
+
+/// W227：8 只宽基指数代码→中文名（对齐原版 MAJOR_INDEXES，供 indices/unified search 共用）。
+fn major_index_names() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("sh.000001", "上证指数"), ("sz.399001", "深证成指"), ("sz.399006", "创业板指"),
+        ("sh.000300", "沪深300"), ("sh.000016", "上证50"), ("sh.000905", "中证500"),
+        ("sh.000688", "科创50"), ("sh.000852", "中证1000"),
+    ]
 }
 
 /// 单标的实时分析（真实 K 线 + mystery-core 计算）。
@@ -959,6 +972,85 @@ async fn stock_search_handler(
     Ok(Json(json!({"ok": true, "q": kw, "n": n, "items": hits})))
 }
 
+/// W227：统一标的分析搜索（个股 + 大盘指数 + 板块，带 kind 标注）。
+/// 复用原版候选源：stock_candidates / indices(白名单) / sectors；首字母联想口径对齐各单搜接口。
+async fn unified_search_handler(
+    State(st): State<AppState>, Query(q): Query<StockSearchQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    if !st.sql.enabled() { return Err(StatusCode::SERVICE_UNAVAILABLE); }
+    let kw = q.q.trim();
+    if kw.is_empty() { return Ok(Json(json!({"ok": true, "n": 0, "items": []}))); }
+    let kw_up = kw.to_ascii_uppercase();
+    let kw_low = kw.to_ascii_lowercase();
+    let limit = q.limit.max(1).min(100);
+
+    static STOCK_CACHE: OnceLock<Vec<(String, String, String)>> = OnceLock::new();
+    let stocks = match STOCK_CACHE.get() {
+        Some(v) => v,
+        None => {
+            let rs = st.sql.stock_candidates().await.map_err(|e| {
+                eprintln!("[unified/search stock] {}", e); StatusCode::BAD_GATEWAY
+            })?;
+            let mut v = Vec::with_capacity(rs.rows.len());
+            for r in &rs.rows {
+                let code = rs.str_at(r, "code").unwrap_or_default();
+                let name = rs.str_at(r, "name").unwrap_or_default();
+                if code.is_empty() || name.is_empty() { continue; }
+                let py = pinyin::initials(&name);
+                v.push((code, name, py));
+            }
+            let _ = STOCK_CACHE.set(v);
+            STOCK_CACHE.get().unwrap()
+        }
+    };
+
+    let mut hits: Vec<Value> = Vec::new();
+    // 个股（代码/名称/首字母）
+    for (code, name, py) in stocks.iter() {
+        if code.to_ascii_uppercase().contains(&kw_up)
+            || name.to_ascii_uppercase().contains(&kw_up)
+            || py.contains(&kw_up) {
+            hits.push(json!({"code": code, "name": name, "initials": py, "kind": "stock"}));
+        }
+    }
+    // 大盘指数（8 只白名单）
+    for (code, name) in major_index_names() {
+        let py = pinyin::initials(name);
+        if code.to_ascii_uppercase().contains(&kw_up)
+            || name.to_ascii_uppercase().contains(&kw_up)
+            || py.contains(&kw_up) {
+            hits.push(json!({"code": code, "name": name, "initials": py, "kind": "index"}));
+        }
+    }
+    // 板块（sector_meta，仅行业/概念活跃项）
+    if let Ok(rs) = st.sql.sectors().await {
+        for r in &rs.rows {
+            let name = rs.str_at(r, "sector_name").unwrap_or_default();
+            let code = rs.str_at(r, "sector_code").unwrap_or_default();
+            if name.is_empty() || code.is_empty() { continue; }
+            let py = pinyin::initials(&name);
+            if name.to_ascii_lowercase().contains(&kw_low)
+                || code.to_ascii_lowercase().contains(&kw_low)
+                || py.contains(&kw_up) {
+                hits.push(json!({"code": code, "name": name, "initials": py, "kind": "sector"}));
+            }
+        }
+    }
+    // 排序：精确匹配 > 前缀 > 包含；指数/板块优先展示（分类更明确）
+    hits.sort_by_key(|v| {
+        let name = v["name"].as_str().unwrap_or("");
+        let code = v["code"].as_str().unwrap_or("");
+        let py = v["initials"].as_str().unwrap_or("");
+        let rank = if name.eq_ignore_ascii_case(kw) || code.eq_ignore_ascii_case(kw) { 0 }
+                   else if name.to_ascii_uppercase().starts_with(&kw_up) || py.starts_with(&kw_up) { 1 }
+                   else { 2 };
+        (rank, py.len(), name.to_string())
+    });
+    hits.truncate(limit);
+    let n = hits.len();
+    Ok(Json(json!({"ok": true, "q": kw, "n": n, "items": hits})))
+}
+
 /// 个股详情聚合：财务 + 行业 + 板块 + 分钟MACD。
 /// code 接受库内格式 sh.600519 或 600519.SH（内部自动归一）。
 async fn stock_detail_handler(
@@ -1476,6 +1568,9 @@ struct ChanImageQuery {
     symbol: String,
     #[serde(default = "default_chan_freq")]
     freq: String,
+    /// W227：refresh=1 强制跳过缓存重新生成（数据重建后用）。
+    #[serde(default)]
+    refresh: String,
 }
 fn default_chan_freq() -> String { "1d".to_string() }
 
@@ -1492,17 +1587,43 @@ async fn chan_image_handler(
     let dbp = st.db_path.clone();
     let sym = q.symbol.clone();
     let freq = q.freq.clone();
+    let refresh = q.refresh == "1";
     let html = tokio::task::spawn_blocking(move || {
-        gen_chan_html(&py, &dbp, &sym, &freq)
+        gen_chan_html(&py, &dbp, &sym, &freq, refresh)
     }).await.map_err(|e| { eprintln!("[chan-image join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(axum::response::Html(html))
 }
 
+/// W227：缠论 HTML 缓存（TTL 300s）。K线日更，重复点开无需每次 fork Python 重算 1.2s。
+/// key=symbol|freq；带 LRU 上限 200 条，超出清理最旧。
+static CHAN_CACHE: OnceLock<std::sync::Mutex<Vec<(String, u64, String)>>> = OnceLock::new();
+const CHAN_TTL_SECS: u64 = 300;
+const CHAN_CACHE_MAX: usize = 200;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs()
+}
+
 /// fork 生产 venv python，调用原版 AnalysisService + CzscAdapter.plot_html。
 /// 内联脚本单行（转义已最小化），env 注入 db/HOME（HOME=/tmp 绕开 czsc 缓存目录权限）。
-fn gen_chan_html(py: &str, dbp: &str, symbol: &str, freq: &str) -> Result<String, StatusCode> {
+/// W227：① plotly.js 本地化（替换外网 CDN，消除用户端 15s 加载）② TTL 缓存消除重复重算。
+fn gen_chan_html(py: &str, dbp: &str, symbol: &str, freq: &str, refresh: bool) -> Result<String, StatusCode> {
+    let key = format!("{}|{}", symbol, freq);
+    let now = now_secs();
+    // 1) 命中缓存（TTL 内直接返回；refresh=1 跳过）
+    let cache = CHAN_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if !refresh {
+        if let Ok(mut c) = cache.lock() {
+            if let Some(entry) = c.iter_mut().find(|e| e.0 == key) {
+                if now.saturating_sub(entry.1) < CHAN_TTL_SECS {
+                    return Ok(entry.2.clone());
+                }
+            }
+        }
+    }
+    // 2) 生成：fork 生产 venv python（口径同源，零偏差）
     use std::process::Command;
-    // 单行 python：sys.argv 传参，避免把 symbol/freq 拼进脚本字符串。
     let script = concat!(
         "import sys,os;",
         "os.environ['MYSTERY_DB_PATH']=sys.argv[3];",
@@ -1528,7 +1649,39 @@ fn gen_chan_html(py: &str, dbp: &str, symbol: &str, freq: &str) -> Result<String
     }
     let html = String::from_utf8_lossy(&out.stdout).to_string();
     if html.is_empty() { return Err(StatusCode::NOT_FOUND); }
-    Ok(html)
+    // 3) 本地化 plotly.js：把外网 CDN 换成同源本地路由（消除用户端外网 15s 卡顿）
+    let local_html = html.replace(
+        "https://cdn.plot.ly/plotly-4.1.1.min.js",
+        "/api/plotly.js",
+    ).replace(
+        "https://cdn.plot.ly/plotly-latest.min.js",
+        "/api/plotly.js",
+    );
+    // 4) 写缓存
+    if let Ok(mut c) = cache.lock() {
+        if let Some(entry) = c.iter_mut().find(|e| e.0 == key) {
+            entry.1 = now; entry.2 = local_html.clone();
+        } else {
+            c.push((key, now, local_html.clone()));
+            if c.len() > CHAN_CACHE_MAX { c.remove(0); }
+        }
+    }
+    Ok(local_html)
+}
+
+/// W227：本地 plotly.js（缠论交互图依赖）。随源码部署，不受 trunk 清空 dist 影响。
+async fn plotly_js_handler() -> Result<Response<Body>, StatusCode> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources").join("plotly.min.js");
+    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        eprintln!("[plotly.js] read {} failed: {}", path.display(), e);
+        StatusCode::NOT_FOUND
+    })?;
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(bytes))
+        .unwrap())
 }
 
 #[cfg(test)]

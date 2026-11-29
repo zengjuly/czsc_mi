@@ -276,3 +276,11 @@ details li { margin: 2px 0; }
 .dyn-preview { font-size: 13px; color: #1d4ed8; font-weight: 600; }
 .board-filter { margin-top: 2px; }
 .board-filter .muted { font-size: 13px; }
+
+/* W227 重建任务进度条（数据维护页实时显示） */
+.task-prog { display: inline-flex; align-items: center; gap: 6px; }
+.task-prog-bar { display: inline-block; width: 90px; height: 8px; background: #e5e7eb;
+  border-radius: 4px; overflow: hidden; vertical-align: middle; }
+.task-prog-fill { display: block; height: 100%; background: linear-gradient(90deg,#3b82f6,#2563eb);
+  border-radius: 4px; transition: width .3s ease; }
+.task-prog-txt { font-size: 12px; color: #374151; white-space: nowrap; }
