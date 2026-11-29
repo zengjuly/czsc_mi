@@ -625,10 +625,19 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ---
 
-> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 173 份 czsc_mi 相关交付文档（含 169 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
+> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W226）（18 份）
+## 十三、全栈 Rust 重构（W195–W227）（19 份）
+
+#### W227 · 重建进度可视化 + 标的分析扩展（指数/板块）+ 缠论图提速
+- 产物：`/workspace/W227_重建进度_标的分析扩展指数板块_缠论图提速_自测与交付.md`
+- 背景：用户反馈「系统维护重建任务看不到进度 / 个股分析不支持大盘指数板块的分析 / 禅论结构图出来还是慢」。
+- 实现（口径零偏差，复用原版计算/数据）：
+  - **重建进度**：`DataOpsView` 加每 2 秒台账轮询（对齐 `SystemView` 3 秒机制），新增 `task_progress()` 进度条+百分比组件替换两处进度列。原版 CLI `rebuild --bg-task-id` 本就通过 `bg_task_log.log_progress` 实时写进度，前端缺刷新。
+  - **标的分析扩展**：`StockView` 标题改「标的分析」，`detect_kind()` 识别个股/指数/板块；板块走 `/api/sector/analysis`、指数/个股走 `/api/analysis`（同一 `analyze_daily` 口径），`AnalysisView` 统一展示；个股保留财务详情块。新增 `GET /api/search/all` 三类统一联想（带 `kind` 标签）；抽 `major_index_names()` 常量共用。
+  - **缠论图提速**：① plotly.js 本地化——`gen_chan_html` 把 CDN 换同源 `/api/plotly.js`（4.8MB 资源随源码部署，不受 trunk 清空 dist 影响），消除用户端外网 15s 卡顿；② TTL 缓存 300s + LRU 200，重复点开 <1ms；③ `?refresh=1` + 前端「🔄 刷新图」按钮供重建后手动更新。计算仍走原版 `CzscAdapter.plot_html`。
+- 自测：`cargo test` 40/40；server release + trunk WASM PASS；缠论图冷 2.24s/热 <1ms；统一搜索三类 PASS；W227 E2E 11/11；轮询 7s/4次；全站 13/13；公网 200。
 
 #### W226 · 观测条件「全部自选股」动态生效 + 自选股子目录
 - 产物：`/workspace/W226_观测条件全部自选股动态生效与自选股子目录_自测与交付.md`
