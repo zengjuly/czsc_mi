@@ -630,6 +630,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W211 · P1-b 板块强度表（rust_main）
+- 产物：`/workspace/W211_P1-b_板块强度表_自测与交付.md`
+- 核心：新增 `mystery-core/src/sector_strength.rs`（industry_score=MA20乖离+10日涨幅+量能比 0~25；change_pct 近5/10/20日）复刻 `core/resonance.py`；`data.rs::sector_kline_recent()` 一次 SQL 拉全板块最近 66 交易日 K线（DISTINCT 阈值）；`GET /api/sector/strength` 遍历 active 板块按 ths_ 规范化算分降序返回 709 条，代码格式保留 meta 原始；新增 `SectorStrengthView` 页面，点「钻取↗」经 context 跳板块钻取页。侧栏移入已迁移组（take/skip 7）。
+- 验证：Rust 单测 3/3；对原版 `_sector_strength_table` 金标 709 条全量对拍，代码集合一致 + 强度分/近5/10/20日% 四字段零差异；Playwright E2E 6/6（含钻取跳转+P1-a 回归）。
+- 结构：强度分核心 / 聚合API / 前端页 / 全量对拍
+
 #### W210 · P1-a 真三振池 + W193/W99 筛选（rust_main）
 - 产物：`/workspace/W210_P1-a_真三振池与W193W99筛选_自测与交付.md`
 - 核心：新增 `resonance.rs` 纯 Rust 复刻 `resonance_diag.py` 六门闩（row_gates/all_but_market/only_market_mismatch），读 payload.mystery.resonance 不重算判据；`/api/scan/table` 加 `signal=all_but_market/market_mismatch`（payload 层过滤、拉全量再筛）；新增 `ResonanceView` 真三振池页（最近 job 的 true_resonance，点名称进详情），侧栏移入已迁移组。W95 高位风控 soft/off 放宽口径同步。
