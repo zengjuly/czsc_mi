@@ -260,6 +260,14 @@ impl SqlClient {
         ).await
     }
 
+    /// P1-b：所有板块最近 65 根 K 线（强度表聚合用，一次查询避免 N+1）。
+    pub async fn sector_kline_recent(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT sector_code, trade_date, close, amount FROM sector_kline              WHERE trade_date >= (SELECT DISTINCT trade_date FROM sector_kline              ORDER BY trade_date DESC LIMIT 1 OFFSET 65)              ORDER BY sector_code, trade_date",
+            vec![],
+        ).await
+    }
+
     /// 板块概览补数：成分股数（rel 表 .TI 格式）+ 板块K线最新日期（ths_ 格式）。
     pub async fn sector_stats(&self, sector_code: &str) -> Result<RowSet, String> {
         let ti = sector_ti_code(sector_code);

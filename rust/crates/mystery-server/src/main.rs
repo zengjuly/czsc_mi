@@ -96,6 +96,7 @@ async fn main() {
         .route("/api/scan/results", get(scan_results_handler))
         .route("/api/scan/table", get(scan_table_handler))
         .route("/api/scan/reports", get(scan_reports_handler))
+        .route("/api/sector/strength", get(sector_strength_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
@@ -286,6 +287,52 @@ fn pct_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// P1-b：板块强度表（对齐原版 `_sector_strength_table`）。
+/// 遍历 active 板块，按板块 K 线算强度分 + 近5/10/20日涨跌，按强度分降序。
+async fn sector_strength_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let meta = st.sql.sectors().await
+        .map_err(|e| { eprintln!("[sector/strength meta] {}", e); StatusCode::BAD_GATEWAY })?;
+    let klines = st.sql.sector_kline_recent().await
+        .map_err(|e| { eprintln!("[sector/strength kline] {}", e); StatusCode::BAD_GATEWAY })?;
+    // 按 ths_ 规范化的 sector_code 分组：close/amount/trade_date 序列
+    use std::collections::HashMap;
+    let mut by: HashMap<String, (Vec<f64>, Vec<f64>)> = HashMap::new();
+    for item in klines.as_items() {
+        let code = item.get("sector_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let close = item.get("close").and_then(|v| v.as_f64());
+        let amount = item.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if let Some(c) = close {
+            let pair = by.entry(code).or_insert_with(|| (Vec::new(), Vec::new()));
+            pair.0.push(c);
+            pair.1.push(amount);
+        }
+    }
+    let mut items: Vec<Value> = Vec::new();
+    for m in meta.as_items() {
+        let raw = m.get("sector_code").and_then(|v| v.as_str()).unwrap_or("");
+        let name = m.get("sector_name").and_then(|v| v.as_str()).unwrap_or("");
+        if name.is_empty() { continue; }
+        // 规范化到 ths_ 前缀（sector_meta 已是 ths_ 格式；.TI 格式兼容）
+        let ths = if raw.starts_with("ths_") { raw.to_string() } else { format!("ths_{}", raw.split('.').next().unwrap_or(raw)) };
+        let disp = raw.to_string(); // 保留 meta 原始 code 格式（原版 get_sector_meta 混合 ths_/.TI）
+        let (closes, amounts) = match by.get(&ths) { Some(v) => (v.0.as_slice(), v.1.as_slice()), None => (&[][..], &[][..]) };
+        let score = if closes.is_empty() { json!(null) } else { json!(mystery_core::sector_strength::industry_score(closes, amounts)) };
+        let c5 = mystery_core::sector_strength::change_pct(closes, 5).map(|v| json!(v)).unwrap_or(Value::Null);
+        let c10 = mystery_core::sector_strength::change_pct(closes, 10).map(|v| json!(v)).unwrap_or(Value::Null);
+        let c20 = mystery_core::sector_strength::change_pct(closes, 20).map(|v| json!(v)).unwrap_or(Value::Null);
+        items.push(json!({"板块": name, "代码": disp, "强度分": score,
+                          "近5日%": c5, "近10日%": c10, "近20日%": c20}));
+    }
+    items.sort_by(|a, b| {
+        let sa = a.get("强度分").and_then(|v| v.as_f64());
+        let sb = b.get("强度分").and_then(|v| v.as_f64());
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let n = items.len();
+    Ok(Json(json!({"ok": true, "n": n, "items": items})))
 }
 
 /// P0-3：列出生产 output 目录的扫描报告 Excel（复用 Python 生成的 4-sheet/65+ 列文件）。

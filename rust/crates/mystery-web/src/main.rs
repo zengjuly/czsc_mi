@@ -29,8 +29,8 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::Scan, "🔍 全市场扫描", true),
         (Tab::Resonance, "🎯 真三振池", true),
         (Tab::Sector, "🏭 板块钻取", true),
+        (Tab::SectorStrength, "📋 板块强度表", true),
         (Tab::System, "🖥️ 系统状态", false),
-        (Tab::SectorStrength, "📋 板块强度表", false),
         (Tab::Cron, "⏰ 定时任务", false),
         (Tab::WatchRules, "🔔 观测条件", false),
         (Tab::Yearline, "📐 250战法参数", false),
@@ -54,7 +54,9 @@ fn App() -> impl IntoView {
     let items = nav_items();
     // P0-2：跨页跳转 context（扫描表点名称 → 个股页自动查询）
     let goto_stock = RwSignal::new(String::new());
-    provide_context(AppCtx { goto_stock, set_tab });
+    // P1-b：板块强度表点板块 → 板块钻取页自动加载
+    let goto_sector = RwSignal::new(String::new());
+    provide_context(AppCtx { goto_stock, goto_sector, set_tab });
     // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
     let pick = move |t: Tab| {
         set_tab.set(t);
@@ -76,7 +78,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(6).map(|(t, label, _)| {
+                    {items.into_iter().take(7).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -89,7 +91,7 @@ fn App() -> impl IntoView {
                 </nav>
                 <div class="nav-caption">"策略与系统（待迁移）"</div>
                 <nav class="side-nav">
-                    {nav_items().into_iter().skip(6).map(|(t, label, _)| {
+                    {nav_items().into_iter().skip(7).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -116,6 +118,7 @@ fn App() -> impl IntoView {
                     Tab::Scan => view! { <ScanView/> }.into_any(),
                     Tab::Resonance => view! { <ResonanceView/> }.into_any(),
                     Tab::Sector => view! { <SectorView/> }.into_any(),
+                    Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
                     Tab::Watch => view! { <WatchView/> }.into_any(),
                     Tab::Stock => view! { <StockView/> }.into_any(),
                     _ => view! {
@@ -273,6 +276,7 @@ fn AnalysisView(data: Value) -> impl IntoView {
 #[derive(Clone, Copy)]
 struct AppCtx {
     goto_stock: RwSignal<String>,
+    goto_sector: RwSignal<String>,
     set_tab: WriteSignal<Tab>,
 }
 
@@ -766,6 +770,53 @@ fn ResonanceView() -> impl IntoView {
 }
 
 // ===========================================================================
+// P1-b：板块强度表（对齐原版 view_sector_strength，真实板块指数）
+// ===========================================================================
+#[component]
+fn SectorStrengthView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (rows, set_rows) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_json("/api/sector/strength").await {
+            Ok(v) => { set_rows.set(arr_of(&v, "items")); set_err.set(None); }
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"板块强度表（真实指数，非成分股抽样）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"共 " {move || rows.get().len()} " 个板块，按强度分降序（强度分 = 均线乖离 + 10日涨幅 + 量能）"</p>
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>"板块"</th><th>"代码"</th><th>"强度分"</th><th>"近5日%"</th><th>"近10日%"</th><th>"近20日%"</th><th>"钻取"</th></tr>
+                {move || rows.get().into_iter().map(|r| {
+                    let name = jstr(&r, "板块");
+                    let code = jstr(&r, "代码");
+                    let code2 = code.clone();
+                    let ctx2 = ctx;
+                    view! { <tr>
+                        <td>{name}</td>
+                        <td>{code}</td>
+                        <td class="num">{format!("{:.2}", r.get("强度分").and_then(|v| v.as_f64()).unwrap_or(0.0))}</td>
+                        <td class="num">{match r.get("近5日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td class="num">{match r.get("近10日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td class="num">{match r.get("近20日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td><button class="name-link" on:click=move |_| {
+                            if let Some(cx) = ctx2 { cx.goto_sector.set(code2.clone()); cx.set_tab.set(Tab::Sector); }
+                        }>"钻取↗"</button></td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+        </section>
+    }
+}
+
+// ===========================================================================
 // 板块（M3b）
 // ===========================================================================
 #[component]
@@ -787,6 +838,27 @@ fn SectorView() -> impl IntoView {
         });
     };
 
+    // P1-b：板块强度表点板块跳转过来时自动钻取
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_sector);
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_selected.set(c.clone());
+            set_analysis.set(None);
+            wasm_bindgen_futures::spawn_local(async move {
+                let sc = format!("/api/sector/stats?code={}", urlencode(&c));
+                let ss = format!("/api/sector/stocks?code={}", urlencode(&c));
+                let sa = format!("/api/sector/analysis?code={}&n=300", urlencode(&c));
+                if let Ok(v) = fetch_json(&sc).await { set_stats.set(v.get("stats").cloned().unwrap_or(Value::Null)); }
+                if let Ok(v) = fetch_json(&ss).await { set_stocks.set(arr_of(&v, "items")); }
+                match fetch_json(&sa).await {
+                    Ok(v) => set_analysis.set(v.get("data").cloned()),
+                    Err(e) => set_err.set(Some(e)),
+                }
+            });
+        });
+    }
     let on_select = move |code: String| {
         let c = code.clone();
         set_selected.set(code);
