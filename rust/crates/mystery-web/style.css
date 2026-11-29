@@ -267,3 +267,12 @@ details li { margin: 2px 0; }
   padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; resize: vertical; }
 .cmt-section .grid td:nth-child(2) { min-width: 240px; word-break: break-word; }
 .search-box input[type=text] { min-width: 220px; }
+
+/* W226 观测条件动态作用域（全部自选股/子目录，不展示所有股票） */
+.wr-scope { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 10px 0;
+  padding: 10px; border: 1px dashed #93c5fd; border-radius: 6px; background: #eff6ff; }
+.wr-scope label { font-size: 13px; color: #374151; display: inline-flex; align-items: center; gap: 6px; }
+.wr-scope select { padding: 6px 8px; border: 1px solid #93c5fd; border-radius: 6px; font-size: 13px; background: #fff; }
+.dyn-preview { font-size: 13px; color: #1d4ed8; font-weight: 600; }
+.board-filter { margin-top: 2px; }
+.board-filter .muted { font-size: 13px; }

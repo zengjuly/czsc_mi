@@ -1496,6 +1496,11 @@ fn WatchRulesView() -> impl IntoView {
     let (tgt_q, set_tgt_q) = signal(String::new());
     let (tgt_items, set_tgt_items) = signal::<Vec<Value>>(Vec::new());
     let (show_tgt, set_show_tgt) = signal(false);
+    // W226：动态作用域（全部自选股 / 子目录），避免展示所有自选股票
+    let (scope, set_scope) = signal("explicit".to_string()); // explicit|all|board
+    let (boards, set_boards) = signal::<Vec<Value>>(Vec::new());
+    let (board_sel, set_board_sel) = signal(String::new());
+    let (dyn_count, set_dyn_count) = signal::<Option<usize>>(None);
 
     let reload = move || {
         wasm_bindgen_futures::spawn_local(async move {
@@ -1506,6 +1511,35 @@ fn WatchRulesView() -> impl IntoView {
         });
     };
     reload();
+
+    // W226：加载已同步子目录列表（供 board 动态作用域下拉）
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/watch/boards").await {
+            if let Some(bs) = v.get("data").and_then(|d| d.get("boards")).and_then(|x| x.as_array()) {
+                set_boards.set(bs.clone());
+            }
+        }
+    });
+
+    // W226：动态作用域实时预览覆盖只数
+    let preview_dyn = move || {
+        let sc = scope.get();
+        let url = if sc == "all" {
+            "/api/watch/resolve?kind=all".to_string()
+        } else if sc == "board" {
+            format!("/api/watch/resolve?kind=board&name={}", urlencode(&board_sel.get()))
+        } else {
+            set_dyn_count.set(None);
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json(&url).await {
+                if let Some(n) = v.get("data").and_then(|d| d.get("count")).and_then(|x| x.as_u64()) {
+                    set_dyn_count.set(Some(n as usize));
+                }
+            }
+        });
+    };
 
     let on_row = move |rid: i64| {
         set_active.set(rid);
@@ -1526,6 +1560,9 @@ fn WatchRulesView() -> impl IntoView {
         set_f_notify.set(true);
         set_f_targets.set(String::new());
         set_f_conds.set("[]".to_string());
+        set_scope.set("explicit".to_string());
+        set_board_sel.set(String::new());
+        set_dyn_count.set(None);
         set_msg.set(None);
         set_show_form.set(true);
     };
@@ -1574,8 +1611,28 @@ fn WatchRulesView() -> impl IntoView {
         set_f_reason.set(jstr(&d, "reason"));
         set_f_enabled.set(jbool(&d, "enabled"));
         set_f_notify.set(jbool(&d, "notify"));
-        let tgs = arr_of(&d, "targets").into_iter().map(|t| {
-            format!("{}|{}|{}", jstr(&t, "symbol"), jstr(&t, "name"), jstr(&t, "sec_type"))
+        let tgs_all = arr_of(&d, "targets");
+        // W226：若规则含动态标记，载入对应作用域，不把动态标记当普通标的塞进文本框
+        let dyn_t = tgs_all.iter().find(|t| {
+            let s = jstr(t, "symbol"); let sec = jstr(t, "sec_type");
+            sec == "all" || s == "ALL_WATCHLIST" || sec == "board" || s.starts_with("BOARD_DIR")
+        });
+        if let Some(t) = dyn_t {
+            let sec = jstr(t, "sec_type");
+            if sec == "board" || jstr(t, "symbol").starts_with("BOARD_DIR") {
+                set_scope.set("board".to_string());
+                set_board_sel.set(jstr(t, "name"));
+            } else {
+                set_scope.set("all".to_string());
+            }
+        } else {
+            set_scope.set("explicit".to_string());
+        }
+        let tgs = tgs_all.iter().filter(|t| {
+            let s = jstr(t, "symbol"); let sec = jstr(t, "sec_type");
+            !(sec == "all" || s == "ALL_WATCHLIST" || sec == "board" || s.starts_with("BOARD_DIR"))
+        }).map(|t| {
+            format!("{}|{}|{}", jstr(t, "symbol"), jstr(t, "name"), jstr(t, "sec_type"))
         }).collect::<Vec<_>>().join("\n");
         set_f_targets.set(tgs);
         let cjs = serde_json::to_string(&arr_of(&d, "conditions")).unwrap_or_else(|_| "[]".to_string());
@@ -1616,20 +1673,33 @@ fn WatchRulesView() -> impl IntoView {
             set_msg.set(Some("请填写规则名称".to_string()));
             return;
         }
-        // 标的：每行 "代码|名称|类型"
-        let targets: Vec<Value> = targets_txt.lines().filter_map(|ln| {
-            let ln = ln.trim();
-            if ln.is_empty() { return None; }
-            let mut p = ln.splitn(3, '|');
-            let symbol = p.next().unwrap_or("").trim();
-            if symbol.is_empty() { return None; }
-            let nm = p.next().unwrap_or("").trim();
-            let st = p.next().unwrap_or("stock").trim();
-            Some(serde_json::json!({
-                "symbol": symbol, "name": nm,
-                "sec_type": if matches!(st, "stock"|"index"|"sector"|"etf") { st } else { "stock" }
-            }))
-        }).collect();
+        // W226：动态作用域——全部自选股 / 子目录只存一条标记，不展开股票列表
+        let sc = scope.get();
+        let targets: Vec<Value> = if sc == "all" {
+            vec![serde_json::json!({"symbol":"ALL_WATCHLIST","name":"全部自选股","sec_type":"all"})]
+        } else if sc == "board" {
+            let bn = board_sel.get();
+            if bn.trim().is_empty() {
+                set_msg.set(Some("请选择子目录".to_string()));
+                return;
+            }
+            vec![serde_json::json!({"symbol":"BOARD_DIR","name":bn,"sec_type":"board"})]
+        } else {
+            // 显式标的：每行 "代码|名称|类型"
+            targets_txt.lines().filter_map(|ln| {
+                let ln = ln.trim();
+                if ln.is_empty() { return None; }
+                let mut p = ln.splitn(3, '|');
+                let symbol = p.next().unwrap_or("").trim();
+                if symbol.is_empty() { return None; }
+                let nm = p.next().unwrap_or("").trim();
+                let st = p.next().unwrap_or("stock").trim();
+                Some(serde_json::json!({
+                    "symbol": symbol, "name": nm,
+                    "sec_type": if matches!(st, "stock"|"index"|"sector"|"etf") { st } else { "stock" }
+                }))
+            }).collect()
+        };
         if targets.is_empty() {
             set_msg.set(Some("请至少填写一个标的（每行一个：代码|名称|类型）".to_string()));
             return;
@@ -1692,30 +1762,64 @@ fn WatchRulesView() -> impl IntoView {
                         <label><input type="checkbox" prop:checked=f_enabled on:change=move |ev| set_f_enabled.set(event_target_checked(&ev)) /> "启用"</label>
                         <label><input type="checkbox" prop:checked=f_notify on:change=move |ev| set_f_notify.set(event_target_checked(&ev)) /> "成立时飞书通知"</label>
                     </div>
-                    <div class="search-box">
-                        <input type="text" placeholder="标的搜索：名称 / 代码 / 首字母，如 gzmt" prop:value=tgt_q
-                            on:input=on_tgt_input />
-                        {move || if show_tgt.get() && !tgt_items.get().is_empty() {
-                            Some(view! { <div class="suggest-list">
-                                {tgt_items.get().into_iter().map(|s| {
-                                    let nm = jstr(&s, "name");
-                                    let cd = jstr(&s, "code");
-                                    let py = jstr(&s, "initials");
-                                    let label = format!("{}（{}） · {}", nm, cd, py);
-                                    view! { <button class="suggest-item" on:click=move |_| {
-                                        let cur = f_targets.get();
-                                        let line = format!("{}|{}|stock", market_code(&cd), nm);
-                                        let next = if cur.trim().is_empty() { line } else { format!("{}\n{}", cur, line) };
-                                        set_f_targets.set(next);
-                                        set_show_tgt.set(false);
-                                    }>{label}</button> }
-                                }).collect::<Vec<_>>()}
-                            </div> })
+                    <div class="wr-scope">
+                        <label>"作用范围 "
+                            <select prop:value=scope on:change=move |ev| {
+                                set_scope.set(event_target_value(&ev));
+                                preview_dyn();
+                            }>
+                                <option value="explicit">"指定标的"</option>
+                                <option value="all">"全部自选股（动态）"</option>
+                                <option value="board">"自选子目录（动态）"</option>
+                            </select>
+                        </label>
+                        {move || if scope.get() == "board" {
+                            Some(view! { <label>"子目录 "
+                                <select prop:value=board_sel on:change=move |ev| {
+                                    set_board_sel.set(event_target_value(&ev));
+                                    preview_dyn();
+                                }>
+                                    <option value="">"请选择"</option>
+                                    {boards.get().into_iter().map(|b| {
+                                        let bn = jstr(&b, "name");
+                                        let n = jf64(&b, "count") as i64;
+                                        view! { <option value=bn.clone()>{format!("{}（{}只）", bn, n)}</option> }
+                                    }).collect::<Vec<_>>()}
+                                </select>
+                            </label> })
+                        } else { None }}
+                        {move || if scope.get() != "explicit" {
+                            Some(view! { <span class="dyn-preview">"将覆盖 " {move || dyn_count.get().map(|n| format!("{}", n)).unwrap_or_else(|| "…".to_string())} " 只（随自选股/板块变化自动生效）"</span> })
                         } else { None }}
                     </div>
-                    <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
-                        <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
-                    </label>
+                    {move || if scope.get() == "explicit" {
+                        Some(view! { <div class="search-box">
+                            <input type="text" placeholder="标的搜索：名称 / 代码 / 首字母，如 gzmt" prop:value=tgt_q
+                                on:input=on_tgt_input />
+                            {move || if show_tgt.get() && !tgt_items.get().is_empty() {
+                                Some(view! { <div class="suggest-list">
+                                    {tgt_items.get().into_iter().map(|s| {
+                                        let nm = jstr(&s, "name");
+                                        let cd = jstr(&s, "code");
+                                        let py = jstr(&s, "initials");
+                                        let label = format!("{}（{}） · {}", nm, cd, py);
+                                        view! { <button class="suggest-item" on:click=move |_| {
+                                            let cur = f_targets.get();
+                                            let line = format!("{}|{}|stock", market_code(&cd), nm);
+                                            let next = if cur.trim().is_empty() { line } else { format!("{}\n{}", cur, line) };
+                                            set_f_targets.set(next);
+                                            set_show_tgt.set(false);
+                                        }>{label}</button> }
+                                    }).collect::<Vec<_>>()}
+                                </div> })
+                            } else { None }}
+                        </div> })
+                    } else { None }}
+                    {move || if scope.get() == "explicit" {
+                        Some(view! { <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
+                            <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
+                        </label> })
+                    } else { None }}
                     <label class="wr-label">"条件（JSON 数组；metric=ma/macd/bias，period=daily/weekly/30m/60m，op 按指标取值）"
                         <textarea rows="5" prop:value=f_conds on:input=move |ev| set_f_conds.set(event_target_value(&ev))></textarea>
                     </label>
@@ -1733,8 +1837,18 @@ fn WatchRulesView() -> impl IntoView {
                 {move || rules.get().into_iter().map(|r| {
                     let rid = r.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
                     let rid2 = rid;
+                    let scopes = arr_of(&r, "dynamic_scopes");
+                    let tgt_disp = if scopes.is_empty() {
+                        jstr(&r, "symbol")
+                    } else {
+                        scopes.iter().map(|s| {
+                            let label = jstr(s, "label");
+                            let n = jf64(s, "resolved") as i64;
+                            format!("{}（动态 {} 只）", label, n)
+                        }).collect::<Vec<_>>().join("、")
+                    };
                     view! { <tr on:click=move |_| on_row(rid2)>
-                        <td>{rid}</td><td>{jstr(&r,"name")}</td><td>{jstr(&r,"symbol")}</td>
+                        <td>{rid}</td><td>{jstr(&r,"name")}</td><td>{tgt_disp}</td>
                         <td>{jstr(&r,"logic")}</td>
                         <td>{if jbool(&r,"enabled") {"✅"} else {"—"}}</td>
                         <td>{if jbool(&r,"notify") {"✅"} else {"—"}}</td>
@@ -1749,6 +1863,7 @@ fn WatchRulesView() -> impl IntoView {
                 let conds = d.as_ref().map(|x| arr_of(x, "conditions")).unwrap_or_default();
                 let targets = d.as_ref().map(|x| arr_of(x, "targets")).unwrap_or_default();
                 let reason = d.as_ref().map(|x| jstr(x, "reason")).unwrap_or_default();
+                let scopes = d.as_ref().map(|x| arr_of(x, "dynamic_scopes")).unwrap_or_default();
                 let rid = active.get();
                 let rid_e = rid;
                 let rid_d = rid;
@@ -1768,13 +1883,34 @@ fn WatchRulesView() -> impl IntoView {
                             <td>{jf64(&c,"threshold")}</td><td>{jstr(&c,"note")}</td>
                         </tr> }).collect::<Vec<_>>()}
                     </table></div>
-                    <p><strong>"标的 ("</strong>{targets.len()}<strong>")"</strong></p>
-                    <div class="table-wrap"><table class="grid">
-                        <tr><th>"代码"</th><th>"名称"</th><th>"类型"</th></tr>
-                        {targets.into_iter().take(60).map(|t| view! { <tr>
-                            <td>{jstr(&t,"symbol")}</td><td>{jstr(&t,"name")}</td><td>{jstr(&t,"sec_type")}</td>
-                        </tr> }).collect::<Vec<_>>()}
-                    </table></div>
+                    {if scopes.is_empty() {
+                        view! { <>
+                            <p><strong>"标的 ("</strong>{targets.len()}<strong>")"</strong></p>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>"代码"</th><th>"名称"</th><th>"类型"</th></tr>
+                                {targets.into_iter().take(60).map(|t| view! { <tr>
+                                    <td>{jstr(&t,"symbol")}</td><td>{jstr(&t,"name")}</td><td>{jstr(&t,"sec_type")}</td>
+                                </tr> }).collect::<Vec<_>>()}
+                            </table></div>
+                        </> }.into_any()
+                    } else {
+                        view! { <>
+                            <p><strong>"动态作用域（不逐条罗列股票）"</strong></p>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>"类型"</th><th>"范围"</th><th>"当前覆盖"</th><th>"示例标的"</th></tr>
+                                {scopes.into_iter().map(|s| {
+                                    let syms = arr_of(&s, "symbols").into_iter()
+                                        .map(|x| vstr(&x)).collect::<Vec<_>>().join("、");
+                                    view! { <tr>
+                                        <td>{jstr(&s,"kind")}</td>
+                                        <td>{jstr(&s,"label")}</td>
+                                        <td>{jf64(&s,"resolved") as i64} " 只"</td>
+                                        <td>{syms}</td>
+                                    </tr> }
+                                }).collect::<Vec<_>>()}
+                            </table></div>
+                        </> }.into_any()
+                    }}
                 </div> })
             } else { None }}
         </section>
@@ -2116,6 +2252,8 @@ fn WatchlistTierView() -> impl IntoView {
     let (level, set_level) = signal(String::from("1"));
     let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
     let (filter, set_filter) = signal(String::from("all"));
+    // W226：自选股子目录（board）筛选
+    let (board_filter, set_board_filter) = signal(String::from("all"));
     let (busy, set_busy) = signal(false);
 
     let reload = {
@@ -2177,11 +2315,41 @@ fn WatchlistTierView() -> impl IntoView {
                 <button class=move || if filter.get() == "all" { "chip sel" } else { "chip" }
                     on:click=move |_| set_filter.set("all".to_string())>"全部"</button>
             </div>
+            <div class="tier-filter board-filter">
+                <span class="muted">"子目录："</span>
+                {move || {
+                    let all = items.get();
+                    let mut names: Vec<String> = Vec::new();
+                    for it in &all {
+                        if let Some(arr) = it.get("board").and_then(|x| x.as_array()) {
+                            for b in arr {
+                                let s = vstr(b);
+                                if !s.is_empty() && !names.contains(&s) { names.push(s); }
+                            }
+                        }
+                    }
+                    // (显示文案, 筛选值)：统一渲染，避免混合闭包类型
+                    let mut entries: Vec<(String, String)> = vec![("全部目录".to_string(), "all".to_string())];
+                    for bn in names {
+                        let cnt = all.iter().filter(|x| board_text(x).split('、').any(|s| s == bn)).count();
+                        entries.push((format!("{} {}", bn, cnt), bn));
+                    }
+                    let cur = board_filter.get();
+                    entries.into_iter().map(|(label, val)| {
+                        let cls = if cur == val { "chip sel" } else { "chip" };
+                        view! { <button class=cls on:click=move |_| set_board_filter.set(val.clone())>{label}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+            </div>
             <div class="table-wrap"><table class="grid">
-                <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
+                <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"子目录/板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
                 {move || {
                     let f = filter.get();
-                    items.get().into_iter().filter(|x| f == "all" || jstr(x, "tier") == f).map(|x| {
+                    let bf = board_filter.get();
+                    items.get().into_iter()
+                        .filter(|x| f == "all" || jstr(x, "tier") == f)
+                        .filter(|x| bf == "all" || board_text(x).split('、').any(|s| s == bf))
+                        .map(|x| {
                         let code = jstr(&x, "symbol");
                         let code2 = code.clone();
                         let code3 = code.clone();
@@ -2192,7 +2360,7 @@ fn WatchlistTierView() -> impl IntoView {
                             <td>{code}</td>
                             <td>{jstr(&x, "name")}</td>
                             <td>{jstr(&x, "source")}</td>
-                            <td>{jstr(&x, "board")}</td>
+                            <td>{board_text(&x)}</td>
                             <td>{if jbool(&x, "held") { "✅" } else { "—" }}</td>
                             <td>{jf64(&x, "priority") as i64}</td>
                             <td><span class="tier-badge">{tv}</span></td>
@@ -3364,6 +3532,14 @@ fn jbool(v: &Value, k: &str) -> bool {
 }
 fn arr_of(v: &Value, k: &str) -> Vec<Value> {
     v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+// W226：board 字段（数组或字符串）统一为逗号分隔文本，用于子目录展示与筛选。
+fn board_text(v: &Value) -> String {
+    if let Some(arr) = v.get("board").and_then(|x| x.as_array()) {
+        arr.iter().map(|x| vstr(x)).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("、")
+    } else {
+        jstr(v, "board")
+    }
 }
 fn yn(b: bool) -> String { if b { "✅".to_string() } else { "—".to_string() } }
 

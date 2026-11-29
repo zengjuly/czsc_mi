@@ -98,6 +98,37 @@ def _rule_full(rid: int) -> dict:
     return r or {}
 
 
+def _annotate_dynamic(rules: list) -> list:
+    """W226：为每条规则标注动态作用域解析结果，供前端折叠展示。
+
+    不修改 targets 原始结构（口径零偏差，list/detail 仍返回原版 list_rules 结构），
+    只在规则顶层附加 ``dynamic_scopes``：
+      [{"kind": "all"|"board", "label": "全部自选股"/"子目录名",
+        "resolved": N, "symbols": [...]（前 20 只，仅计数展示用）}]
+    前端据此显示「全部自选股（动态 253 只）」而不逐条罗列。
+    """
+    from mystery.services import watch_service as WS
+    for r in rules:
+        # 兼容 SQL items 契约（前端列表用 n_cond/n_target 聚合字段）
+        r["n_cond"] = len(r.get("conditions") or [])
+        r["n_target"] = len(r.get("targets") or [])
+        scopes = []
+        for t in (r.get("targets") or []):
+            sym = str(t.get("symbol") or "")
+            sec = str(t.get("sec_type") or "stock")
+            if sec == "all" or sym == WS.DYN_ALL_SYMBOL:
+                syms = [it["symbol"] for it in WS._watch_items() if it.get("symbol")]
+                scopes.append({"kind": "all", "label": "全部自选股",
+                               "resolved": len(syms), "symbols": syms[:20]})
+            elif sec == "board" or sym.startswith(WS.DYN_BOARD_SYMBOL):
+                bn = str(t.get("name") or "")
+                syms = WS._board_symbols(bn)
+                scopes.append({"kind": "board", "label": bn,
+                               "resolved": len(syms), "symbols": syms[:20]})
+        r["dynamic_scopes"] = scopes
+    return rules
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         print(json.dumps({"ok": False, "error": "missing subcommand"}, ensure_ascii=False))
@@ -106,13 +137,39 @@ def main() -> None:
     db_path = _db_path()
 
     if cmd == "list":
-        rules = _db().list_rules()
+        rules = _annotate_dynamic(_db().list_rules())
         print(json.dumps({"ok": True, "data": rules, "count": len(rules)}, ensure_ascii=False))
         return
 
     if cmd == "detail":
         rid = int(sys.argv[2])
-        print(json.dumps({"ok": True, "data": _rule_full(rid)}, ensure_ascii=False))
+        print(json.dumps({"ok": True, "data": _annotate_dynamic([_rule_full(rid)])[0]}, ensure_ascii=False))
+        return
+
+    if cmd == "resolve":
+        # W226：只读解析动态作用域（不写库、不触发通知），给前端表单实时预览「将覆盖 N 只」。
+        from mystery.services import watch_service as WS
+        kind = sys.argv[2] if len(sys.argv) > 2 else "all"
+        if kind == "all":
+            syms = [it["symbol"] for it in WS._watch_items() if it.get("symbol")]
+            print(json.dumps({"ok": True, "data": {"kind": "all", "count": len(syms),
+                                                   "symbols": syms[:20]}}, ensure_ascii=False))
+        elif kind == "boards":
+            from mystery.services import watchlist as WL
+            # W226：tdx 快照目录 + watchlist 条目 board 字段里的目录（快照缺失时的真实来源）
+            names = list(WL.list_tdx_boards())
+            snap = WL.load_tdx_boards() or {}
+            for it in WL.load_watchlist_items():
+                for b in (it.get("board") or []):
+                    if b and b not in names:
+                        names.append(b)
+            out = [{"name": b, "count": len(WS._board_symbols(b))} for b in names]
+            print(json.dumps({"ok": True, "data": {"kind": "boards", "boards": out}}, ensure_ascii=False))
+        else:
+            bn = sys.argv[3] if len(sys.argv) > 3 else ""
+            syms = WS._board_symbols(bn)
+            print(json.dumps({"ok": True, "data": {"kind": "board", "name": bn,
+                                                   "count": len(syms), "symbols": syms[:20]}}, ensure_ascii=False))
         return
 
     if cmd == "snapshot":

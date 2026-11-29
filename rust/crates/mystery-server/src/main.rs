@@ -206,6 +206,9 @@ async fn main() {
         .route("/api/watch/rule/update", post(wr_update_handler))
         .route("/api/watch/rule/delete", post(wr_delete_handler))
         .route("/api/watch/rule/check", post(wr_check_handler))
+        // W226：动态作用域解析（全部自选股 / 子目录，只读）
+        .route("/api/watch/resolve", get(wr_resolve_handler))
+        .route("/api/watch/boards", get(wr_boards_handler))
         // W222：个股评论 CRUD（原版个股详情页底部功能，复用原版 MysteryDB）。
         .route("/api/comment/list", get(comment_list_handler))
         .route("/api/comment/add", post(comment_add_handler))
@@ -861,12 +864,16 @@ fn launch_sector_scan(
     }))
 }
 
-/// 自选规则列表（含条件/标的数量）。
+/// 自选规则列表（含条件/标的数量 + W226 动态作用域解析）。
+/// W226 起改走桥接脚本 list：复用原版 list_rules 口径，并附带 dynamic_scopes
+/// 供前端折叠展示「全部自选股（动态 N 只）」；items 契约（n_cond/n_target）由脚本补齐。
 async fn watch_rules_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
-    guard_sql(&st)?;
-    let rs = st.sql.watch_rules().await
-        .map_err(|e| { eprintln!("[watch/rules] {}", e); StatusCode::BAD_GATEWAY })?;
-    Ok(Json(json!({"ok": true, "n": rs.rows.len(), "items": rs.as_items()})))
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["list"])
+    }).await.map_err(|e| { eprintln!("[watch/rules join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    let items = v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+    let n = items.len();
+    Ok(Json(json!({"ok": true, "n": n, "items": items})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -876,13 +883,25 @@ struct WatchDetailQuery { id: i64 }
 async fn watch_detail_handler(
     State(st): State<AppState>, Query(q): Query<WatchDetailQuery>,
 ) -> Result<Json<Value>, StatusCode> {
-    guard_sql(&st)?;
     if q.id <= 0 { return Err(StatusCode::BAD_REQUEST); }
-    let cond = st.sql.watch_conditions(q.id).await
-        .map_err(|e| { eprintln!("[watch/detail cond] {}", e); StatusCode::BAD_GATEWAY })?;
-    let tgt = st.sql.watch_targets(q.id).await
-        .map_err(|e| { eprintln!("[watch/detail tgt] {}", e); StatusCode::BAD_GATEWAY })?;
-    Ok(Json(json!({"ok": true, "id": q.id, "conditions": cond.as_items(), "targets": tgt.as_items()})))
+    // W226：走桥接脚本 detail，复用原版 list_rules + dynamic_scopes（口径零偏差）
+    let id = q.id.to_string();
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["detail", &id])
+    }).await.map_err(|e| { eprintln!("[watch/detail join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    let d = v.get("data").cloned().unwrap_or(Value::Null);
+    Ok(Json(json!({
+        "ok": true,
+        "id": q.id,
+        "name": d.get("name").cloned().unwrap_or(Value::Null),
+        "logic": d.get("logic").cloned().unwrap_or(Value::Null),
+        "reason": d.get("reason").cloned().unwrap_or(Value::Null),
+        "enabled": d.get("enabled").cloned().unwrap_or(Value::Null),
+        "notify": d.get("notify").cloned().unwrap_or(Value::Null),
+        "conditions": d.get("conditions").cloned().unwrap_or(json!([])),
+        "targets": d.get("targets").cloned().unwrap_or(json!([])),
+        "dynamic_scopes": d.get("dynamic_scopes").cloned().unwrap_or(json!([])),
+    })))
 }
 
 /// P0-1 股票首字母搜索：中文名 / 代码 / 拼音首字母子串匹配。
@@ -1919,6 +1938,13 @@ fn valid_wr_symbol(s: &str) -> bool {
         && s.chars().all(|x| x.is_ascii_alphanumeric() || x == '.' || x == '_')
         && !s.starts_with('.') && !s.ends_with('.')
 }
+// W226：动态作用域标记。all=全部自选股（symbol=ALL_WATCHLIST）；
+// board=子目录（symbol=BOARD_DIR，目录名放 name 字段，允许中文）。
+fn valid_wr_sec_type(t: &str, symbol: &str) -> bool {
+    matches!(t, "stock" | "index" | "sector" | "etf")
+        || (t == "all" && symbol == "ALL_WATCHLIST")
+        || (t == "board" && symbol.starts_with("BOARD_DIR"))
+}
 
 /// 把请求校验后规范化为桥接脚本 payload（base64），拒绝任何非法枚举/注入。
 fn wr_encode_payload(req: &WrRuleReq) -> Result<String, StatusCode> {
@@ -1936,11 +1962,11 @@ fn wr_encode_payload(req: &WrRuleReq) -> Result<String, StatusCode> {
         serde_json::json!({
             "symbol": t.symbol,
             "name": t.name.chars().take(80).collect::<String>(),
-            "sec_type": if matches!(t.sec_type.as_str(), "stock" | "index" | "sector" | "etf") { &t.sec_type } else { "" },
+            "sec_type": if valid_wr_sec_type(&t.sec_type, &t.symbol) { &t.sec_type } else { "stock" },
         })
     }).collect();
     for t in &req.targets {
-        if !valid_wr_symbol(&t.symbol) {
+        if !valid_wr_symbol(&t.symbol) || !valid_wr_sec_type(&t.sec_type, &t.symbol) {
             return Err(StatusCode::BAD_REQUEST);
         }
     }
@@ -2081,6 +2107,33 @@ async fn wr_check_handler(
     Ok(Json(v))
 }
 
+// W226：动态作用域只读解析。kind=all → 当前全部自选股；kind=board + name → 子目录成分股。
+#[derive(Debug, Deserialize)]
+struct WrResolveQuery { #[serde(default = "default_resolve_kind")] kind: String, #[serde(default)] name: String }
+fn default_resolve_kind() -> String { "all".to_string() }
+
+async fn wr_resolve_handler(
+    State(st): State<AppState>, Query(q): Query<WrResolveQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    let kind = if matches!(q.kind.as_str(), "all" | "board" | "boards") {
+        q.kind.clone()
+    } else { "all".to_string() };
+    // 子目录名白名单：截断防超长注入（中文目录名允许）
+    let name = q.name.chars().take(80).collect::<String>();
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["resolve", &kind, &name])
+    }).await.map_err(|e| { eprintln!("[wr/resolve join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+// W226：列出所有已同步子目录及成分数（供前端下拉选择 board 动态作用域）。
+async fn wr_boards_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["resolve", "boards"])
+    }).await.map_err(|e| { eprintln!("[wr/boards join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
 #[cfg(test)]
 mod wr_tests {
     use super::*;
@@ -2107,6 +2160,17 @@ mod wr_tests {
         assert!(!valid_wr_symbol("600872.SH;rm -rf /"));
         assert!(!valid_wr_symbol("../etc/passwd"));
         assert!(!valid_wr_symbol("") && !valid_wr_symbol(".SH"));
+    }
+    #[test]
+    fn dynamic_sec_type_whitelist() {
+        // W226：动态作用域标记放行，普通 sec_type 仍受约束
+        assert!(valid_wr_sec_type("all", "ALL_WATCHLIST"));
+        assert!(valid_wr_sec_type("board", "BOARD_DIR"));
+        assert!(valid_wr_sec_type("stock", "600872.SH"));
+        assert!(!valid_wr_sec_type("all", "600872.SH"));   // all 必须配 ALL_WATCHLIST
+        assert!(!valid_wr_sec_type("board", "600872.SH")); // board 必须配 BOARD_DIR*
+        assert!(!valid_wr_sec_type("all_watchlist", "ALL_WATCHLIST"));
+        assert!(valid_wr_symbol("ALL_WATCHLIST") && valid_wr_symbol("BOARD_DIR"));
     }
     #[test]
     fn payload_rejects_illegal_enum() {
