@@ -34,7 +34,7 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::WatchRules, "🔔 观测条件", true),
         (Tab::Yearline, "📐 250战法参数", true),
         (Tab::DataOps, "🛠️ 数据维护", true),
-        (Tab::Cron, "⏰ 定时任务", false),
+        (Tab::Cron, "⏰ 定时任务", true),
     ]
 }
 
@@ -78,7 +78,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(11).map(|(t, label, _)| {
+                    {items.into_iter().take(12).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -89,19 +89,23 @@ fn App() -> impl IntoView {
                         }
                     }).collect_view()}
                 </nav>
-                <div class="nav-caption">"策略与系统（待迁移）"</div>
-                <nav class="side-nav">
-                    {nav_items().into_iter().skip(11).map(|(t, label, _)| {
-                        let l = label.to_string();
-                        let on_pick = pick;
-                        view! {
-                            <button
-                                class=move || if tab.get() == t { "side-link sel todo" } else { "side-link todo" }
-                                on:click=move |_| on_pick(t)
-                            >{l}</button>
-                        }
-                    }).collect_view()}
-                </nav>
+                {move || if nav_items().into_iter().skip(12).count() > 0 {
+                    view! {
+                        <div class="nav-caption">"策略与系统（待迁移）"</div>
+                        <nav class="side-nav">
+                            {nav_items().into_iter().skip(12).map(|(t, label, _)| {
+                                let l = label.to_string();
+                                let on_pick = pick;
+                                view! {
+                                    <button
+                                        class=move || if tab.get() == t { "side-link sel todo" } else { "side-link todo" }
+                                        on:click=move |_| on_pick(t)
+                                    >{l}</button>
+                                }
+                            }).collect_view()}
+                        </nav>
+                    }.into_any()
+                } else { view! { <span></span> }.into_any() }}
                 <div class="side-foot">
                     <span>"rust_main · M3d"</span>
                 </div>
@@ -125,6 +129,7 @@ fn App() -> impl IntoView {
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
                     Tab::Yearline => view! { <YearlineView/> }.into_any(),
                     Tab::DataOps => view! { <DataOpsView/> }.into_any(),
+                    Tab::Cron => view! { <CronView/> }.into_any(),
                     _ => view! {
                         <section class="card todo-card">
                             <h3>"🚧 该页面尚未迁移"</h3>
@@ -1147,6 +1152,132 @@ fn DataOpsView() -> impl IntoView {
                     <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
                 </tr> }).collect::<Vec<_>>()}
             </table></div>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P2-a：定时任务管理（对齐原版 services/cron_manager.py + Web 页）
+// 只读 list + 写操作 toggle/add/remove（受 MYSTERY_WRITE_ENABLED 保护）。
+// ===========================================================================
+#[component]
+fn CronView() -> impl IntoView {
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (sch, set_sch) = signal(String::from("0 9 * * 1-5"));
+    let (cmd, set_cmd) = signal(String::new());
+    let (comment, set_comment) = signal(String::new());
+    let (busy, set_busy) = signal(false);
+
+    let reload = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_json("/api/cron/list").await {
+                    Ok(v) => set_jobs.set(arr_of(&v, "items")),
+                    Err(e) => set_msg.set(Some((false, format!("读取失败：{}", e)))),
+                }
+            });
+        }
+    };
+    let reload0 = reload.clone();
+    wasm_bindgen_futures::spawn_local(async move { reload0(); });
+
+    let post_op = move |url: &str, body: Value, tip: String| {
+        let url = url.to_string();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(&url, &body).await {
+                Ok(_) => set_msg.set(Some((true, tip))),
+                Err(e) => set_msg.set(Some((false, format!("操作失败：{}", e)))),
+            }
+            set_busy.set(false);
+            reload();
+        });
+    };
+
+    let on_toggle = {
+        let p = post_op.clone();
+        move |jid: String, en: bool| {
+            p("/api/cron/toggle",
+              serde_json::json!({"job_id": jid, "enabled": en}),
+              format!("已{}任务", if en { "启用" } else { "停用" }));
+        }
+    };
+    let on_remove = {
+        let p = post_op.clone();
+        move |jid: String| {
+            // 删除为不可撤销操作，前端二次确认
+            if !web_sys::window().and_then(|w| w.confirm_with_message("确认删除这条定时任务？").ok())
+                    .unwrap_or(false) { return; }
+            p("/api/cron/remove", serde_json::json!({"job_id": jid}), "已删除任务".to_string());
+        }
+    };
+    let on_add = move |_| {
+        let s = sch.get();
+        let c = cmd.get();
+        let m = comment.get();
+        if s.trim().is_empty() || c.trim().is_empty() {
+            set_msg.set(Some((false, "计划表达式与命令均不能为空".into())));
+            return;
+        }
+        post_op("/api/cron/add",
+                serde_json::json!({"schedule": s, "command": c, "comment": m}),
+                "已新增任务".to_string());
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⏰ 定时任务管理（用户 crontab）"</h2>
+            <p class="muted">"对齐原版 cron_manager：job_id 为整行 SHA1 前 12 位；启停用注释/取消注释，只改目标行；env 行不暴露为任务。"</p>
+            {move || msg.get().map(|(ok, m)| view! {
+                <p class=if ok { "ok-tip" } else { "bad" }>{m}</p>
+            })}
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"job_id"</th><th>"友好名"</th><th>"分类"</th><th>"计划"</th><th>"命令"</th><th>"启用"</th><th>"操作"</th></tr>
+                {move || jobs.get().into_iter().filter(|j| jstr(j,"kind") != "env").map(|j| {
+                    let jid = jstr(&j, "job_id");
+                    let jid_t = jid.clone();
+                    let jid_r = jid.clone();
+                    let en = jbool(&j, "enabled");
+                    let en_op = !en;
+                    let t = post_op.clone();
+                    let r = post_op.clone();
+                    view! { <tr>
+                        <td>{jid}</td>
+                        <td>{jstr(&j, "label")}</td>
+                        <td>{jstr(&j, "kind")}</td>
+                        <td>{jstr(&j, "schedule")}</td>
+                        <td class="cron-cmd">{jstr(&j, "command")}</td>
+                        <td>{if en { "✅" } else { "—" }}</td>
+                        <td class="cron-ops">
+                            <button on:click=move |_| t("/api/cron/toggle",
+                                serde_json::json!({"job_id": jid_t.clone(), "enabled": en_op}),
+                                format!("已{}任务", if en_op { "启用" } else { "停用" }))>
+                                {if en { "停用" } else { "启用" }}
+                            </button>
+                            <button class="danger" on:click=move |_| {
+                                if web_sys::window().and_then(|w| w.confirm_with_message("确认删除这条定时任务？").ok()).unwrap_or(false) {
+                                    r("/api/cron/remove", serde_json::json!({"job_id": jid_r.clone()}), "已删除任务".to_string());
+                                }
+                            }>"删除"</button>
+                        </td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table></div>
+            <p class="muted">"共 " {move || jobs.get().iter().filter(|j| jstr(j,"kind") != "env").count()} " 条任务（env 行已过滤）"</p>
+
+            <h3>"➕ 新增定时任务"</h3>
+            <div class="cron-add">
+                <label>"计划表达式 "</label>
+                <input type="text" value=sch on:input=move |ev| set_sch.set(event_target_value(&ev)) placeholder="0 9 * * 1-5 或 @daily" />
+                <label>" 命令 "</label>
+                <input type="text" value=cmd on:input=move |ev| set_cmd.set(event_target_value(&ev)) placeholder="/bin/bash /path/to/script.sh" />
+                <label>" 说明(可选) "</label>
+                <input type="text" value=comment on:input=move |ev| set_comment.set(event_target_value(&ev)) />
+                <button class="danger" on:click=on_add>"新增"</button>
+            </div>
+            <p class="muted">"⚠️ 写操作会真实修改当前用户 crontab；新增/删除不可自动回滚，请谨慎。"</p>
         </section>
     }
 }

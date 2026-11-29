@@ -18,6 +18,7 @@ mod data;
 mod pinyin;
 mod scan_table;
 mod resonance;
+mod cron;
 
 use data::SqlClient;
 
@@ -115,6 +116,11 @@ async fn main() {
         // P1-d：数据维护（八类重建，写操作受 MYSTERY_WRITE_ENABLED 保护）
         .route("/api/rebuild/targets", get(rebuild_targets_handler))
         .route("/api/rebuild/start", post(rebuild_start_handler))
+        // P2-a：定时任务管理（读只读；写操作受 MYSTERY_WRITE_ENABLED 保护）
+        .route("/api/cron/list", get(cron_list_handler))
+        .route("/api/cron/toggle", post(cron_toggle_handler))
+        .route("/api/cron/add", post(cron_add_handler))
+        .route("/api/cron/remove", post(cron_remove_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -752,6 +758,57 @@ fn launch_rebuild(
         "log": log_file.to_string_lossy(),
         "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
     }))
+}
+
+// ===========================================================================
+// P2-a：定时任务管理 handlers（对齐 Python cron_manager）
+// ===========================================================================
+/// 只读：列出当前用户 crontab 任务（含 enabled/job_id/友好名/分类）。
+async fn cron_list_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let _ = &st;
+    let content = cron::crontab_list().map_err(|e| { eprintln!("[cron/list] {}", e); StatusCode::BAD_GATEWAY })?;
+    let jobs = cron::parse_crontab(&content);
+    let n = jobs.len();
+    Ok(Json(json!({"ok": true, "n": n, "items": jobs})))
+}
+
+#[derive(Debug, Deserialize)]
+struct CronToggleReq { job_id: String, enabled: bool }
+
+/// 写：启停单条任务（注释/取消注释目标行）。
+async fn cron_toggle_handler(
+    State(st): State<AppState>, Json(req): Json<CronToggleReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let changed = cron::set_enabled(&req.job_id, req.enabled)
+        .map_err(|e| { eprintln!("[cron/toggle] {}", e); StatusCode::BAD_GATEWAY })?;
+    Ok(Json(json!({"ok": true, "job_id": req.job_id, "enabled": req.enabled, "changed": changed})))
+}
+
+#[derive(Debug, Deserialize)]
+struct CronAddReq { schedule: String, command: String, #[serde(default)] comment: String }
+
+/// 写：追加一条任务。
+async fn cron_add_handler(
+    State(st): State<AppState>, Json(req): Json<CronAddReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let job = cron::add_job(&req.schedule, &req.command, &req.comment)
+        .map_err(|e| { eprintln!("[cron/add] {}", e); StatusCode::BAD_REQUEST })?;
+    Ok(Json(json!({"ok": true, "job": job})))
+}
+
+#[derive(Debug, Deserialize)]
+struct CronRemoveReq { job_id: String }
+
+/// 写：删除一条任务（连同紧邻说明注释）。
+async fn cron_remove_handler(
+    State(st): State<AppState>, Json(req): Json<CronRemoveReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let changed = cron::remove_job(&req.job_id)
+        .map_err(|e| { eprintln!("[cron/remove] {}", e); StatusCode::BAD_GATEWAY })?;
+    Ok(Json(json!({"ok": true, "job_id": req.job_id, "changed": changed})))
 }
 
 #[derive(Debug, Deserialize)]

@@ -183,3 +183,14 @@ a.report-link:hover, a.report-link.sel { background: #d1fae5; color: #065f46; }
 .rebuild-slow select, .rebuild-slow input[type=number] { padding: 6px 8px;
   border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
 .rebuild-slow input[type=number] { width: 90px; }
+/* P2-a 定时任务管理页 */
+td.cron-cmd { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.cron-ops { white-space: nowrap; }
+td.cron-ops button { padding: 3px 8px; font-size: 11px; margin-right: 4px; }
+.cron-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0;
+  padding: 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; }
+.cron-add label { font-size: 12px; color: #374151; }
+.cron-add input[type=text] { padding: 6px 8px; border: 1px solid #d1d5db;
+  border-radius: 6px; font-size: 12px; }
+.cron-add input[placeholder="0 9 * * 1-5 或 @daily"] { width: 170px; }
+.cron-add input[placeholder="/bin/bash /path/to/script.sh"] { width: 260px; }
