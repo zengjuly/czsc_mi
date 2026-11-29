@@ -630,6 +630,13 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W215 · P2-b 飞书通知核对 + 自选股分级W192（rust_main 2f9f7cd）
+- 产物：`/workspace/W215_P2-b_飞书通知核对与自选股分级_自测与交付.md`
+- 飞书结论：通知触发在 cli.py(scan完成/watch detect)/watch_service.py(观测命中)；Rust launch_scan 未带 --no-notify，通知随 CLI 复用完整继承；W191 三类机器人为 env/文件配置无 Web 页——故飞书发送**不在 Rust 重写**（避免双份通知）。
+- 自选股分级：新增 `watchlist.rs`（list_items 只读 watchlist.json/norm_priority；tier_of held 恒最高挡；set_priority 写复用 CLI `czsc-mi watchlist priority` 不直接改 json）；API `GET /api/watchlist/items`（253条 symbol/name/source/board/held/priority/tier）+ `POST /api/watchlist/priority`（写，代码格式校验）；前端自选股页叠加 `WatchlistTierView`（253只表格+六档筛选chip+勾选+级别下拉+应用）。
+- 验证：watchlist 单测 2/2；Rust vs Python 对 O3 真实 watchlist 253只 symbol集合一致+四字段零差异+tier分布 P9=242/held=11；写闭环设 600872.SH priority=1→tier=P1→恢复零残留；Playwright E2E 15/15（含五档chip、253表、P9筛选、P0/P2 回归、移动端、无JS异常）。
+- 边界：飞书发送/机器人配置随 CLI 继承未重写；daily-rebuild/valuation-sync 仍走原版CLI/cron；P3(个股图表+数据治理)未开始。
+
 #### W214 · P2-a 定时任务管理页（rust_main 29c203b，侧栏全迁移）
 - 产物：`/workspace/W214_P2-a_定时任务管理页_自测与交付.md`
 - 核心：新增 `mystery-server/src/cron.rs`（纯 Rust 复刻 cron_manager.py：entry_id=整行UTF-8 SHA1前12位、parse_crontab 识别env/纯注释/禁用行、valid_schedule、set_enabled 注释/取消注释只改目标行、add_job/remove_job）；API `GET /api/cron/list`（只读）+ `POST /api/cron/toggle|add|remove`（写，write_guard）；前端 `CronView`（任务表+友好名映射+启停/删除二次确认+新增表单，env行过滤）；侧栏 take/skip 11→12，Cron 标记已迁移，待迁移组空时整组隐藏。
