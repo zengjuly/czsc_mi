@@ -630,6 +630,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W218 · 运行时配置覆盖层网页读写 5 组（收官后补齐 W212 写操作边界）
+- 产物：`/workspace/W218_配置覆盖层网页读写_自测与交付.md`
+- 背景：全量规格复审定位到 W212 如实标注的最后一处写操作边界——系统状态页 5 组运行时配置覆盖层仍走原版 CLI/Streamlit，Rust 端只读；原版 W74 明确要求「参数可在网页修改并一键还原默认值」，W204 基线 P1 点名「系统状态含共振口径面板」。补齐后达成真正全对齐。
+- 5 组：resonance(W74,7字段) / wave3(W75/W76,4) / candle(W82,5) / sector(W85,5) / yearline(W178,32，来自 core.PARAM_FIELDS)。均为纯 JSON 覆盖层（`<repo>/data/*.json`，不写业务库）。
+- 方案（口径零偏差）：新增 `rust/scripts/config_panel.py` 桥接脚本，3 子命令 overview/save/reset 全部调用原版 `runtime_settings`/`analyze` 的 `*_options_display/defaults/override_exists` 与 `save_*_override`/`clear_*_override`（原子写 `.tmp`→replace、只存白名单字段），写前自动备份覆盖层到 `config_backups/`（带时间戳）。Rust server fork 生产 venv python 执行该脚本（cwd=原版项目根、HOME=/tmp 绕开 czsc 缓存权限，spawn_blocking 隔离）。
+- 后端：`GET /api/config/overview` 只读聚合；`POST /api/config/save {group,opts}` / `POST /api/config/reset {group}` 写操作受 `MYSTERY_WRITE_ENABLED` 保护，group 白名单非法 400。AppState 新增 `repo_dir`/`config_script`（env `MYSTERY_REPO_DIR`/`MYSTERY_CONFIG_SCRIPT` 可覆盖）。
+- 前端：`ConfigPanelView`（系统状态页）5 组 `<details>` 折叠面板，字段元数据驱动控件（select/number/text）+ 当前生效 vs 生产默认对比表 + 保存/一键还原按钮。修复两处 Leptos 响应式陷阱：组列表渲染包进 `move ||` 闭包、取 overview 的 `data` 层而非顶层 `ok/data`。
+- 验证：后端编译+单测 1/1（白名单含注入）；前端 wasm+trunk 通过；E2E 23/23（5组字段表行数 8/5/6/6/33、53控件、双按钮、全回归、移动端）；写闭环 save→生效→恢复；**零残留**：生产 4 组覆盖层 save 测试后 sha256 与基线逐字节一致，candle 保持不存在（resonance 生产自定义态 off/1.2 绝不 clear，只 save→原样恢复）。
+- 边界：配置写入复用原版函数口径绝对一致；备份目录随写操作累积不自动 GC（同原版）；观测条件增删改原版 Web 亦无独立写入页（走 CLI），不在范围。至此 W212 标注的写操作边界已补齐。
+
 #### W217 · 缠论交互图复用原版 czsc plot_html（rust_main 6643070，收官后对齐增强）
 - 产物：`/workspace/W217_缠论交互图复用原版czsc_plot_html_自测与交付.md`
 - 背景：W216 如实标注的最后一处功能降级——原版 plotly 缠论交互图（日/周/月）未用 Rust 重绘，Rust 仅结构文本降级；本批补齐，达成真正全对齐。
