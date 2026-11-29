@@ -625,10 +625,21 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ---
 
-> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 169 份 czsc_mi 相关交付文档（含 165 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
+> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 170 份 czsc_mi 相关交付文档（含 166 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W222）（14 份）
+## 十三、全栈 Rust 重构（W195–W223）（15 份）
+
+#### W223 · 板块页成分股扫描快捷入口补齐（Top10 同步分析 + 后台扫描全部成分股）
+- 产物：`/workspace/W223_板块成分股扫描快捷入口补齐_自测与交付.md`
+- 背景：W222 对比登记的唯一「入口形态差异」——原版板块钻取页有两个快捷按钮（分析板块成分股 Top10 / 后台扫描全部成分股），走进程内 `scan_market(universe=行业板块成分股, scan_type=sector:{name})`；Rust 此前只有扫描页建任务主路径，无板块上下文一键扫描。按全量对齐铁律补齐。
+- 实现：
+  - 新增 `rust/scripts/sector_scan_panel.py`：`stocks/top10/bg` 三子命令，复用原版 `get_sector_stocks`（W175 自动同步兜底）+ `scan_market(universe=...)` + `bg_task_log`，口径零偏差。Rust CLI 的 `--board` 是 tdx_local 自选板块口径，与行业板块成分股口径不同，故不走 CLI，桥接脚本直调 service。
+  - 后端 3 条 API：`GET /api/sector/scan/stocks`（只读，含自动同步）、`POST /api/sector/scan/top10`（同步扫描前 10 只出结果表）、`POST /api/sector/scan/bg`（systemd-run 独立进程 + bg_task_log 台账）。板块代码归一化兼容 `881155.TI` 带后缀与 `881155` 纯数字（防注入）。
+  - 终止链路统一：pkill 模式放宽为 `bg-task-id {id}`，脚本命令行附加 `--bg-task-id` 标记，保证板块扫描进程可被 `/api/task/stop` 终止兜底命中。
+  - 前端 `SectorView` 补两个按钮 + Top10 结果表（代码/名称/得分/建议，名称可跳个股完整明细），写操作受 `write_guard` 保护。
+- 验证：`cargo test --workspace` 39 passed / 0 failed（新增 sector_scan_tests 3 项）；server release + trunk wasm 全通过；Top10 银行板块实测 10 只成分股字段齐全、平安银行 33 分居首；后台扫描实测 `42/42`、`n_results=42`、`job_id=10`、`scan_type=sector:银行`、`scope=sector` 与原版 _bg_launch 一致；E2E 8/8 PASS（含点 Top10 结果名称跳个股详情）；测试产生的 4 个 sector job / 104 results / 2 台账精确清理，零残留（jobs=6/results=12173/ledger=13 归位）。
+- 边界：至此 W222 登记的全部「入口形态差异」已清零；飞书通知/数据治理/Excel 仍为等价复用（拉起原版 CLI 继承），非功能缺失。
 
 #### W222 · 原版/Rust 全功能详细对比 + 漏项补齐（个股评论 CRUD / 拼音联想全入口 / 扫描详情排序筛选统计）
 - 产物：`/workspace/W222_全量功能详细对比与漏项补齐_自测与交付.md`
@@ -638,7 +649,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
   - **首字母联想补齐 3 个应用点**：原版 W104 应用于个股页、板块选择、观测条件多标的、添加自选股；Rust 此前仅个股页有。新增 `/api/sector/search`（复用 `pinyin::initials` 口径，行业/概念分组 + limit 白名单），板块钻取页加拼音搜索；自选股管理「加入」区、观测条件多标的编辑器复用 `/api/stock/search` 加联想下拉，选中代码统一转 `600519.SH` 展示格式。
   - **扫描详情独立页表格能力对齐**：原版 `?scan_job=ID` 详情页具备全量筛选/排序/分页；W221 详情页只有分页。本批在 `ScanDetailView` 补齐关键字筛选、8 列下拉筛选、13 字段排序（表头点击 + 升降序）、统计摘要（评分/回撤/PB/PE/股息率均值），与主扫描表口径一致。
 - 验证：server release + trunk wasm + CSS 全通过；`cargo test --workspace` 全绿（新增 cmt_tests 2 项，服务端 25 passed）；评论写闭环 add→update→delete 经公网 API 正确，快照 sha256 前后一致（`bc0363b4…`），非法标的 400；E2E 8/8 PASS（评论增删改查、板块/自选/观测三处拼音联想、扫描详情排序筛选统计、移动端侧栏收起、无 JS 异常）。
-- 边界：原版板块页「分析成分股 Top10 / 后台扫描全部成分股」为进程内 `scan_market(universe=...)` 快捷入口，Rust 通过扫描页的任务启动 + 个股/板块详情跳转覆盖主链路，未做与 Web 任务台账完全同形的二次封装；其余原版 CLI 均由 Rust 桥接脚本/系统 crontab 复用，无重复实现。
+- 边界：本批登记的「原版板块页 Top10/后台扫描快捷入口未同形封装」差异已由 **W223** 补齐（新增板块上下文一键扫描 + 桥接脚本 + bg_task_log 台账）；其余原版 CLI 均由 Rust 桥接脚本/系统 crontab 复用，无重复实现。
 
 #### W221 · 用户验收反馈修复 + Web 原则落地（指数/个股独立页/板块行业口径/扫描详情独立页/表头排序分页统计/观测触发）
 - 产物：`/workspace/W221_用户反馈修复与Web原则落地_自测与交付.md`
