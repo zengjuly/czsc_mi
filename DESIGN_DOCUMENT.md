@@ -625,10 +625,21 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ---
 
-> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 172 份 czsc_mi 相关交付文档（含 168 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
+> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 173 份 czsc_mi 相关交付文档（含 169 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W225）（17 份）
+## 十三、全栈 Rust 重构（W195–W226）（18 份）
+
+#### W226 · 观测条件「全部自选股」动态生效 + 自选股子目录
+- 产物：`/workspace/W226_观测条件全部自选股动态生效与自选股子目录_自测与交付.md`
+- 背景：用户反馈「观测条件支持对所有自选股生效，不需要展示所有的自选股票 / 自选股票支持子目录」。原版 W176「选择全部自选股」是**静态展开**进 targets（新增自选股不生效、详情罗列 253 只）；用户要**动态引用**。
+- 实现（口径零偏差）：
+  - **原版共享函数收敛**：`watch_service.py` 新增 `_target_records()`，把动态标记 `ALL_WATCHLIST`（全部自选股）/`BOARD_DIR`（子目录，目录名放 name）实时展开为当前自选股/板块成分，`_target_symbols()` 与 `evaluate_all` 的 `name_map` 统一改用它 → 原版网页手动检测 / 原版后台定时任务 / Rust 桥接 check 三路径同时生效；board 解析优先 tdx 快照，缺失时从 watchlist 条目 `board` 字段反查（O3 现有 9 个真实目录）。
+  - **桥接脚本**：`watch_rules_panel.py` 的 `list`/`detail` 附 `dynamic_scopes`（前端只显示「动态 N 只」不罗列股票），新增只读 `resolve`（all/board/boards）。
+  - **服务端**：新增 `GET /api/watch/resolve`、`/api/watch/boards`；`watch_rules/detail` handler 改走桥接脚本（原版 list_rules 口径）；白名单 `valid_wr_sec_type` 防伪造作用域。
+  - **前端**：观测条件表单加「作用范围」（指定标的/全部自选股/子目录）+ 实时覆盖数预览；列表/详情动态折叠；自选股列表加「子目录」筛选 chips，`board_text()` 修复数组显示「—」。
+- 验证：`cargo test --workspace` **40 passed / 0 failed**；server release + trunk wasm 通过；原版动态展开单测 4/4 + board 兜底 9 目录 PASS；写闭环 + 零残留（快照 sha256 `0595e324…` 一致）PASS，检测展开数 564=508+56 精确吻合；E2E **12/12 PASS**；全站 13/13 PASS 零 JS 异常；公网 200。
+- 边界：动态标记只在 targets 存 1 条记录，不写全部自选股；静态规则与原行为完全不变；原版 mi_fav 规则同步（watch_sync.export_rules）原样导出标记，跨实例各自按本地自选股解析。
 
 #### W225 · 用户反馈 4 项修复（详情新标签 / 个股名称与结构化研判 / 一级行业板块）
 - 产物：`/workspace/W225_用户反馈4项修复_自测与交付.md`

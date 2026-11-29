@@ -89,15 +89,85 @@ def _bars(db, symbol: str, period: str):
         return None
 
 
-def _target_symbols(db, rule: Dict) -> List[str]:
-    """W176：规则的全部标的；兼容旧规则（无 target 行）用 symbol。"""
+# W226：动态标的标记——「对所有自选股生效」「按子目录生效」。
+# 原版 W176 的「选择全部自选股」是静态展开（勾选时把当时自选股全量写入 targets），
+# 之后新增自选股不生效；动态标记只存一条记录，评估时实时解析当前自选股/子目录成分。
+# 解析统一收敛在 _target_records，使原版网页手动检测、后台定时任务、Rust 桥接
+# check 三条路径口径完全一致（口径零偏差）。
+DYN_ALL_SYMBOL = 'ALL_WATCHLIST'
+DYN_BOARD_SYMBOL = 'BOARD_DIR'
+
+
+def _watch_items() -> List[Dict]:
     try:
-        syms = db.get_rule_symbols(rule['id']) if hasattr(db, 'get_rule_symbols') else []
+        from . import watchlist as _wl
+        return list(_wl.load_watchlist_items() or [])
     except Exception:
-        syms = []
-    if not syms and rule.get('symbol'):
-        syms = [rule['symbol']]
-    return [s for s in syms if s and s != 'MULTI']
+        return []
+
+
+def _board_symbols(board_name: str) -> List[str]:
+    """子目录成分股：优先 tdx_boards 快照；无快照时从 watchlist 条目的 board 字段反查。"""
+    if not board_name:
+        return []
+    try:
+        from . import watchlist as _wl
+        syms = [str(x) for x in (_wl.codes_of_board(board_name) or []) if x]
+        if syms:
+            return syms
+        # W226 兜底：未同步 tdx_boards.json 时，直接从自选股 board 字段反查
+        for it in _watch_items():
+            if board_name in (it.get("board") or []):
+                syms.append(str(it.get("symbol") or ""))
+        return [s for s in syms if s]
+    except Exception:
+        return []
+
+
+def _target_records(db, rule: Dict) -> List[Dict]:
+    """规则标的完整记录，动态标记实时展开为当前自选股/子目录成分（W226）。
+
+    - sec_type='all'（symbol=ALL_WATCHLIST）：全部自选股，每次评估实时读取；
+    - sec_type='board'（symbol=BOARD_DIR*，name=板块名）：该子目录当前成分股；
+    - 其余按静态 target 处理；兼容旧规则（无 target 行）用 symbol 兜底。
+    """
+    try:
+        raw = list(rule.get('targets') or [])
+    except Exception:
+        raw = []
+    if not raw and rule.get('symbol') and rule.get('symbol') != 'MULTI':
+        raw = [{'symbol': rule['symbol'], 'name': '', 'sec_type': 'stock'}]
+    items_cache = None
+    out: List[Dict] = []
+    seen = set()
+    for t in raw:
+        sym = str(t.get('symbol') or '').strip()
+        sec = str(t.get('sec_type') or 'stock')
+        if not sym:
+            continue
+        if sec == 'all' or sym == DYN_ALL_SYMBOL:
+            if items_cache is None:
+                items_cache = _watch_items()
+            for it in items_cache:
+                s = str(it.get('symbol') or '').strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    out.append({'symbol': s, 'name': str(it.get('name') or ''),
+                                'sec_type': 'stock'})
+        elif sec == 'board' or sym.startswith(DYN_BOARD_SYMBOL):
+            for s in _board_symbols(str(t.get('name') or '')):
+                if s not in seen:
+                    seen.add(s)
+                    out.append({'symbol': s, 'name': '', 'sec_type': 'stock'})
+        elif sym != 'MULTI' and sym not in seen:
+            seen.add(sym)
+            out.append(t)
+    return out
+
+
+def _target_symbols(db, rule: Dict) -> List[str]:
+    """W176/W226：规则的全部标的 symbol；动态标记实时展开（口径零偏差）。"""
+    return [t['symbol'] for t in _target_records(db, rule)]
 
 
 def evaluate_all(db, symbols: Optional[List[str]] = None,
@@ -146,7 +216,7 @@ def evaluate_all(db, symbols: Optional[List[str]] = None,
         if symbols:
             targets = [t for t in targets if t in set(symbols)] or targets
         name_map = {t.get('symbol'): t.get('name', '')
-                    for t in (rule.get('targets') or [])}
+                    for t in _target_records(db, rule)}
         hit_symbols = []
         for sym in targets:
             bp = {}
