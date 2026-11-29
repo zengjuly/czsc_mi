@@ -42,6 +42,8 @@ struct AppState {
     repo_dir: PathBuf,
     /// W218：config_panel 桥接脚本路径。
     config_script: PathBuf,
+    /// W219：watchlist_panel 桥接脚本路径（自选股导入/导出/板块同步/持仓/增删）。
+    watchlist_script: PathBuf,
 }
 
 impl AppState {
@@ -96,6 +98,9 @@ async fn main() {
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi".to_string()));
     let config_script = PathBuf::from(std::env::var("MYSTERY_CONFIG_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/config_panel.py".to_string()));
+    // W219：watchlist_panel 桥接脚本（与 config_script 同目录）。
+    let watchlist_script = PathBuf::from(std::env::var("MYSTERY_WATCHLIST_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -107,6 +112,7 @@ async fn main() {
         log_dir,
         repo_dir,
         config_script,
+        watchlist_script,
     };
 
     let api = Router::new()
@@ -154,6 +160,16 @@ async fn main() {
         .route("/api/config/overview", get(config_overview_handler))
         .route("/api/config/save", post(config_save_handler))
         .route("/api/config/reset", post(config_reset_handler))
+        // W219：自选股管理（导入/导出/板块同步/持仓/增删；读只读、写受 write_guard 保护）
+        .route("/api/watchlist/overview", get(wl_overview_handler))
+        .route("/api/watchlist/export", get(wl_export_handler))
+        .route("/api/watchlist/import", post(wl_import_handler))
+        .route("/api/watchlist/import-tdx", post(wl_import_tdx_handler))
+        .route("/api/watchlist/sync-boards", post(wl_sync_boards_handler))
+        .route("/api/watchlist/refresh-board-names", post(wl_refresh_boards_handler))
+        .route("/api/watchlist/hold", post(wl_hold_handler))
+        .route("/api/watchlist/add", post(wl_add_handler))
+        .route("/api/watchlist/remove", post(wl_remove_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -1287,6 +1303,242 @@ async fn config_reset_handler(
         run_config_script(&st2, &["reset", &group, &backup_dir])
     }).await.map_err(|e| { eprintln!("[config/reset join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
+}
+
+// ===========================================================================
+// W219：自选股管理（导入/导出/板块同步/持仓/增删）—— 对齐原版网页 stock.py
+// 写入口 + W204 CLI 基线 watchlist 子命令。桥接脚本 scripts/watchlist_panel.py
+// 复用原版 mystery.services.watchlist 函数，口径零偏差；Rust 只做白名单分发、
+// write_guard 保护、备份目录注入。写操作前由脚本自动备份 watchlist.json。
+// ===========================================================================
+
+/// 调用 watchlist_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
+/// cwd = 原版项目根（import mystery 可用）；HOME=/tmp 绕开 czsc 缓存权限。
+fn run_watchlist_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.watchlist_script)
+        .args(args)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .output()
+        .map_err(|e| { eprintln!("[wl-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if out.status.success() {
+        // 正常退出码=0：解析 JSON 原样返回。
+        let raw = String::from_utf8_lossy(&out.stdout);
+        return serde_json::from_str(raw.trim())
+            .map_err(|e| { eprintln!("[wl-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
+    }
+    // 非零退出：业务失败（脚本已输出 {"ok":false,error:...}）优先透传 400。
+    let raw = String::from_utf8_lossy(&out.stdout);
+    if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
+        if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
+            return Ok(v);
+        }
+    }
+    eprintln!("[wl-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
+    Err(StatusCode::BAD_GATEWAY)
+}
+
+fn wl_backup_dir(st: &AppState) -> String {
+    st.log_dir.join("watchlist_backups").to_string_lossy().to_string()
+}
+
+/// 只读：聚合已同步板块/可用板块/只数/持仓数。
+async fn wl_overview_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["overview"]))
+        .await.map_err(|e| { eprintln!("[wl/overview join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 只读：导出自选（json/csv/txt/ths/tdx）。
+async fn wl_export_handler(
+    State(st): State<AppState>, Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    let fmt = q.get("fmt").cloned().unwrap_or_else(|| "json".to_string());
+    if !valid_wl_export_fmt(&fmt) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["export", &fmt]))
+        .await.map_err(|e| { eprintln!("[wl/export join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlImportReq { fmt: String, mode: String, text: String }
+
+/// 写：导入自选（base64 文本），写前备份。
+async fn wl_import_handler(
+    State(st): State<AppState>, Json(req): Json<WlImportReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if !valid_wl_import_fmt(&req.fmt) || !valid_wl_mode(&req.mode) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // 文本转 base64，避免注入/参数拼接；大小上限 2MB。
+    if req.text.len() > 2_000_000 { return Err(StatusCode::PAYLOAD_TOO_LARGE); }
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(req.text.as_bytes());
+    let bk = wl_backup_dir(&st);
+    let fmt = req.fmt.clone(); let mode = req.mode.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        run_watchlist_script(&st, &["import", &fmt, &mode, &b64, &bk])
+    }).await.map_err(|e| { eprintln!("[wl/import join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：从通达信 zxg.blk 导入，写前备份。
+async fn wl_import_tdx_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["import-tdx", &bk]))
+        .await.map_err(|e| { eprintln!("[wl/import-tdx join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlSyncBoardsReq {
+    #[serde(default)]
+    boards: Option<Vec<String>>,
+    #[serde(default)]
+    force_full: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// 写（dry_run 只读）：同步自选板块，写前备份。
+async fn wl_sync_boards_handler(
+    State(st): State<AppState>, Json(req): Json<WlSyncBoardsReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if let Some(bs) = &req.boards {
+        if bs.len() > 200 || bs.iter().any(|b| b.len() > 64 || b.contains('\n')) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    let boards_json = serde_json::to_string(&req.boards).unwrap_or_else(|_| "null".to_string());
+    let force = if req.force_full { "true" } else { "false" };
+    let dry = if req.dry_run { "true" } else { "false" };
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watchlist_script(&st, &["sync-boards", &boards_json, force, dry, &bk])
+    }).await.map_err(|e| { eprintln!("[wl/sync join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：刷新板块展示名，写前备份。
+async fn wl_refresh_boards_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["refresh-board-names", &bk]))
+        .await.map_err(|e| { eprintln!("[wl/refresh join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlHoldReq { codes: Vec<String>, held: bool }
+
+/// 写：批量标记持仓，写前备份。
+async fn wl_hold_handler(
+    State(st): State<AppState>, Json(req): Json<WlHoldReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.codes.len() > 2000 || req.codes.iter().any(|c| c.len() > 16 || c.contains('\n')) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let codes_json = serde_json::to_string(&req.codes).unwrap_or_else(|_| "[]".to_string());
+    let onoff = if req.held { "on" } else { "off" };
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watchlist_script(&st, &["hold", &codes_json, onoff, &bk])
+    }).await.map_err(|e| { eprintln!("[wl/hold join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlAddReq { code: String, #[serde(default)] name: String, #[serde(default)] source: String }
+
+/// 写：加入自选，写前备份。
+async fn wl_add_handler(
+    State(st): State<AppState>, Json(req): Json<WlAddReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let code = req.code.clone();
+    if !valid_wl_code(&code) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let name = req.name.clone();
+    let source = if matches!(req.source.as_str(), "tdx_local" | "manual" | "scan") {
+        req.source.clone()
+    } else { "manual".to_string() };
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watchlist_script(&st, &["add", &code, &name, &source, &bk])
+    }).await.map_err(|e| { eprintln!("[wl/add join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlRemoveReq { code: String }
+
+/// 写：移出自选，写前备份。
+async fn wl_remove_handler(
+    State(st): State<AppState>, Json(req): Json<WlRemoveReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let code = req.code.clone();
+    if !valid_wl_code(&code) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["remove", &code, &bk]))
+        .await.map_err(|e| { eprintln!("[wl/remove join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+// W219：格式/安全白名单纯函数（供单测与 handler 共用）。
+fn valid_wl_export_fmt(f: &str) -> bool {
+    matches!(f, "json" | "csv" | "txt" | "ths" | "tdx")
+}
+fn valid_wl_import_fmt(f: &str) -> bool {
+    matches!(f, "auto" | "json" | "csv" | "txt" | "ths" | "tdx")
+}
+fn valid_wl_mode(m: &str) -> bool {
+    matches!(m, "merge" | "replace")
+}
+fn valid_wl_code(c: &str) -> bool {
+    !c.is_empty() && c.len() <= 16
+        && c.chars().all(|x| x.is_ascii_alphanumeric() || x == '.' || x == '_')
+        && !c.starts_with('.') && !c.ends_with('.')
+}
+
+#[cfg(test)]
+mod wl_tests {
+    use super::*;
+    #[test]
+    fn export_fmt_whitelist() {
+        for f in ["json", "csv", "txt", "ths", "tdx"] { assert!(valid_wl_export_fmt(f)); }
+        for f in ["", "JSON", "json;rm", "../x", "xlsx", "auto"] { assert!(!valid_wl_export_fmt(f)); }
+    }
+    #[test]
+    fn import_fmt_mode_whitelist() {
+        assert!(valid_wl_import_fmt("auto"));
+        assert!(valid_wl_import_fmt("tdx"));
+        assert!(!valid_wl_import_fmt("evil"));
+        assert!(valid_wl_mode("merge"));
+        assert!(valid_wl_mode("replace"));
+        assert!(!valid_wl_mode("drop"));
+    }
+    #[test]
+    fn code_injection_guard() {
+        assert!(valid_wl_code("600872.SH"));
+        assert!(valid_wl_code("000100.SZ"));
+        assert!(!valid_wl_code(""));
+        assert!(!valid_wl_code("600872.SH;rm -rf /"));
+        assert!(!valid_wl_code("60 0872"));
+        assert!(!valid_wl_code("../etc/passwd"));
+    }
 }
 
 #[cfg(test)]

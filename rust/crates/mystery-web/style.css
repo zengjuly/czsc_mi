@@ -226,3 +226,12 @@ details li { margin: 2px 0; }
 .cfg-actions button { padding: 7px 16px; border-radius: 6px; cursor: pointer; }
 .cfg-actions button.primary { background: #2563eb; color: #fff; border: none; }
 .cfg-actions button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* W219 自选股管理（导入/导出/板块同步/持仓/增删） */
+.wl-ops-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin: 12px 0; }
+.wl-op-block { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 14px; background: #fafbfc; }
+.wl-op-block h3 { font-size: 14px; margin: 0 0 8px; color: #1f2937; }
+.wl-op-block textarea { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 6px 8px;
+  border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; resize: vertical; }
+.wl-op-block input[type=text] { padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
+.wl-op-block label { font-size: 13px; color: #374151; }

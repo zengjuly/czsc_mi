@@ -123,7 +123,7 @@ fn App() -> impl IntoView {
                     Tab::Resonance => view! { <ResonanceView/> }.into_any(),
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
-                    Tab::Watch => view! { <><WatchlistTierView/><WatchView/></> }.into_any(),
+                    Tab::Watch => view! { <><WatchlistTierView/><WatchlistOpsView/><WatchView/></> }.into_any(),
                     Tab::Stock => view! { <><StockView/><StockFullView/></> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
@@ -1847,6 +1847,217 @@ fn SectorView() -> impl IntoView {
                     </div>
                 }.into_any()
             }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// W219：自选股管理（导出/导入/板块同步/持仓/增删）—— 对齐原版网页 stock.py
+// 写入口 + W204 CLI watchlist 子命令。导出走 Blob 下载；导入走文本框粘贴
+// （覆盖 CLI import 全部格式，入口从文件上传改为粘贴，能力无损）。
+// ===========================================================================
+
+/// 用 Blob + <a download> 触发浏览器下载。
+fn download_text(filename: &str, text: &str, mime: &str) {
+    use wasm_bindgen::JsValue;
+    let arr = js_sys::Array::new();
+    arr.push(&JsValue::from_str(text));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(mime);
+    if let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&arr, &opts) {
+        if let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) {
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                if let Ok(a) = doc.create_element("a") {
+                    let _ = a.set_attribute("href", &url);
+                    let _ = a.set_attribute("download", filename);
+                    if let Some(el) = a.dyn_into::<web_sys::HtmlAnchorElement>().ok() {
+                        el.click();
+                    }
+                }
+            }
+            let _ = web_sys::Url::revoke_object_url(&url);
+        }
+    }
+}
+
+#[component]
+fn WatchlistOpsView() -> impl IntoView {
+    let (ov, set_ov) = signal::<Value>(Value::Null);
+    let (msg, set_msg) = signal::<String>(String::new());
+    let (busy, set_busy) = signal::<bool>(false);
+    // 导入表单
+    let (imp_fmt, set_imp_fmt) = signal::<String>("auto".to_string());
+    let (imp_mode, set_imp_mode) = signal::<String>("merge".to_string());
+    let (imp_text, set_imp_text) = signal::<String>(String::new());
+    // 新增/移除
+    let (add_code, set_add_code) = signal::<String>(String::new());
+    let (add_name, set_add_name) = signal::<String>(String::new());
+    let (del_code, set_del_code) = signal::<String>(String::new());
+    // 板块选择
+    let (sel_boards, set_sel_boards) = signal::<Vec<String>>(Vec::new());
+
+    let reload = move || {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        let o = set_ov.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            match fetch_json("/api/watchlist/overview").await {
+                Ok(v) => { o.set(v); s.set("已加载".into()); },
+                Err(e) => s.set(format!("加载失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+    reload();
+
+    let on_export = move |fmt: &'static str| {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            let url = format!("/api/watchlist/export?fmt={}", fmt);
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    let text = v.get("data").and_then(|d| d.get("text")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let ext = if fmt == "tdx" { "blk" } else if fmt == "ths" { "txt" } else { fmt };
+                    let mime = if fmt == "json" { "application/json" } else if fmt == "csv" { "text/csv" } else { "text/plain" };
+                    download_text(&format!("watchlist.{}", ext), &text, mime);
+                    s.set(format!("已导出 {}（{} 字符）", fmt, text.len()));
+                },
+                Err(e) => s.set(format!("导出失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+
+    let do_post = move |url: &'static str, body: Value, okmsg: String| {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        let r = reload.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            match fetch_post(url, &body).await {
+                Ok(v) => {
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+                        let e = v.get("error").and_then(|x| x.as_str()).unwrap_or("业务失败");
+                        s.set(format!("失败: {}", e));
+                    } else {
+                        s.set(okmsg);
+                        r();
+                    }
+                },
+                Err(e) => s.set(format!("失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+
+    let on_import = move |_| {
+        let fmt = imp_fmt.get(); let mode = imp_mode.get(); let text = imp_text.get();
+        if text.trim().is_empty() { set_msg.set("请先粘贴导入内容".into()); return; }
+        do_post("/api/watchlist/import",
+            serde_json::json!({"fmt": fmt, "mode": mode, "text": text}),
+            "导入完成".into());
+    };
+    let on_import_tdx = move |_| {
+        do_post("/api/watchlist/import-tdx", serde_json::json!({}), "已从通达信 zxg.blk 导入".into());
+    };
+    let on_sync = move |_| {
+        let boards = sel_boards.get();
+        let bj = if boards.is_empty() { Value::Null } else { serde_json::to_value(&boards).unwrap_or(Value::Null) };
+        do_post("/api/watchlist/sync-boards",
+            serde_json::json!({"boards": bj, "force_full": false, "dry_run": false}),
+            "板块同步完成".into());
+    };
+    let on_refresh = move |_| {
+        do_post("/api/watchlist/refresh-board-names", serde_json::json!({}), "板块名已刷新".into());
+    };
+    let on_add = move |_| {
+        let code = add_code.get(); let name = add_name.get();
+        if code.trim().is_empty() { set_msg.set("请填代码".into()); return; }
+        do_post("/api/watchlist/add",
+            serde_json::json!({"code": code, "name": name, "source": "manual"}),
+            "已加入自选".into());
+    };
+    let on_remove = move |_| {
+        let code = del_code.get();
+        if code.trim().is_empty() { set_msg.set("请填代码".into()); return; }
+        do_post("/api/watchlist/remove", serde_json::json!({"code": code}), "已移出自选".into());
+    };
+
+    view! {
+        <section class="card wl-ops">
+            <h2>"🗂️ 自选股管理（通达信同步 / 导入导出）"</h2>
+            <p class="muted">{move || msg.get()}</p>
+            <div class="wl-ops-grid">
+                <div class="wl-op-block">
+                    <h3>"⬇ 导出"</h3>
+                    <div class="cfg-actions">
+                        <button on:click=move |_| on_export("json")>"JSON"</button>
+                        <button on:click=move |_| on_export("csv")>"CSV"</button>
+                        <button on:click=move |_| on_export("txt")>"TXT"</button>
+                        <button on:click=move |_| on_export("ths")>"同花顺"</button>
+                        <button on:click=move |_| on_export("tdx")>"通达信"</button>
+                    </div>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"⬆ 导入（粘贴内容）"</h3>
+                    <div class="cfg-actions">
+                        <label>"格式 " <select on:change=move |ev| set_imp_fmt.set(event_target_value(&ev))>
+                            <option value="auto">"自动识别"</option>
+                            <option value="json">"JSON"</option>
+                            <option value="csv">"CSV"</option>
+                            <option value="txt">"TXT 代码"</option>
+                            <option value="ths">"同花顺"</option>
+                            <option value="tdx">"通达信"</option>
+                        </select></label>
+                        <label>"方式 " <select on:change=move |ev| set_imp_mode.set(event_target_value(&ev))>
+                            <option value="merge">"合并去重"</option>
+                            <option value="replace">"覆盖全部"</option>
+                        </select></label>
+                    </div>
+                    <textarea rows="4" placeholder="粘贴代码/JSON/CSV 内容…" prop:value=move || imp_text.get()
+                        on:input=move |ev| set_imp_text.set(event_target_value(&ev))></textarea>
+                    <div class="cfg-actions">
+                        <button class="primary" on:click=on_import>"确认导入"</button>
+                        <button on:click=on_import_tdx>"从通达信 zxg.blk 导入"</button>
+                    </div>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"🔄 通达信板块同步"</h3>
+                    <div class="cfg-actions">
+                        <button on:click=on_sync>"同步板块"</button>
+                        <button on:click=on_refresh>"刷新板块名"</button>
+                    </div>
+                    <p class="muted">
+                        {move || {
+                            let o = ov.get();
+                            let avail = arr_of(&o, "available_tdx_boards");
+                            let synced = arr_of(&o, "synced_boards");
+                            format!("可用板块 {} 个 / 已同步 {} 个 / 自选 {} 只 / 持仓 {} 只",
+                                avail.len(), synced.len(),
+                                jf64(&o, "watchlist_total") as i64, jf64(&o, "held_total") as i64)
+                        }}
+                    </p>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"✏️ 增删自选"</h3>
+                    <div class="cfg-actions">
+                        <input type="text" placeholder="代码 如 600519.SH" prop:value=move || add_code.get()
+                            on:input=move |ev| set_add_code.set(event_target_value(&ev)) />
+                        <input type="text" placeholder="名称(可选)" prop:value=move || add_name.get()
+                            on:input=move |ev| set_add_name.set(event_target_value(&ev)) />
+                        <button on:click=on_add>"加入"</button>
+                    </div>
+                    <div class="cfg-actions">
+                        <input type="text" placeholder="移出的代码" prop:value=move || del_code.get()
+                            on:input=move |ev| set_del_code.set(event_target_value(&ev)) />
+                        <button class="danger" on:click=on_remove>"移出"</button>
+                    </div>
+                </div>
+            </div>
+            <button on:click=move |_| reload()>"🔄 刷新概览"</button>
         </section>
     }
 }
