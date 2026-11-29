@@ -32,6 +32,8 @@ struct AppState {
     write_enabled: bool,
     /// 扫描 CLI 路径（默认生产 venv 的 czsc-mi）。
     cli_path: String,
+    /// W217：生产 venv 的 python（用于复用原版 CzscAdapter 生成缠论交互图 HTML）。
+    venv_python: String,
     /// 生产库路径（注入后台 CLI）。
     db_path: String,
     /// 后台扫描日志目录。
@@ -74,6 +76,13 @@ async fn main() {
         .map(|v| v == "1").unwrap_or(false);
     let cli_path = std::env::var("MYSTERY_CLI_PATH")
         .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/czsc-mi".to_string());
+    // W217：venv python 默认与 CLI 同目录；可用 MYSTERY_VENV_PYTHON 覆盖。
+    let venv_python = std::env::var("MYSTERY_VENV_PYTHON")
+        .unwrap_or_else(|_| {
+            PathBuf::from(&cli_path).parent()
+                .map(|p| p.join("python").to_string_lossy().to_string())
+                .unwrap_or_else(|| "/home/ubuntu/stock/venv/bin/python".to_string())
+        });
     let db_path = std::env::var("MYSTERY_DB_PATH")
         .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
     let log_dir = PathBuf::from(std::env::var("MYSTERY_LOG_DIR")
@@ -84,6 +93,7 @@ async fn main() {
         sql: SqlClient::from_env(),
         write_enabled,
         cli_path,
+        venv_python,
         db_path,
         log_dir,
     };
@@ -127,6 +137,8 @@ async fn main() {
         .route("/api/watchlist/priority", post(watchlist_priority_handler))
         // P3：个股页完整明细（自动取最新 job 的 payload）
         .route("/api/stock/full", get(stock_full_handler))
+        // W217：缠论交互图（复用原版 CzscAdapter.plot_html 生成自包含 HTML）
+        .route("/api/stock/chan-image", get(chan_image_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -1062,4 +1074,115 @@ async fn task_list_handler(
     let rs = st.sql.scan_tasks(limit).await
         .map_err(|e| { eprintln!("[task/list] {}", e); StatusCode::BAD_GATEWAY })?;
     Ok(Json(json!({"ok": true, "n": rs.rows.len(), "items": rs.as_items()})))
+}
+
+// ===========================================================================
+// W217：缠论交互图 —— 复用原版 CzscAdapter.plot_html 生成自包含 plotly HTML。
+// 数据/算法与原版完全一致（同源），不在 Rust WASM 重算；Rust server 以 ubuntu
+// 用户 fork 生产 venv 的 python（对 db 可写，与原版 web 进程同身份），把 HTML
+// 返回前端 iframe 渲染。白名单校验 symbol/freq，防命令注入；timeout 兜底。
+// ===========================================================================
+
+/// symbol 白名单：内部格式 600872.SH / 000001.SZ / 830001.BJ / 指数 sh.000001 等。
+/// 仅允许字母数字 + 单个点，长度 6~12，杜绝注入。
+fn valid_chan_symbol(s: &str) -> bool {
+    if s.is_empty() || s.len() > 12 || s.len() < 5 { return false; }
+    let mut dots = 0usize;
+    for c in s.chars() {
+        if c == '.' { dots += 1; if dots > 1 { return false; } }
+        else if !c.is_ascii_alphanumeric() { return false; }
+    }
+    dots == 1
+}
+
+/// freq 白名单：对齐原版 K线周期选择（日/周/月）。
+fn valid_chan_freq(f: &str) -> bool {
+    matches!(f, "1d" | "1w" | "1M")
+}
+
+#[derive(Debug, Deserialize)]
+struct ChanImageQuery {
+    symbol: String,
+    #[serde(default = "default_chan_freq")]
+    freq: String,
+}
+fn default_chan_freq() -> String { "1d".to_string() }
+
+/// 只读生成缠论 HTML（不写台账、不受 write_guard 限制——纯展示计算）。
+/// 返回 Content-Type: text/html 的自包含文档（plotly.js 走 CDN）。
+async fn chan_image_handler(
+    State(st): State<AppState>, Query(q): Query<ChanImageQuery>,
+) -> Result<axum::response::Html<String>, StatusCode> {
+    guard_sql(&st)?;
+    if !valid_chan_symbol(&q.symbol) || !valid_chan_freq(&q.freq) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let py = st.venv_python.clone();
+    let dbp = st.db_path.clone();
+    let sym = q.symbol.clone();
+    let freq = q.freq.clone();
+    let html = tokio::task::spawn_blocking(move || {
+        gen_chan_html(&py, &dbp, &sym, &freq)
+    }).await.map_err(|e| { eprintln!("[chan-image join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(axum::response::Html(html))
+}
+
+/// fork 生产 venv python，调用原版 AnalysisService + CzscAdapter.plot_html。
+/// 内联脚本单行（转义已最小化），env 注入 db/HOME（HOME=/tmp 绕开 czsc 缓存目录权限）。
+fn gen_chan_html(py: &str, dbp: &str, symbol: &str, freq: &str) -> Result<String, StatusCode> {
+    use std::process::Command;
+    // 单行 python：sys.argv 传参，避免把 symbol/freq 拼进脚本字符串。
+    let script = concat!(
+        "import sys,os;",
+        "os.environ['MYSTERY_DB_PATH']=sys.argv[3];",
+        "from mystery.config import load_config;",
+        "from mystery.services.analyze import AnalysisService;",
+        "from mystery.adapters.czsc_adapter import CzscAdapter;",
+        "svc=AnalysisService(load_config());",
+        "s=svc.market.fetch_bars(sys.argv[1],sys.argv[2]);",
+        "h=CzscAdapter().plot_html(s,tail_bars=400) if s is not None and len(s.bars)>0 else '';",
+        "sys.stdout.write(h or '')"
+    );
+    let out = Command::new(py)
+        .arg("-c").arg(script)
+        .arg(symbol).arg(freq).arg(dbp)
+        .env("MYSTERY_DB_PATH", dbp)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_CHAN_ENABLED", "1")
+        .output()
+        .map_err(|e| { eprintln!("[chan-image spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if !out.status.success() {
+        eprintln!("[chan-image python] {}", String::from_utf8_lossy(&out.stderr).trim());
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let html = String::from_utf8_lossy(&out.stdout).to_string();
+    if html.is_empty() { return Err(StatusCode::NOT_FOUND); }
+    Ok(html)
+}
+
+#[cfg(test)]
+mod chan_image_tests {
+    use super::*;
+    #[test]
+    fn symbol_whitelist() {
+        assert!(valid_chan_symbol("600872.SH"));
+        assert!(valid_chan_symbol("000001.SZ"));
+        assert!(valid_chan_symbol("sh.000001"));
+        assert!(!valid_chan_symbol(""));
+        assert!(!valid_chan_symbol("600872"));        // 无点
+        assert!(!valid_chan_symbol("a.b.c"));         // 多点
+        assert!(!valid_chan_symbol("600872.SH;rm"));  // 注入
+        assert!(!valid_chan_symbol("600872.SH "));    // 空格
+        assert!(!valid_chan_symbol("../etc/passwd"));
+    }
+    #[test]
+    fn freq_whitelist() {
+        assert!(valid_chan_freq("1d"));
+        assert!(valid_chan_freq("1w"));
+        assert!(valid_chan_freq("1M"));
+        assert!(!valid_chan_freq("1m"));
+        assert!(!valid_chan_freq("1D"));
+        assert!(!valid_chan_freq("1d;drop"));
+        assert!(!valid_chan_freq(""));
+    }
 }

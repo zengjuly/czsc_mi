@@ -1421,6 +1421,8 @@ fn StockFullView() -> impl IntoView {
     let (full, set_full) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     let (freq, set_freq) = signal(String::from("1d"));
+    // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
+    let (show_chart, set_show_chart) = signal(false);
 
     {
         let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
@@ -1483,6 +1485,21 @@ fn StockFullView() -> impl IntoView {
                                             on:click=move |_| set_freq.set(kk.clone())>{*lab}</button> }
                                     }).collect::<Vec<_>>()}
                                 </div>
+                                <div class="freq-tabs">
+                                    <button class=if show_chart.get() {"chip sel"} else {"chip"}
+                                        on:click=move |_| set_show_chart.update(|v| *v = !*v)>
+                                        {if show_chart.get() {"📈 收起交互图"} else {"📈 缠论交互图（czsc 原版同源）"}}
+                                    </button>
+                                </div>
+                                {move || if show_chart.get() {
+                                    let sym = jstr(&full.get().unwrap_or(Value::Null), "symbol");
+                                    let fq = freq.get();
+                                    let src = format!("/api/stock/chan-image?symbol={}&freq={}", urlencode(&sym), urlencode(&fq));
+                                    view! { <div class="chan-chart-wrap">
+                                        <iframe class="chan-chart" src=src title="缠论交互图"></iframe>
+                                        <p class="muted">"图由原版 czsc plot_html 生成（K线/均线/分型/笔/中枢盒），与原版个股页同源；首次生成约数秒。"</p>
+                                    </div> }.into_any()
+                                } else { view! { <span></span> }.into_any() }}
                                 <p><strong>{f.clone()}</strong>{"：分型 "} {jf64(&chan_node,"n_fx") as i64}" 笔 " {bis.len()}" 中枢 " {zss.len()}" 最新笔 " {jstr(&chan_node,"last_bi_dir")}" 背驰 " {jstr(&chan_node,"divergence")}" 买卖点 " {jstr(&chan_node,"bs_flag")}</p>
                                 <div class="table-wrap"><table class="grid">
                                     <tr><th>"中枢起"</th><th>"中枢止"</th><th>"ZG"</th><th>"ZD"</th><th>"GG"</th><th>"DD"</th><th>"笔数"</th></tr>
