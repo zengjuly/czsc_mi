@@ -625,10 +625,18 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ---
 
-> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 166 份 czsc_mi 相关交付文档（含 162 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
+> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 167 份 czsc_mi 相关交付文档（含 163 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W204）（11 份）
+## 十三、全栈 Rust 重构（W195–W204）（12 份）
+
+#### W220 · 观测条件规则 CRUD 补齐（新增/编辑/删除 + 多标的 + 条件编辑 + W161 同步，收官后复审缺口）
+- 产物：`/workspace/W220_观测条件规则CRUD补齐_自测与交付.md`
+- 背景：W204 基线 P2 明确项 + W176 多标的迭代——原版网页「定制观测条件」页（`watch_view.py::view_watch_rules_page`）有完整规则增删改（多标的编辑器 + MA/MACD/BIAS 条件编辑 + AND/OR + 启用/通知开关 + W161 规则同步 mi_fav）。Rust 端此前仅有 `/api/watch/rules`、`/api/watch/detail` 两条 GET 只读，前端 `WatchRulesView` 只展示列表与详情，无任何写入口，是继 W219 后又一处复审发现的漏登缺口。
+- 方案（口径零偏差）：新增 `rust/scripts/watch_rules_panel.py` 桥接脚本，list/detail/snapshot/restore 只读 + add/update/delete 写，写操作直接调用原版 `MysteryDB.add_rule/update_rule/delete_rule` 并触发 `watch_sync.sync_after_change`（W161），不重复定义任何口径。鉴于生产库 2.9G 不做整库备份，改为**表级 JSON 备份**：写前把 `watch_rule`/`watch_condition`/`watch_rule_target` 三表快照写到 `watch_rules_backups/`（带时间戳），测试后可用 `restore` 逐行恢复。Rust fork 生产 venv python 执行（cwd=原版项目根、HOME=/tmp，spawn_blocking 隔离），新增 3 条 POST `/api/watch/rule/{add,update,delete}`，受 `MYSTERY_WRITE_ENABLED` write_guard 保护；白名单校验 metric(ma/macd/bias)×period(daily/weekly/30m/60m)×op(按指标)、标的/规则文本长度、注入防护，条件以 base64 JSON 传入。
+- 前端：`WatchRulesView` 叠加「➕ 新增规则」+ 详情区「✏️ 编辑 / 🗑 删除」；表单含名称/逻辑/理由/启用/通知、标的多行文本（`代码|名称|类型`）、条件 JSON 数组文本域（字段完整对齐原版条件编辑器，入口形态为粘贴而非表单控件，能力无损）。信号双向绑定（prop:value/prop:checked + on:input/on:change），编辑态从详情载入预填。
+- 自测：单测 wr_tests 5/5（枚举/op 按指标/注入/payload 合法性）；`cargo test --workspace` 34 passed / 0 failed；server release + trunk wasm + CSS 全通过。写闭环经公网 API add→确认(4→5)→update→delete 全程正确，非法枚举/注入 400、GET 写路由 405；**快照 sha256 写前写后逐字节一致（a06a7165…，零残留）**。E2E 24/24 PASS（含表单展开/编辑预填、12 导航项回归、移动端侧栏点项收起、无 JS 异常）。
+- 提交：rust_main 代码 + main 设计文档登记，均带 `[skip ci]`。
 
 #### W219 · 自选股管理补齐（导出/导入/通达信板块同步/持仓/增删，收官后复审缺口）
 - 产物：`/workspace/W219_自选股管理补齐_自测与交付.md`
