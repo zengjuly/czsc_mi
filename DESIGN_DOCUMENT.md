@@ -628,8 +628,18 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W227）（19 份）
+## 十三、全栈 Rust 重构（W195–W228）（20 份）
 
+#### W228 · O3 仅部署 Rust（下线 Streamlit / 根路径取代 /rust/）+ 全量数据重建
+- 产物：`/workspace/W228_O3纯Rust部署_下线Streamlit_根路径_全量重建_自测与交付.md`
+- 背景：用户要求「O3 部署纯 rust czsc_mi 服务，清理旧版本服务，网址取代 rust 后缀；全量重建数据」。
+- 架构澄清：Rust Web（Leptos WASM + Axum）是用户入口，但其后端数据链路仍走 Python 内部服务——SQL 网关 `sql_server.py`（:18610）、`czsc-mi` CLI（扫描/重建/自选股）、6 个 `*_panel.py` 桥接脚本、共用主库 `mystery_cache.db`。这些是**内部数据层依赖**（绑定 127.0.0.1、不对外暴露），删除会导致全站失去数据；本次「清理旧版本」指下线对外的 **Streamlit Web 服务（:18601）**，保留内部数据服务。
+- 实现：
+  - **前端根路径构建**：`trunk build --release --dist dist`（不带 `--public-url /rust/`），index.html 资源改为 `/style-*.css`、`/mystery-web-*.js/wasm`，零 `/rust/` 残留。
+  - **nginx 切流**：`/` 由 `proxy_pass 127.0.0.1:18601`（Streamlit）改为 `127.0.0.1:18620`（Rust）；删 `/rust/` 代理改为 `return 301 /`（兼容旧书签）；保留 `/api/`、`/reports/`。备份 `o3-czsc.bak-20261129-214300`，配置归档 `deploy/nginx/o3-rust-only.conf`。
+  - **清理旧服务**：终止 Streamlit 进程（PPID=1、无 systemd/cron 自启，kill 后不复活），端口 18601 关闭。
+  - **全量重建**：通过 `/api/rebuild/start` 串行触发 8 类 target（indexes/stocks/sectors/daily/weekly/monthly/min30/financial），CLI 侧写并发 guard 保证串行；编排脚本轮询 `bg_task_log` 终态，日志 `w228_full_rebuild_orchestrator.log`。
+- 验证：`nginx -t` PASS；`/` 200 且标题为 Rust Web；根路径 wasm/css/js 200；`/rust/` 301→`/`；`/api/health` 200 write_enabled=true；Streamlit 进程清零、18601 关闭；全量重建 8 类终态与数据行数见交付文档。
 #### W227 · 重建进度可视化 + 标的分析扩展（指数/板块）+ 缠论图提速
 - 产物：`/workspace/W227_重建进度_标的分析扩展指数板块_缠论图提速_自测与交付.md`
 - 背景：用户反馈「系统维护重建任务看不到进度 / 个股分析不支持大盘指数板块的分析 / 禅论结构图出来还是慢」。
