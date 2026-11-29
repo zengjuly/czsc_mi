@@ -630,6 +630,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W210 · P1-a 真三振池 + W193/W99 筛选（rust_main）
+- 产物：`/workspace/W210_P1-a_真三振池与W193W99筛选_自测与交付.md`
+- 核心：新增 `resonance.rs` 纯 Rust 复刻 `resonance_diag.py` 六门闩（row_gates/all_but_market/only_market_mismatch），读 payload.mystery.resonance 不重算判据；`/api/scan/table` 加 `signal=all_but_market/market_mismatch`（payload 层过滤、拉全量再筛）；新增 `ResonanceView` 真三振池页（最近 job 的 true_resonance，点名称进详情），侧栏移入已迁移组。W95 高位风控 soft/off 放宽口径同步。
+- 验证：Rust 单测 2/2；对 job6 全量 5589 条 Rust API 与 Python 命中集合逐项一致（abm=1/mm=0/tr=1，均 600941.SH）；Playwright E2E 7/7（真三振池页+两筛选选项+点W193命中1条）。
+- 结构：六门闩模块 / 筛选接入 / 真三振池页 / 对拍自测
+
 #### W209 · P0-3 Excel 报告下载（4 sheet / 65+ 列 / MACD 明细，rust_main）
 - 产物：`/workspace/W209_P0-3_Excel报告下载_自测与交付.md`
 - 核心：`GET /api/scan/reports` 扫描 output 目录列出 `扫描报告_job{id}_{date}.xlsx`（返回 url 指向 nginx `/reports/` 直链，已配 Content-Disposition+sendfile，对齐 W189）；前端扫描页「📥 Excel 报告下载」区列出最近 12 份（job#/日期/KB，当前 job 高亮，`<a download>` 直链下载）。架构决策：复用生产 Python 生成的 Excel（openpyxl 4-sheet/185 列/MACD 明细已对齐），Rust 只做下载入口，零新增依赖。报告由后台扫描 `--report` 自动生成。
