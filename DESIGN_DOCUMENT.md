@@ -630,6 +630,13 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W212 · P1-c 系统状态/观测条件/250战法参数三页只读迁移（rust_main 177ef5b）
+- 产物：`/workspace/W212_P1-c_系统状态观测条件250参数_自测与交付.md`
+- 核心：新增 `GET /api/system/status`（14项运行配置，guard_sql 保护，库内K线最新日取 MAX(date)）；前端 `SystemView`（配置表+任务台账12条）/`WatchRulesView`（观测条件4条规则+点行展开 conditions/targets/reason）/`YearlineView`（W178 口径 250战法8项默认参数只读）；侧栏 take/skip 由 7 扩到 10，System/WatchRules/Yearline 移入已迁移组，待迁移组仅 Cron/DataOps。
+- 边界：三页均只读，参数覆盖层/观测条件增删改仍走原版 CLI/Streamlit；Cron/DataOps 属 P1-d 未开始；飞书/CLI/图表/数据治理属 P2-P3。
+- 验证：后端+前端 release 编译通过；API 实测 system/status 14项、watch/rules 4条、task/list 12条、detail 各规则 conds/targets 有值；Playwright E2E 15/15（含三页渲染、侧栏分组、详情展开、P0/P1-a/P1-b 回归、移动端侧栏收起、无JS异常）。
+- 排障：重启漏 MYSTERY_WEB_DIR 致 /rust/ 404，补齐完整环境变量集后恢复 200。
+
 #### W211 · P1-b 板块强度表（rust_main）
 - 产物：`/workspace/W211_P1-b_板块强度表_自测与交付.md`
 - 核心：新增 `mystery-core/src/sector_strength.rs`（industry_score=MA20乖离+10日涨幅+量能比 0~25；change_pct 近5/10/20日）复刻 `core/resonance.py`；`data.rs::sector_kline_recent()` 一次 SQL 拉全板块最近 66 交易日 K线（DISTINCT 阈值）；`GET /api/sector/strength` 遍历 active 板块按 ths_ 规范化算分降序返回 709 条，代码格式保留 meta 原始；新增 `SectorStrengthView` 页面，点「钻取↗」经 context 跳板块钻取页。侧栏移入已迁移组（take/skip 7）。
