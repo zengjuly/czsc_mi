@@ -30,10 +30,10 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::Resonance, "🎯 真三振池", true),
         (Tab::Sector, "🏭 板块钻取", true),
         (Tab::SectorStrength, "📋 板块强度表", true),
-        (Tab::System, "🖥️ 系统状态", false),
+        (Tab::System, "🖥️ 系统状态", true),
+        (Tab::WatchRules, "🔔 观测条件", true),
+        (Tab::Yearline, "📐 250战法参数", true),
         (Tab::Cron, "⏰ 定时任务", false),
-        (Tab::WatchRules, "🔔 观测条件", false),
-        (Tab::Yearline, "📐 250战法参数", false),
         (Tab::DataOps, "🛠️ 数据维护", false),
     ]
 }
@@ -78,7 +78,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(7).map(|(t, label, _)| {
+                    {items.into_iter().take(10).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -91,7 +91,7 @@ fn App() -> impl IntoView {
                 </nav>
                 <div class="nav-caption">"策略与系统（待迁移）"</div>
                 <nav class="side-nav">
-                    {nav_items().into_iter().skip(7).map(|(t, label, _)| {
+                    {nav_items().into_iter().skip(10).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -121,6 +121,9 @@ fn App() -> impl IntoView {
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
                     Tab::Watch => view! { <WatchView/> }.into_any(),
                     Tab::Stock => view! { <StockView/> }.into_any(),
+                    Tab::System => view! { <SystemView/> }.into_any(),
+                    Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
+                    Tab::Yearline => view! { <YearlineView/> }.into_any(),
                     _ => view! {
                         <section class="card todo-card">
                             <h3>"🚧 该页面尚未迁移"</h3>
@@ -812,6 +815,171 @@ fn SectorStrengthView() -> impl IntoView {
                 }).collect::<Vec<_>>()}
             </table>
             </div>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：系统状态（对齐原版 view_system 只读信息块）
+// ===========================================================================
+#[component]
+fn SystemView() -> impl IntoView {
+    let (cfg, set_cfg) = signal::<Vec<(String, String)>>(Vec::new());
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_json("/api/system/status").await {
+            Ok(v) => {
+                let obj = v.get("config").cloned().unwrap_or(Value::Null);
+                let mut pairs = Vec::new();
+                if let Some(m) = obj.as_object() {
+                    for (k, val) in m {
+                        let s = match val {
+                            Value::String(x) => x.clone(),
+                            Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
+                            _ => val.to_string(),
+                        };
+                        pairs.push((k.clone(), s));
+                    }
+                }
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                set_cfg.set(pairs);
+            }
+            Err(e) => set_err.set(Some(e)),
+        }
+        if let Ok(v) = fetch_json("/api/task/list?limit=20").await {
+            set_tasks.set(arr_of(&v, "items"));
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"系统状态（只读）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <h3>"运行配置"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"配置项"</th><th>"值"</th></tr>
+                {move || cfg.get().into_iter().map(|(k, v)| view! { <tr><td>{k}</td><td>{v}</td></tr> }).collect::<Vec<_>>()}
+            </table></div>
+            <h3>"任务台账（后台扫描 / 重建）"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"任务ID"</th><th>"标签"</th><th>"状态"</th><th>"进度"</th><th>"结果数"</th><th>"更新"</th></tr>
+                {move || tasks.get().into_iter().map(|t| view! { <tr>
+                    <td>{jstr(&t,"id")}</td><td>{jstr(&t,"label")}</td><td>{jstr(&t,"status")}</td>
+                    <td>{format!("{}/{}", jf64(&t,"done") as i64, jf64(&t,"total") as i64)}</td>
+                    <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：观测条件（对齐原版 view_watch_rules_page，规则列表 + 详情）
+// ===========================================================================
+#[component]
+fn WatchRulesView() -> impl IntoView {
+    let (rules, set_rules) = signal::<Vec<Value>>(Vec::new());
+    let (active, set_active) = signal::<i64>(0);
+    let (detail, set_detail) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_json("/api/watch/rules").await {
+            Ok(v) => { set_rules.set(arr_of(&v, "items")); set_err.set(None); }
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+    let on_row = move |rid: i64| {
+        set_active.set(rid);
+        set_detail.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/watch/detail?id={}", rid);
+            if let Ok(v) = fetch_json(&url).await { set_detail.set(Some(v)); }
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"🎯 定制观测条件（与/或 + 飞书通知）"</h2>
+            <p class="muted">"支持均线/MACD/乖离多级别条件按 AND/OR 组合；条件成立时飞书通知，每日每规则首次成立通知一次。"</p>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"共 " {move || rules.get().len()} " 条规则（点行查看详情）"</p>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"ID"</th><th>"名称"</th><th>"标的"</th><th>"逻辑"</th><th>"启用"</th><th>"通知"</th><th>"命中次数"</th><th>"最后命中"</th><th>"条件数"</th><th>"标的数"</th></tr>
+                {move || rules.get().into_iter().map(|r| {
+                    let rid = r.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                    let rid2 = rid;
+                    view! { <tr on:click=move |_| on_row(rid2)>
+                        <td>{rid}</td><td>{jstr(&r,"name")}</td><td>{jstr(&r,"symbol")}</td>
+                        <td>{jstr(&r,"logic")}</td>
+                        <td>{if jbool(&r,"enabled") {"✅"} else {"—"}}</td>
+                        <td>{if jbool(&r,"notify") {"✅"} else {"—"}}</td>
+                        <td>{jf64(&r,"hit_count") as i64}</td>
+                        <td>{jstr(&r,"last_hit_date")}</td>
+                        <td>{jf64(&r,"n_cond") as i64}</td><td>{jf64(&r,"n_target") as i64}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table></div>
+            {move || if active.get() > 0 {
+                let d = detail.get();
+                let conds = d.as_ref().map(|x| arr_of(x, "conditions")).unwrap_or_default();
+                let targets = d.as_ref().map(|x| arr_of(x, "targets")).unwrap_or_default();
+                let reason = d.as_ref().map(|x| jstr(x, "reason")).unwrap_or_default();
+                Some(view! { <div class="detail">
+                    <h3>"规则 #" {active.get()} " 详情"</h3>
+                    <p><strong>"观测理由："</strong>{reason}</p>
+                    <p><strong>"条件 ("</strong>{conds.len()}<strong>")"</strong></p>
+                    <div class="table-wrap"><table class="grid">
+                        <tr><th>"指标"</th><th>"周期"</th><th>"N"</th><th>"算子"</th><th>"阈值"</th><th>"备注"</th></tr>
+                        {conds.into_iter().map(|c| view! { <tr>
+                            <td>{jstr(&c,"metric")}</td><td>{jstr(&c,"period")}</td>
+                            <td>{jf64(&c,"n") as i64}</td><td>{jstr(&c,"op")}</td>
+                            <td>{jf64(&c,"threshold")}</td><td>{jstr(&c,"note")}</td>
+                        </tr> }).collect::<Vec<_>>()}
+                    </table></div>
+                    <p><strong>"标的 ("</strong>{targets.len()}<strong>")"</strong></p>
+                    <div class="table-wrap"><table class="grid">
+                        <tr><th>"代码"</th><th>"名称"</th><th>"类型"</th></tr>
+                        {targets.into_iter().take(60).map(|t| view! { <tr>
+                            <td>{jstr(&t,"symbol")}</td><td>{jstr(&t,"name")}</td><td>{jstr(&t,"sec_type")}</td>
+                        </tr> }).collect::<Vec<_>>()}
+                    </table></div>
+                </div> })
+            } else { None }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：250 战法参数（对齐原版 view_yearline_page 参数展示 + W178 基准）
+// ===========================================================================
+#[component]
+fn YearlineView() -> impl IntoView {
+    // W178 回测基准默认参数（对齐 core.yearline_wave.DEFAULTS / PARAM_FIELDS）
+    let params: Vec<(String, String, String)> = vec![
+        ("平·平台整理天数".into(), "platform_days".into(), "60".into()),
+        ("粘·均线粘合阈值%".into(), "ma_converge_pct".into(), "3.0".into()),
+        ("翘·MA250斜率阈值%".into(), "ma250_slope_pct".into(), "2.0".into()),
+        ("穿·突破确认天数".into(), "breakout_days".into(), "5".into()),
+        ("踩·回踩容差%".into(), "pullback_tol_pct".into(), "2.0".into()),
+        ("涨·最小涨幅%".into(), "min_gain_pct".into(), "15.0".into()),
+        ("硬门槛数".into(), "hard_min".into(), "4".into()),
+        ("止损回撤%".into(), "stop_pct".into(), "8.0".into()),
+    ];
+    view! {
+        <section class="card">
+            <h2>"📐 250 日线主升浪战法参数"</h2>
+            <p class="muted">"平·粘·翘·穿·踩·涨 六要素定性观察口诀 + 硬门槛过滤；以下为生产默认基准（W178 回测口径）。"</p>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"参数"</th><th>"键"</th><th>"默认值"</th></tr>
+                {params.into_iter().map(|(label, key, val)| view! { <tr>
+                    <td>{label}</td><td>{key}</td><td>{val}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
+            <p class="muted">"ⓘ 参数覆盖层（resonance_override.json / MYSTERY_YL_* env）由 CLI 维护；网页只读展示，修改请走 `czsc-mi yearline-wave` 或配置覆盖层。"</p>
+            <p class="muted">"回测基准见 W178_250日线主升浪_回测报告.md；生产默认口径见 W178 交付说明。"</p>
         </section>
     }
 }

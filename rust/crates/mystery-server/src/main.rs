@@ -97,6 +97,7 @@ async fn main() {
         .route("/api/scan/table", get(scan_table_handler))
         .route("/api/scan/reports", get(scan_reports_handler))
         .route("/api/sector/strength", get(sector_strength_handler))
+        .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
@@ -287,6 +288,32 @@ fn pct_encode(s: &str) -> String {
         }
     }
     out
+}
+
+/// P1-c：系统状态（对齐原版 view_system 只读信息块）。
+async fn system_status_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let env_or = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+    let kline_latest = match st.sql.query(
+        "SELECT MAX(date) AS d FROM stock_kline_data", vec![]).await {
+        Ok(rs) => rs.as_items().first().and_then(|x| x.get("d")).and_then(|v| v.as_str())
+            .unwrap_or("").to_string(),
+        Err(_) => String::new(),
+    };
+    let cfg = json!({
+        "MYSTERY_DB_PATH": st.db_path,
+        "rust服务": format!("0.0.0.0:{}", env_or("MYSTERY_RUST_PORT", "18620")),
+        "CLI路径": st.cli_path,
+        "写操作": if st.write_enabled { "启用" } else { "只读" },
+        "chan开关": if env_or("MYSTERY_CHAN_ENABLED", "0") == "1" { "开" } else { "关" },
+        "混合分开关": if env_or("MYSTERY_CHAN_SCORE", "0") == "1" { "开" } else { "关（默认）" },
+        "K线形态开关": if env_or("MYSTERY_CANDLE_ENABLED", "0") == "1" { "开" } else { "关" },
+        "rule_ver": "mystery-1.22.30-compat-patgate",
+        "库内kline最新日": if kline_latest.is_empty() { "空".to_string() } else { kline_latest },
+        "SQL通道": st.sql.url_display(),
+        "行情降级顺序": "db → ths_official → tdx_api → tdx_local",
+    });
+    Ok(Json(json!({"ok": true, "config": cfg})))
 }
 
 /// P1-b：板块强度表（对齐原版 `_sector_strength_table`）。
