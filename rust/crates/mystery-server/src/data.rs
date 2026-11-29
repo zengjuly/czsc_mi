@@ -166,11 +166,16 @@ impl SqlClient {
             .map_err(|e| format!("join: {}", e))?
     }
 
+    /// 8 只宽基指数（对齐原版 index_analysis.MAJOR_INDEXES，W183/W84 口径）。
+    /// 限定 code 白名单，避免误返回全市场股票（历史 bug：曾查出 bj.920xxx 等）。
     pub async fn indices(&self) -> Result<RowSet, String> {
         self.query(
             "SELECT k.code, k.date, k.close FROM stock_kline_data k \
              JOIN (SELECT code, MAX(date) AS md FROM stock_kline_data \
-                   WHERE period='daily' GROUP BY code) t \
+                   WHERE period='daily' AND code IN \
+                     ('sh.000001','sz.399001','sz.399006','sh.000300', \
+                      'sh.000016','sh.000905','sh.000688','sh.000852') \
+                   GROUP BY code) t \
              ON k.code=t.code AND k.date=t.md WHERE k.period='daily' ORDER BY k.code",
             vec![],
         ).await
@@ -262,7 +267,7 @@ impl SqlClient {
     /// 注意 sector_meta 混合 ths_ / .TI 两种 code，补数由前端按需调用 stats 接口。
     pub async fn sectors(&self) -> Result<RowSet, String> {
         self.query(
-            "SELECT sector_code, sector_name, parent_type, last_sync_date \
+            "SELECT sector_code, sector_name, parent_type, last_sync_date, base_code \
              FROM sector_meta WHERE is_active=1 ORDER BY sector_code",
             vec![],
         ).await

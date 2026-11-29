@@ -75,7 +75,7 @@ def _restore_tables(db_path: str, snap: dict) -> None:
             cols = meta["cols"]
             ph = ",".join("?" for _ in cols)
             colstr = ",".join(cols)
-            rows = [(r.get(c) for c in cols) for r in meta["rows"]]
+            rows = [tuple(r.get(c) for c in cols) for r in meta["rows"]]
             if rows:
                 conn.executemany(f"INSERT INTO {t} ({colstr}) VALUES ({ph})", rows)
         conn.commit()
@@ -121,7 +121,8 @@ def main() -> None:
         return
 
     if cmd == "restore":
-        snap = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        doc = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        snap = doc.get("data", doc)  # snapshot 包了 {"ok","data"}；兼容裸快照
         _restore_tables(db_path, snap)
         print(json.dumps({"ok": True, "data": "restored"}, ensure_ascii=False))
         return
@@ -161,6 +162,26 @@ def main() -> None:
         ok = db.delete_rule(rid)
         _sync("watch_rule_deleted")
         print(json.dumps({"ok": True, "data": {"id": rid, "deleted": bool(ok)}, "backup": bk}, ensure_ascii=False))
+        return
+
+    if cmd == "check":
+        # 手动检测（对齐原版 watch_view「运行观测检测」）：evaluate_all(db, notify=...)
+        # notify 由参数控制（测试可关，避免打扰飞书群）。会写 last_hit_date/hit_count。
+        notify = sys.argv[2] == "1" if len(sys.argv) > 2 else True
+        bk = _write_backup(db_path, sys.argv[3] if len(sys.argv) > 3 else "/tmp", "watch_check")
+        from mystery.services import watch_service
+        res = watch_service.evaluate_all(_db(), notify=notify)
+        rows = res.get("rows") or []
+        # 只回传摘要，避免大表
+        summary = [{
+            "symbol": r.get("symbol"), "name": r.get("name"), "logic": r.get("logic"),
+            "status": r.get("status"), "条件": r.get("条件"), "观测理由": r.get("观测理由"),
+        } for r in rows[:200]]
+        print(json.dumps({
+            "ok": True,
+            "data": {"n_rules": len(rows), "notified": int(res.get("notified") or 0), "rows": summary},
+            "backup": bk,
+        }, ensure_ascii=False))
         return
 
     print(json.dumps({"ok": False, "error": f"unknown cmd: {cmd}"}, ensure_ascii=False))

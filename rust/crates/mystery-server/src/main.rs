@@ -180,6 +180,7 @@ async fn main() {
         .route("/api/watch/rule/add", post(wr_add_handler))
         .route("/api/watch/rule/update", post(wr_update_handler))
         .route("/api/watch/rule/delete", post(wr_delete_handler))
+        .route("/api/watch/rule/check", post(wr_check_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -244,14 +245,27 @@ async fn indices(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> 
         eprintln!("[indices] {}", e);
         StatusCode::BAD_GATEWAY
     })?;
+    // 8 只宽基指数中文名（对齐原版 index_analysis.MAJOR_INDEXES 口径）。
+    let names: std::collections::HashMap<&str, &str> = [
+        ("sh.000001", "上证指数"), ("sz.399001", "深证成指"), ("sz.399006", "创业板指"),
+        ("sh.000300", "沪深300"), ("sh.000016", "上证50"), ("sh.000905", "中证500"),
+        ("sh.000688", "科创50"), ("sh.000852", "中证1000"),
+    ].into_iter().collect();
     let mut items: Vec<Value> = rs.rows.iter().map(|r| {
+        let code = rs.str_at(r, "code").unwrap_or_default();
         json!({
-            "code": rs.str_at(r, "code").unwrap_or_default(),
+            "code": code.clone(),
+            "name": names.get(code.as_str()).unwrap_or(&"").to_string(),
             "date": rs.str_at(r, "date").unwrap_or_default(),
             "close": rs.f64_at(r, "close").unwrap_or(0.0),
         })
     }).collect();
-    items.sort_by(|a, b| a["code"].as_str().cmp(&b["code"].as_str()));
+    // 按 MAJOR_INDEXES 原始顺序展示（上证→深成→创业板→…）
+    let order = ["sh.000001","sz.399001","sz.399006","sh.000300","sh.000016","sh.000905","sh.000688","sh.000852"];
+    items.sort_by_key(|it| {
+        let c = it["code"].as_str().unwrap_or("");
+        order.iter().position(|x| *x == c).unwrap_or(99)
+    });
     Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
 }
 
@@ -511,11 +525,31 @@ async fn scan_payload_handler(
     Ok(Json(json!({"ok": true, "job_id": q.job_id, "symbol": q.symbol, "payload": payload})))
 }
 
-/// 板块清单。
-async fn sectors_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+/// 板块清单。kind=industry 仅行业（881/884），kind=concept 仅概念（885/886），默认全部。
+#[derive(Debug, Deserialize)]
+struct SectorsQuery { #[serde(default)] kind: String }
+
+fn sector_is_industry(base_code: &str) -> bool {
+    base_code.starts_with("881") || base_code.starts_with("884")
+}
+fn sector_is_concept(base_code: &str) -> bool {
+    base_code.starts_with("885") || base_code.starts_with("886")
+}
+
+async fn sectors_handler(
+    State(st): State<AppState>, Query(q): Query<SectorsQuery>,
+) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     let rs = st.sql.sectors().await.map_err(|e| { eprintln!("[sectors] {}", e); StatusCode::BAD_GATEWAY })?;
-    Ok(Json(json!({"ok": true, "n": rs.rows.len(), "items": rs.as_items()})))
+    let items: Vec<Value> = rs.as_items().into_iter().filter(|it| {
+        let bc = it.get("base_code").and_then(|v| v.as_str()).unwrap_or("");
+        match q.kind.as_str() {
+            "industry" => sector_is_industry(bc),
+            "concept" => sector_is_concept(bc),
+            _ => true,
+        }
+    }).collect();
+    Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
 }
 
 /// 板块概览补数（成分股数 + K线最新日期）。
@@ -1751,6 +1785,23 @@ mod config_group_tests {
         assert!(!valid_config_group("../evil"));
         assert!(!valid_config_group("RESONANCE"));
     }
+}
+
+/// 写：手动触发观测检测（对齐原版「运行观测检测」，会更新 last_hit/hit_count + 可发飞书）。
+#[derive(Debug, Deserialize)]
+struct WrCheckReq { #[serde(default = "default_notify")] notify: bool }
+fn default_notify() -> bool { true }
+
+async fn wr_check_handler(
+    State(st): State<AppState>, Json(req): Json<WrCheckReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let flag = if req.notify { "1" } else { "0" };
+    let bk = wr_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["check", flag, &bk])
+    }).await.map_err(|e| { eprintln!("[wr/check join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
 }
 
 #[cfg(test)]

@@ -16,6 +16,10 @@ fn main() {
 enum Tab {
     // 已迁移（5）
     Indices, Scan, Sector, Watch, Stock,
+    // W221：个股完整明细独立页（对齐原版个股详情页，不再内嵌在个股分析页）
+    StockDetail,
+    // W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）
+    ScanDetail,
     // 原版 11 页中尚未迁移的 6 页（占位，避免误导已实现）
     Resonance, System, SectorStrength, Cron, WatchRules, Yearline, DataOps,
 }
@@ -25,6 +29,7 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
     vec![
         (Tab::Indices, "📊 大盘指数", true),
         (Tab::Stock, "📈 个股分析", true),
+        (Tab::StockDetail, "📄 个股完整明细", true),
         (Tab::Watch, "⭐ 自选股", true),
         (Tab::Scan, "🔍 全市场扫描", true),
         (Tab::Resonance, "🎯 真三振池", true),
@@ -40,7 +45,7 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
 
 fn page_title(t: Tab) -> &'static str {
     match t {
-        Tab::Indices => "大盘指数", Tab::Stock => "个股分析", Tab::Watch => "自选股",
+        Tab::Indices => "大盘指数", Tab::Stock => "个股分析", Tab::StockDetail => "个股完整明细", Tab::ScanDetail => "扫描任务详情", Tab::Watch => "自选股",
         Tab::Scan => "全市场扫描", Tab::Sector => "板块钻取", Tab::Resonance => "真三振池",
         Tab::System => "系统状态", Tab::SectorStrength => "板块强度表", Tab::Cron => "定时任务",
         Tab::WatchRules => "观测条件", Tab::Yearline => "250战法参数", Tab::DataOps => "数据维护",
@@ -56,7 +61,21 @@ fn App() -> impl IntoView {
     let goto_stock = RwSignal::new(String::new());
     // P1-b：板块强度表点板块 → 板块钻取页自动加载
     let goto_sector = RwSignal::new(String::new());
-    provide_context(AppCtx { goto_stock, goto_sector, set_tab });
+    // W221：扫描任务详情（?scan_job=ID 新标签直达）
+    let scan_job_id = RwSignal::new(0i64);
+    {
+        if let Some(win) = web_sys::window() {
+            if let Ok(search) = win.location().search() {
+                if let Some(id) = search.split('&').find_map(|kv| kv.strip_prefix("?scan_job=").or_else(|| kv.strip_prefix("scan_job="))) {
+                    if let Ok(n) = id.parse::<i64>() {
+                        scan_job_id.set(n);
+                        set_tab.set(Tab::ScanDetail);
+                    }
+                }
+            }
+        }
+    }
+    provide_context(AppCtx { goto_stock, goto_sector, scan_job_id, set_tab });
     // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
     let pick = move |t: Tab| {
         set_tab.set(t);
@@ -78,7 +97,7 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="nav-caption">"分析"</div>
                 <nav class="side-nav">
-                    {items.into_iter().take(12).map(|(t, label, _)| {
+                    {items.into_iter().take(13).map(|(t, label, _)| {
                         let l = label.to_string();
                         let on_pick = pick;
                         view! {
@@ -89,11 +108,11 @@ fn App() -> impl IntoView {
                         }
                     }).collect_view()}
                 </nav>
-                {move || if nav_items().into_iter().skip(12).count() > 0 {
+                {move || if nav_items().into_iter().skip(13).count() > 0 {
                     view! {
                         <div class="nav-caption">"策略与系统（待迁移）"</div>
                         <nav class="side-nav">
-                            {nav_items().into_iter().skip(12).map(|(t, label, _)| {
+                            {nav_items().into_iter().skip(13).map(|(t, label, _)| {
                                 let l = label.to_string();
                                 let on_pick = pick;
                                 view! {
@@ -124,7 +143,9 @@ fn App() -> impl IntoView {
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
                     Tab::Watch => view! { <><WatchlistTierView/><WatchlistOpsView/><WatchView/></> }.into_any(),
-                    Tab::Stock => view! { <><StockView/><StockFullView/></> }.into_any(),
+                    Tab::Stock => view! { <StockView/> }.into_any(),
+                    Tab::StockDetail => view! { <StockFullView/> }.into_any(),
+                    Tab::ScanDetail => view! { <ScanDetailView/> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
                     Tab::Yearline => view! { <YearlineView/> }.into_any(),
@@ -150,7 +171,7 @@ fn App() -> impl IntoView {
 // 大盘指数（M3 原功能）
 // ===========================================================================
 #[derive(Clone, Debug)]
-struct IndexItem { code: String, date: String, close: f64 }
+struct IndexItem { code: String, name: String, date: String, close: f64 }
 
 #[component]
 fn IndicesView() -> impl IntoView {
@@ -169,8 +190,8 @@ fn IndicesView() -> impl IntoView {
                     if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
                         for it in arr {
                             items.push(IndexItem {
-                                code: jstr(it, "code"), date: jstr(it, "date"),
-                                close: jf64(it, "close"),
+                                code: jstr(it, "code"), name: jstr(it, "name"),
+                                date: jstr(it, "date"), close: jf64(it, "close"),
                             });
                         }
                     }
@@ -210,14 +231,26 @@ fn IndicesView() -> impl IntoView {
             <div class="index-list">
                 {move || indices.get().into_iter().map(|it| {
                     let code = it.code.clone();
+                    let code2 = code.clone();
                     let is_sel = selected.get().as_deref() == Some(code.as_str());
+                    let label = if it.name.is_empty() { code.clone() } else { format!("{}（{}）", it.name, code) };
                     view! {
-                        <button class=if is_sel { "idx sel" } else { "idx" }
-                            on:click=move |_| on_select(code.clone())>
-                            <span class="code">{it.code.clone()}</span>
-                            <span class="close">{format!("{:.2}", it.close)}</span>
-                            <span class="date">{it.date.clone()}</span>
-                        </button>
+                        <div class="idx-row">
+                            <button class="name-link idx-name" on:click={
+                                let c = code2.clone();
+                                move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(c.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }
+                            }>{label}</button>
+                            <button class=if is_sel { "idx sel" } else { "idx" }
+                                on:click=move |_| on_select(code.clone())>
+                                <span class="close">{format!("{:.2}", it.close)}</span>
+                                <span class="date">{it.date.clone()}</span>
+                            </button>
+                        </div>
                     }
                 }).collect::<Vec<_>>()}
             </div>
@@ -286,6 +319,7 @@ fn AnalysisView(data: Value) -> impl IntoView {
 struct AppCtx {
     goto_stock: RwSignal<String>,
     goto_sector: RwSignal<String>,
+    scan_job_id: RwSignal<i64>,
     set_tab: WriteSignal<Tab>,
 }
 
@@ -329,6 +363,9 @@ fn ScanView() -> impl IntoView {
     let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
     let (sort_idx, set_sort_idx) = signal::<usize>(0);   // 默认按评分
     let (sort_desc, set_sort_desc) = signal::<bool>(true);
+    // Web原则：长表格分页（每页 50 行）
+    let (page, set_page) = signal::<usize>(0);
+    let page_size: usize = 50;
     // P0-3：可用 Excel 报告列表
     let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
 
@@ -386,6 +423,7 @@ fn ScanView() -> impl IntoView {
         });
         let _ = cols; // 保留列元数据的响应式依赖
         set_shown.set(out);
+        set_page.set(0);
     };
 
     // P0-3：加载可用报告列表
@@ -439,6 +477,18 @@ fn ScanView() -> impl IntoView {
         set_keyword.set(String::new());
         set_sels.set(vec![None; FILTER_COLS.len()]);
         recompute();
+    };
+    // Web原则：表头点击排序（列索引 → SORT_COLS 映射，重复点同列切换升降序）
+    let on_header_sort = move |col: usize| {
+        if let Some(i) = SORT_COLS.iter().position(|(_, ci)| *ci == col) {
+            if sort_idx.get() == i {
+                set_sort_desc.set(!sort_desc.get());
+            } else {
+                set_sort_idx.set(i);
+                set_sort_desc.set(true);
+            }
+            recompute();
+        }
     };
 
     load_jobs();
@@ -553,10 +603,20 @@ fn ScanView() -> impl IntoView {
                     {move || columns.get().iter().enumerate().map(|(i, c)| {
                         let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else { "" };
-                        view! { <th class=cls>{name}</th> }
+                        let sortable = SORT_COLS.iter().any(|(_, ci)| *ci == i);
+                        let marker = if sortable && sort_idx.get() == i {
+                            if sort_desc.get() { " ↓" } else { " ↑" }
+                        } else { "" };
+                        view! { <th class=cls>
+                            {if sortable {
+                                view! { <button class="th-sort" on:click=move |_| on_header_sort(i)>{name}{marker}</button> }.into_any()
+                            } else {
+                                view! { <span>{name}</span> }.into_any()
+                            }}
+                        </th> }
                     }).collect::<Vec<_>>()}
                 </tr>
-                {move || shown.get().into_iter().map(|row| {
+                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
                     let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
                     let ctx2 = ctx;
                     view! { <tr>
@@ -568,7 +628,7 @@ fn ScanView() -> impl IntoView {
                                 view! { <td class=cls><button class="name-link" on:click=move |_| {
                                     if let Some(cx) = ctx2 {
                                         cx.goto_stock.set(c.clone());
-                                        cx.set_tab.set(Tab::Stock);
+                                        cx.set_tab.set(Tab::StockDetail);
                                     }
                                 }>{label}</button></td> }.into_any()
                             } else {
@@ -579,14 +639,161 @@ fn ScanView() -> impl IntoView {
                 }).collect::<Vec<_>>()}
             </table>
             </div>
+            // Web原则：分页控件 + 统计摘要
+            <div class="table-pager">
+                <button on:click=move |_| set_page.set(page.get().saturating_sub(1))>"← 上一页"</button>
+                <span>"第 " {move || page.get() + 1} " / " {move || (shown.get().len() + page_size - 1) / page_size} " 页（每页 " {page_size} " 条）"</span>
+                <button on:click=move |_| {
+                    let maxp = (shown.get().len() + page_size - 1) / page_size;
+                    if page.get() + 1 < maxp { set_page.set(page.get() + 1); }
+                }>"下一页 →"</button>
+            </div>
+            <div class="table-stats">
+                {move || {
+                    let rows = shown.get();
+                    if rows.is_empty() { return view! { <span></span> }.into_any(); }
+                    let avg = |ci: usize| -> String {
+                        let vals: Vec<f64> = rows.iter().filter_map(|r| r.get(ci).and_then(cell_num)).collect();
+                        if vals.is_empty() { "—".to_string() }
+                        else { format!("{:.2}", vals.iter().sum::<f64>() / vals.len() as f64) }
+                    };
+                    view! { <p class="muted">
+                        "统计（当前筛选 " {rows.len()} " 条）："
+                        " 评分均值 " {avg(5)} "  回撤均值 " {avg(24)}
+                        "  PB均值 " {avg(13)} "  PE均值 " {avg(14)} "  股息率均值 " {avg(15)}
+                    </p> }.into_any()
+                }}
+            </div>
         </section>
         <TaskPanel/>
+    }
+}
+
+// W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）。
+// 从 URL ?scan_job=ID 直达；展示该 job 的完整结果表（名称可跳个股明细）+ Excel 下载。
+#[component]
+fn ScanDetailView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (job_id, set_job_id) = signal::<i64>(0);
+    let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
+    let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (loading, set_loading) = signal(false);
+    let (page, set_page) = signal::<usize>(0);
+    let page_size: usize = 100;
+
+    let load_job = move |jid: i64| {
+        if jid <= 0 { return; }
+        set_loading.set(true);
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/scan/table?job_id={}&n=3000", jid);
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    set_columns.set(arr_of(&v, "columns"));
+                    set_rows.set(arr_of(&v, "rows").into_iter()
+                        .filter_map(|r| r.as_array().cloned()).collect());
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+            set_loading.set(false);
+        });
+    };
+    let load_job_btn = { let f = load_job; move |_| f(job_id.get()) };
+
+    // 从 AppCtx 读 URL 传入的 job_id，自动加载
+    {
+        let jid = ctx.map(|x| x.scan_job_id).unwrap_or_else(|| RwSignal::new(0));
+        create_effect(move |_| {
+            let id = jid.get();
+            if id > 0 { set_job_id.set(id); load_job(id); }
+        });
+    }
+    // jobs + 报告列表
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/scan/jobs?limit=20").await { set_jobs.set(arr_of(&v, "items")); }
+        if let Ok(v) = fetch_json("/api/scan/reports").await { set_reports.set(arr_of(&v, "items")); }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"📄 扫描任务详情（独立页）"</h2>
+            <p class="muted">"对齐原版 ?scan_job=ID 详情页：单个任务的结果大表 + Excel 下载。分页展示，名称可点进个股完整明细。"</p>
+            <div class="filter-bar">
+                <label>"选择任务" <select on:change=move |ev: leptos::ev::Event| {
+                    let v = event_target_value(&ev);
+                    if let Ok(id) = v.parse::<i64>() { set_job_id.set(id); load_job(id); }
+                }>
+                    <option value="0">"-- 请选择 --"</option>
+                    {move || jobs.get().into_iter().map(|j| {
+                        let id = jf64(&j, "id") as i64;
+                        let label = format!("job#{} · {} · {} · 成功{}/失败{}",
+                            id, jstr(&j, "trade_date"), jstr(&j, "scan_type"),
+                            jf64(&j, "n_ok") as i64, jf64(&j, "n_fail") as i64);
+                        view! { <option value=id.to_string()>{label}</option> }
+                    }).collect::<Vec<_>>()}
+                </select></label>
+                <input type="number" placeholder="或直接输入 job_id" prop:value=job_id
+                    on:input=move |ev| set_job_id.set(event_target_value(&ev).parse().unwrap_or(0)) />
+                <button class="primary" on:click=load_job_btn>"加载结果"</button>
+            </div>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+            // Excel 下载（匹配该 job 的落盘报告）
+            {move || {
+                let jid = job_id.get();
+                let matched: Vec<Value> = reports.get().into_iter().filter(|r| jf64(r, "job_id") as i64 == jid).collect();
+                if matched.is_empty() { return view! { <span></span> }.into_any(); }
+                view! { <div class="filter-bar">
+                    <strong>"Excel 报告："</strong>
+                    {matched.into_iter().map(|r| {
+                        let url = jstr(&r, "url");
+                        let name = jstr(&r, "name");
+                        view! { <a href=url download>{name}</a> }
+                    }).collect::<Vec<_>>()}
+                </div> }.into_any()
+            }}
+            <p class="muted">"共 " {move || rows.get().len()} " 条结果"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>{move || columns.get().iter().map(|c| view! { <th>{jstr(c, "name")}</th> }).collect::<Vec<_>>()}</tr>
+                {move || rows.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    view! { <tr>{row.into_iter().enumerate().map(|(i, v)| {
+                        if i == NAME_COL || i == DETAIL_COL {
+                            let c = code.clone();
+                            let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
+                            view! { <td><button class="name-link" on:click=move |_| {
+                                if let Some(cx) = ctx {
+                                    cx.goto_stock.set(c.clone());
+                                    cx.set_tab.set(Tab::StockDetail);
+                                }
+                            }>{label}</button></td> }.into_any()
+                        } else {
+                            view! { <td>{cell_text(&v)}</td> }.into_any()
+                        }
+                    }).collect::<Vec<_>>()}</tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            <div class="table-pager">
+                <button on:click=move |_| set_page.set(page.get().saturating_sub(1))>"← 上一页"</button>
+                <span>"第 " {move || page.get() + 1} " / " {move || (rows.get().len() + page_size - 1) / page_size} " 页"</span>
+                <button on:click=move |_| {
+                    let maxp = (rows.get().len() + page_size - 1) / page_size;
+                    if page.get() + 1 < maxp { set_page.set(page.get() + 1); }
+                }>"下一页 →"</button>
+            </div>
+        </section>
     }
 }
 
 #[component]
 fn TaskPanel() -> impl IntoView {
     let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (scan_jobs, set_scan_jobs) = signal::<Vec<Value>>(Vec::new());
     let (msg, set_msg) = signal::<String>(String::new());
     let (write_on, set_write_on) = signal::<bool>(false);
     let (busy, set_busy) = signal::<bool>(false); // 防止重复点击启动
@@ -595,6 +802,9 @@ fn TaskPanel() -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok(v) = fetch_json("/api/task/list?limit=20").await {
                 set_tasks.set(arr_of(&v, "items"));
+            }
+            if let Ok(v) = fetch_json("/api/scan/jobs?limit=15").await {
+                set_scan_jobs.set(arr_of(&v, "items"));
             }
         });
     };
@@ -694,6 +904,33 @@ fn TaskPanel() -> impl IntoView {
                 }).collect::<Vec<_>>()}
             </table>
             </div>
+            // W221：扫描任务台账（每次扫描一行，详情新标签独立打开）
+            <h3>"扫描任务台账（详情单独打开）"</h3>
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>任务</th><th>交易日</th><th>类型</th><th>范围</th><th>成功</th><th>失败</th><th>耗时(s)</th><th>启动</th><th>操作</th></tr>
+                {move || scan_jobs.get().into_iter().map(|j| {
+                    let id = jf64(&j, "id") as i64;
+                    let jid2 = id;
+                    view! { <tr>
+                        <td>{"job#"}{id}</td>
+                        <td>{jstr(&j, "trade_date")}</td>
+                        <td>{jstr(&j, "scan_type")}</td>
+                        <td>{jstr(&j, "scope")}</td>
+                        <td>{jf64(&j, "n_ok") as i64}</td>
+                        <td>{jf64(&j, "n_fail") as i64}</td>
+                        <td>{format!("{:.1}", jf64(&j, "duration_sec"))}</td>
+                        <td>{jstr(&j, "started_at")}</td>
+                        <td><button class="name-link" on:click=move |_| {
+                            if let Some(w) = web_sys::window() {
+                                let url = format!("/rust/?scan_job={}", jid2);
+                                let _ = w.open_with_url_and_target(&url, "_blank");
+                            }
+                        }>"查看详情↗"</button></td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
         </section>
     }
 }
@@ -766,7 +1003,7 @@ fn ResonanceView() -> impl IntoView {
                     view! { <tr>
                         <td class="pin pin-0">{cell_text(row.get(0).unwrap_or(&Value::Null))}</td>
                         <td class="pin pin-1"><button class="name-link" on:click=move |_| {
-                            if let Some(cx) = ctx2 { cx.goto_stock.set(code.clone()); cx.set_tab.set(Tab::Stock); }
+                            if let Some(cx) = ctx2 { cx.goto_stock.set(code.clone()); cx.set_tab.set(Tab::StockDetail); }
                         }>{name}</button></td>
                         <td>{code_cell}</td><td>{score}</td><td>{advice}</td><td>{date}</td><td>{hard}</td><td>"✅"</td>
                     </tr> }
@@ -1070,6 +1307,9 @@ fn WatchRulesView() -> impl IntoView {
     let (detail, set_detail) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     let (msg, set_msg) = signal::<Option<String>>(None);
+    // W221：手动触发观测检测结果
+    let (check_res, set_check_res) = signal::<Option<(usize, usize)>>(None);
+    let (checking, set_checking) = signal(false);
 
     // 表单字段（W220）
     let (show_form, set_show_form) = signal(false);
@@ -1113,6 +1353,23 @@ fn WatchRulesView() -> impl IntoView {
         set_f_conds.set("[]".to_string());
         set_msg.set(None);
         set_show_form.set(true);
+    };
+
+    // W221：手动触发观测检测（对齐原版「运行观测检测」，会发飞书通知）
+    let on_check = move |_| {
+        set_checking.set(true);
+        set_check_res.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post("/api/watch/rule/check", &serde_json::json!({"notify": true})).await {
+                Ok(v) => {
+                    let n = v.get("data").and_then(|d| d.get("n_rules")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    let notified = v.get("data").and_then(|d| d.get("notified")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    set_check_res.set(Some((n, notified)));
+                }
+                Err(e) => set_msg.set(Some(format!("检测失败: {}", e))),
+            }
+            set_checking.set(false);
+        });
     };
 
     // 打开编辑表单（载入当前规则详情）
@@ -1220,7 +1477,12 @@ fn WatchRulesView() -> impl IntoView {
 
             <div class="wr-actions">
                 <button on:click=on_new class="primary">"➕ 新增规则"</button>
+                <button on:click=on_check>"🧪 运行观测检测（含飞书通知）"</button>
+                {move || if checking.get() { view! { <span class="muted">"检测中…"</span> }.into_any() } else { view! { <span></span> }.into_any() }}
             </div>
+            {move || check_res.get().map(|(n, notified)| view! {
+                <p class="ok">"检测完成：" {n} " 条规则，本次通知 " {notified} " 条"</p>
+            })}
 
             {move || if show_form.get() {
                 let title = if edit_id.get() > 0 { format!("编辑规则 #{}", edit_id.get()) } else { "新增规则".to_string() };
@@ -1768,29 +2030,45 @@ fn StockFullView() -> impl IntoView {
     let (full, set_full) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     let (freq, set_freq) = signal(String::from("1d"));
+    let (code, set_code) = signal(String::new());
+    let (loading, set_loading) = signal(false);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
     let (show_chart, set_show_chart) = signal(false);
 
+    // 查询逻辑（输入框按钮 + 跨页跳转共用）
+    let do_query = move |c: String| {
+        if c.trim().is_empty() { return; }
+        set_err.set(None);
+        set_full.set(None);
+        set_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/full?symbol={}", urlencode(&c));
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_full.set(Some(jobject(&v, "payload")));
+                    } else {
+                        set_err.set(Some(format!("{} 暂无扫描完整明细（未进入最近扫描结果）。可到「个股分析」页看实时研判，或先运行一次全市场扫描。", c)));
+                    }
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+            set_loading.set(false);
+        });
+    };
+    let do_query_btn = {
+        let f = do_query;
+        move |_| f(code.get())
+    };
+
+    // 跨页跳转：点任意个股名称 → 本页自动查询
     {
         let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
         create_effect(move |_| {
             let c = goto.map(|g| g.get()).unwrap_or_default();
             if c.is_empty() { return; }
-            set_err.set(None);
-            set_full.set(None);
-            wasm_bindgen_futures::spawn_local(async move {
-                let url = format!("/api/stock/full?symbol={}", urlencode(&c));
-                match fetch_json(&url).await {
-                    Ok(v) => {
-                        if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
-                            set_full.set(Some(jobject(&v, "payload")));
-                        } else {
-                            set_err.set(Some("该股暂无扫描明细（未进入扫描结果）".into()));
-                        }
-                    }
-                    Err(e) => set_err.set(Some(e)),
-                }
-            });
+            set_code.set(c.clone());
+            do_query(c);
         });
     }
 
@@ -1798,7 +2076,16 @@ fn StockFullView() -> impl IntoView {
         <section class="card">
             <h2>"📊 个股完整明细（扫描快照 · 8 区）"</h2>
             <p class="muted">"对齐原版个股页：缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹。数据取自该股最近一次扫描快照。"</p>
+            <div class="filter-bar">
+                <input type="text" placeholder="输入代码（如 600872.SH）" prop:value=code
+                    on:input=move |ev| set_code.set(event_target_value(&ev)) />
+                <button class="primary" on:click=do_query_btn>"🔍 查询明细"</button>
+            </div>
+            {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
             {move || err.get().map(|e| view! { <p class="bad">"提示: " {e}</p> })}
+            {move || if full.get().is_none() && !loading.get() {
+                view! { <p class="muted">"输入股票代码查询完整明细；也可在扫描结果/自选股/板块成分中点击名称自动跳转到此页。"</p> }.into_any()
+            } else { view! { <span></span> }.into_any() }}
             {move || match full.get() {
                 Some(p) => {
                     let my = jobject(&p, "mystery");
@@ -1930,7 +2217,7 @@ fn SectorView() -> impl IntoView {
     let load_sectors = move || {
         set_err.set(None);
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch_json("/api/sectors").await {
+            match fetch_json("/api/sectors?kind=industry").await {
                 Ok(v) => set_sectors.set(arr_of(&v, "items")),
                 Err(e) => set_err.set(Some(e)),
             }
@@ -1979,7 +2266,7 @@ fn SectorView() -> impl IntoView {
 
     view! {
         <section class="card">
-            <h2>"板块清单"</h2>
+            <h2>"行业板块清单（881/884 行业口径，对齐原版日报「行业板块」）"</h2>
             <button on:click=move |_| load_sectors()>"刷新板块"</button>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
             <p class="muted">"共 " {move || sectors.get().len()} " 个板块（点击查看详情）"</p>
@@ -2004,13 +2291,24 @@ fn SectorView() -> impl IntoView {
                             Some(v) => view! { <AnalysisView data=v/> }.into_any(),
                             None => view! { <p class="muted">"分析中…"</p> }.into_any(),
                         }}
-                        <h3>"成分股（前 40）"</h3>
+                        <h3>"成分股（" {move || stocks.get().len()} " 只，点名称进个股完整明细）"</h3>
                         <div class="table-wrap">
                         <table class="grid">
                             <tr><th>代码</th><th>名称</th></tr>
-                            {move || stocks.get().into_iter().take(40).map(|s| view! {
-                                <tr><td>{jstr(&s, "stock_code")}</td><td>{jstr(&s, "code_name")}</td></tr>
-                            }).collect::<Vec<_>>()}
+                        {move || stocks.get().into_iter().map(|s| {
+                            let sc = jstr(&s, "stock_code");
+                            let sc2 = sc.clone();
+                            let nm = jstr(&s, "code_name");
+                            view! { <tr>
+                                <td>{sc}</td>
+                                <td><button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(sc2.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }>{nm}</button></td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
                         </table>
                         </div>
                     </div>
@@ -2304,10 +2602,19 @@ fn WatchView() -> impl IntoView {
                         <p><strong>"标的 (" {targets.len()} "):"</strong></p>
                         <div class="table-wrap"><table class="grid">
                             <tr><th>代码</th><th>名称</th><th>类型</th></tr>
-                            {targets.into_iter().take(60).map(|t| view! { <tr>
-                                <td>{jstr(&t, "symbol")}</td><td>{jstr(&t, "name")}</td>
+                            {targets.into_iter().take(60).map(|t| {
+                                let sym = jstr(&t, "symbol");
+                                let sym2 = sym.clone();
+                                view! { <tr>
+                                <td>{sym}</td>
+                                <td><button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(sym2.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }>{jstr(&t, "name")}</button></td>
                                 <td>{jstr(&t, "sec_type")}</td>
-                            </tr> }).collect::<Vec<_>>()}
+                            </tr> } }).collect::<Vec<_>>()}
                         </table></div>
                     </div>
                 }.into_any()
