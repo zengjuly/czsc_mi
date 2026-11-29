@@ -51,6 +51,9 @@ struct AppState {
     /// W223：sector_scan_panel 桥接脚本路径（板块成分股 Top10/后台扫描，
     /// 复用原版 scan_market(universe=行业板块成分股, scan_type=sector:{name})）。
     sector_scan_script: PathBuf,
+    /// W225：stock_detail_panel 桥接脚本路径（个股完整明细增强：复用原版
+    /// accumulation_from_result 纯函数现算吸筹研判，挂到 payload）。
+    stock_detail_script: PathBuf,
 }
 
 impl AppState {
@@ -117,6 +120,9 @@ async fn main() {
     // W223：sector_scan_panel 桥接脚本（与 comment_script 同目录）。
     let sector_scan_script = PathBuf::from(std::env::var("MYSTERY_SECTOR_SCAN_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/sector_scan_panel.py".to_string()));
+    // W225：stock_detail_panel 桥接脚本（与 sector_scan 同目录）。
+    let stock_detail_script = PathBuf::from(std::env::var("MYSTERY_STOCK_DETAIL_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/stock_detail_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -132,6 +138,7 @@ async fn main() {
         watch_rules_script,
         comment_script,
         sector_scan_script,
+        stock_detail_script,
     };
 
     let api = Router::new()
@@ -1187,10 +1194,43 @@ async fn stock_full_handler(
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .unwrap_or(Value::Null);
     let found = !payload.is_null();
+    // W225：用原版纯函数现算吸筹研判挂到 payload（口径零偏差，避免前端只有文本）。
+    // 增强失败不影响主 payload —— 降级返回原始 payload。
+    let payload = if found {
+        let py = st.venv_python.clone();
+        let script = st.stock_detail_script.clone();
+        let repo = st.repo_dir.clone();
+        let dbp = st.db_path.clone();
+        let sym = q.symbol.clone();
+        let enhanced = tokio::task::spawn_blocking(move || {
+            run_stock_detail_script(&py, &script, &repo, &dbp, &sym)
+        }).await.ok().flatten();
+        enhanced.unwrap_or(payload)
+    } else { payload };
     Ok(Json(json!({
         "ok": true, "symbol": q.symbol, "found": found,
         "payload": payload,
     })))
+}
+
+/// W225：调用 stock_detail_panel.py enrich，返回增强后的 payload。
+fn run_stock_detail_script(py: &str, script: &PathBuf, repo: &PathBuf,
+                           db_path: &str, symbol: &str) -> Option<Value> {
+    use std::process::Command;
+    let out = Command::new(py)
+        .arg(script)
+        .arg("enrich")
+        .arg(symbol)
+        .current_dir(repo)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", db_path)
+        .env("MYSTERY_REPO_DIR", repo)
+        .output().ok()?;
+    if !out.status.success() { return None; }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(raw.trim()).ok()?;
+    if v.get("ok").and_then(|x| x.as_bool()) != Some(true) { return None; }
+    v.get("payload").cloned()
 }
 
 #[derive(Debug, Deserialize)]

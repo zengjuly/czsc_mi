@@ -72,6 +72,14 @@ fn App() -> impl IntoView {
                         set_tab.set(Tab::ScanDetail);
                     }
                 }
+                // W225：个股完整明细新标签直达 ?stock=CODE（扫描表「详情↗」用）
+                if let Some(sc) = search.split('&').find_map(|kv| kv.strip_prefix("?stock=").or_else(|| kv.strip_prefix("stock="))) {
+                    let sc = sc.trim().to_string();
+                    if !sc.is_empty() {
+                        goto_stock.set(sc);
+                        set_tab.set(Tab::StockDetail);
+                    }
+                }
             }
         }
     }
@@ -625,8 +633,15 @@ fn ScanView() -> impl IntoView {
                             if i == NAME_COL || i == DETAIL_COL {
                                 let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
                                 let c = code.clone();
+                                let is_detail = i == DETAIL_COL;
                                 view! { <td class=cls><button class="name-link" on:click=move |_| {
-                                    if let Some(cx) = ctx2 {
+                                    if is_detail {
+                                        // W225：详情列新开标签直达个股完整明细
+                                        if let Some(w) = web_sys::window() {
+                                            let url = format!("/rust/?stock={}", urlencode(&c));
+                                            let _ = w.open_with_url_and_target(&url, "_blank");
+                                        }
+                                    } else if let Some(cx) = ctx2 {
                                         cx.goto_stock.set(c.clone());
                                         cx.set_tab.set(Tab::StockDetail);
                                     }
@@ -899,8 +914,14 @@ fn ScanDetailView() -> impl IntoView {
                         if i == NAME_COL || i == DETAIL_COL {
                             let c = code.clone();
                             let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
+                            let is_detail = i == DETAIL_COL;
                             view! { <td><button class="name-link" on:click=move |_| {
-                                if let Some(cx) = ctx {
+                                if is_detail {
+                                    if let Some(w) = web_sys::window() {
+                                        let url = format!("/rust/?stock={}", urlencode(&c));
+                                        let _ = w.open_with_url_and_target(&url, "_blank");
+                                    }
+                                } else if let Some(cx) = ctx {
                                     cx.goto_stock.set(c.clone());
                                     cx.set_tab.set(Tab::StockDetail);
                                 }
@@ -2352,16 +2373,27 @@ fn StockFullView() -> impl IntoView {
                     let plat = jobject(&my, "platform");
                     let stage = jobject(&my, "stage");
                     let pat = jobject(&my, "patterns");
+                    let candle = jobject(&p, "candlestick");
+                    let eng = jobject(&pat, "强势反包阳");
+                    let gap = jobject(&pat, "缺口");
+                    let lowvol = jobject(&pat, "低位地量");
                     let tech = jobject(&my, "technical");
                     let vap = jobject(&my, "vap_atr");
-                    let acc = jobject(&my, "accumulation");
+                    // W225：吸筹由后端用原版纯函数现算并挂到 payload 顶层
+                    let acc = jobject(&p, "accumulation");
+                    let acc_ev = jarr(&acc, "evidence");
+                    let cs_daily = jobject(&candle, "daily");
+                    let cs_weekly = jobject(&candle, "weekly");
+                    let cs_daily_hits = jarr(&cs_daily, "hits");
+                    let cs_weekly_hits = jarr(&cs_weekly, "hits");
                     let reasons = jarr(&mw, "判定依据");
                     let macd = jobject(&p, "macd");
-                    let candle = jobject(&p, "candlestick");
                     view! {
                         <div class="detail">
+                            <h2 class="stock-detail-title">{jstr(&p, "name")}"（"{jstr(&p, "symbol")}"）  " {jstr(&p, "trade_date")}</h2>
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
+                            <p><strong>"一级行业板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}</p>
 
                             <details open>
                                 <summary>"缠论结构（czsc，仅展示）"</summary>
@@ -2420,10 +2452,46 @@ fn StockFullView() -> impl IntoView {
                             </details>
 
                             <details>
-                                <summary>"分析明细 / 高级形态 / K线组合"</summary>
-                                <p><strong>"技术:"</strong> {tech.to_string().chars().take(300).collect::<String>()}</p>
-                                <p><strong>"形态:"</strong> {pat.to_string().chars().take(300).collect::<String>()}</p>
-                                <p><strong>"K线组合:"</strong> {candle.to_string().chars().take(300).collect::<String>()}</p>
+                                <summary>"分析明细（均线/破五反五/量价/筹码/多周期）"</summary>
+                                <p><strong>"均线:"</strong> {jstr(&jobject(&tech,"ma"),"排列状态")}"  均线信号 " {jfmt(&jobject(&tech,"ma"),"均线信号")}</p>
+                                <p><strong>"筹码:"</strong> {jstr(&jobject(&tech,"chip"),"筹码集中度")}"  " {jstr(&jobject(&tech,"chip"),"筹码趋势")}</p>
+                                <ul>{jarr(&jobject(&tech,"chip"),"详情").into_iter().map(|x| view! { <li>{vstr(&x)}</li> }).collect::<Vec<_>>()}</ul>
+                                <p class="muted">"主要形态: " {jstr(&pat,"主要形态")}"  形态置信度 " {jfmt(&pat,"形态置信度")}</p>
+                            </details>
+
+                            <details>
+                                <summary>"高级形态（强势反包阳 / 缺口 / 低位地量）"</summary>
+                                <p><strong>"强势反包阳: "</strong>{if jbool(&eng,"hit") {"✅ 命中"} else {"仅基础吞没"}}"  " {jstr(&jobject(&eng,"detail"),"原因")}</p>
+                                <p><strong>"缺口: "</strong>{if jbool(&gap,"gap_up") {
+                                    format!("向上跳空[{}] 幅度 {}%{}", jstr(&gap,"gap_type"), jfmt(&gap,"gap_magnitude_pct"),
+                                        if jstr(&gap,"gap_type")=="衰竭" {" ⚠️卖/减仓"} else {""})
+                                } else {"无有效跳空".to_string()}}</p>
+                                <p class="muted">"  缺口位 " {jstr(&jobject(&gap,"detail"),"缺口位")}"  " {jstr(&jobject(&gap,"detail"),"原因")}</p>
+                                <p><strong>"低位地量: "</strong>{if jbool(&lowvol,"hit") {"✅ 命中"} else {"未命中"}}"  " {if jbool(&lowvol,"低位") {"低位"} else {"非低位"}}" · " {if jbool(&lowvol,"量能压缩") {"量能压缩"} else {"量能未压缩"}}</p>
+                                <p class="muted">"  回撤 " {jstr(&jobject(&lowvol,"detail"),"回撤%")}"% · 量/60日均量 " {jstr(&jobject(&lowvol,"detail"),"量/60日均量")}</p>
+                            </details>
+
+                            <details>
+                                <summary>"典型K线组合形态（日K / 周K 独立分析，仅展示）"</summary>
+                                <p class="muted">"回溯 " {jf64(&jobject(&candle,"config"),"lookback") as i64}" 根 · 启用 " {jarr(&jobject(&candle,"config"),"patterns").len()}" 个形态 · 仅展示不进综合分"</p>
+                                <p><strong>"日 K 重点观察: "</strong>{jstr(&cs_daily,"focus")}</p>
+                                <table class="grid">
+                                    <tr><th>"周期"</th><th>"形态"</th><th>"日期"</th><th>"方向"</th><th>"明细"</th></tr>
+                                    {cs_daily_hits.into_iter().map(|h| ("日K", h))
+                                        .chain(cs_weekly_hits.into_iter().map(|h| ("周K", h)))
+                                        .take(10).map(|(per, h)| {
+                                        let dir = jstr(&h,"direction");
+                                        let icon = if dir=="看涨" {"🔴"} else if dir=="看跌" {"🟢"} else {"⚪"};
+                                        let det = jobject(&h,"detail");
+                                        let det_txt = jstr(&det,"重点观察");
+                                        view! { <tr>
+                                            <td>{per}</td>
+                                            <td>{jstr(&h,"name")}</td><td>{jstr(&h,"date")}</td>
+                                            <td>{icon}" "{dir}</td>
+                                            <td class="muted">{det_txt}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table>
                             </details>
 
                             <details>
@@ -2441,10 +2509,21 @@ fn StockFullView() -> impl IntoView {
                                 </table></div>
                             </details>
 
-                            <details>
-                                <summary>"主力建仓 / 吸筹研判"</summary>
-                                <p>{acc.to_string().chars().take(400).collect::<String>()}</p>
-                                <p class="muted">"vap_atr: " {vap.to_string().chars().take(200).collect::<String>()}</p>
+                            <details open=if ["strong","medium"].contains(&jstr(&acc,"level").as_str()) { true } else { false }>
+                                <summary>"主力建仓 / 吸筹研判：" {jstr(&acc,"level_cn")}</summary>
+                                <p class="muted">"阶段 " {jstr(&acc,"stage")}" · 四层证据链（位置/量能/筹码/阶段），仅展示不进综合分"</p>
+                                <table class="grid">
+                                    <tr><th>"回撤%"</th><th>"量能"</th><th>"20日涨跌%"</th><th>"年线"</th><th>"换手20日"</th></tr>
+                                    <tr>
+                                        <td>{jfmt(&acc,"retrace_pct")}</td><td>{jstr(&acc,"vol_state")}</td>
+                                        <td>{jfmt(&acc,"chg_20d")}</td>
+                                        <td>{if jbool(&acc,"above_year") {"站上"} else if jstr(&acc,"above_year")=="false" {"跌破"} else {"未知"}}</td>
+                                        <td>{jfmt(&acc,"turnover_20")}</td>
+                                    </tr>
+                                </table>
+                                <ul>{acc_ev.into_iter().map(|e| view! { <li>{vstr(&e)}</li> }).collect::<Vec<_>>()}</ul>
+                                <p><strong>"结论: "</strong>{jstr(&acc,"conclusion")}</p>
+                                <p class="muted">"vap_atr: " {jstr(&vap,"break")}"  " {jstr(&vap,"state")}</p>
                             </details>
                         </div>
                     }.into_any()
@@ -3199,15 +3278,20 @@ fn StockView() -> impl IntoView {
                     let fin = v.get("financial").cloned().unwrap_or(Value::Null);
                     let ind = v.get("industry").cloned().unwrap_or(Value::Null);
                     let secs = arr_of(&v, "sectors");
+                    // W225：主行业取 is_primary=1 的板块（一级行业板块），不用 industry.industry（地域/概念口径）
+                    let primary_sector = secs.iter().find(|s| jf64(s, "is_primary") >= 1.0).cloned().unwrap_or(Value::Null);
+                    let primary_name = if jstr(&primary_sector, "sector_name").is_empty() {
+                        jstr(&ind, "industry")  // 兜底：无板块关系时沿用原行业字段
+                    } else { jstr(&primary_sector, "sector_name") };
                     let macds = arr_of(&v, "macd");
                     view! {
                         <div class="detail">
                             <p><strong>"代码: "</strong>{jstr(&v, "code")}"  库内: " {jstr(&v, "db_code")}</p>
                             <h3>"行业与财务"</h3>
                             <table class="grid">
-                                <tr><th>名称</th><th>行业</th><th>PE</th><th>PB</th><th>ROE</th><th>净利率</th><th>毛利率</th><th>报告期</th></tr>
+                                <tr><th>名称</th><th>一级行业板块</th><th>PE</th><th>PB</th><th>ROE</th><th>净利率</th><th>毛利率</th><th>报告期</th></tr>
                                 <tr>
-                                    <td>{jstr(&ind, "code_name")}</td><td>{jstr(&ind, "industry")}</td>
+                                    <td>{jstr(&ind, "code_name")}</td><td><strong>{primary_name.clone()}</strong></td>
                                     <td class="num">{format!("{:.2}", jf64(&fin, "PE"))}</td>
                                     <td class="num">{format!("{:.2}", jf64(&fin, "PB"))}</td>
                                     <td class="num">{format!("{:.2}", jf64(&fin, "roe"))}</td>
@@ -3216,8 +3300,22 @@ fn StockView() -> impl IntoView {
                                     <td>{jstr(&fin, "report_date")}</td>
                                 </tr>
                             </table>
-                            <h3>"所属板块"</h3>
-                            <p>{secs.iter().map(|s| jstr(s, "sector_name")).collect::<Vec<_>>().join(" / ")}</p>
+                            <h3>"所属板块（一级行业优先）"</h3>
+                            <p>
+                              {if !jstr(&primary_sector,"sector_name").is_empty() {
+                                let sc = jstr(&primary_sector,"sector_code");
+                                let nm = jstr(&primary_sector,"sector_name");
+                                let sc2 = sc.clone();
+                                view! { <button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_sector.set(sc2.clone());
+                                        cx.set_tab.set(Tab::Sector);
+                                    }
+                                }>{format!("{}（一级行业）", nm)}</button> }.into_any()
+                              } else { view! { <span>"—"</span> }.into_any() }}
+                              {secs.iter().filter(|s| jf64(s,"is_primary") < 1.0)
+                                .map(|s| jstr(s,"sector_name")).collect::<Vec<_>>().join(" · ")}
+                            </p>
                             <h3>"分钟 MACD 状态"</h3>
                             <div class="table-wrap"><table class="grid">
                                 <tr><th>周期</th><th>状态</th><th>交叉</th><th>DIF</th><th>DEA</th><th>柱</th><th>时间</th></tr>
@@ -3244,6 +3342,15 @@ fn StockView() -> impl IntoView {
 // ===========================================================================
 fn jstr(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string()
+}
+/// W225：字符串数组元素直接取值（jstr 读空 key 会返回「—」）。
+fn vstr(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
 }
 fn jf64(v: &Value, k: &str) -> f64 {
     v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)

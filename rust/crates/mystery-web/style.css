@@ -150,6 +150,10 @@ button.name-link { color: #2563eb; background: none; border: 0; padding: 0;
   font-size: 12px; cursor: pointer; text-align: left; }
 button.name-link:hover { text-decoration: underline; color: #1d4ed8; }
 td.detail-col button.name-link { color: #059669; }
+/* W225 个股完整明细标题与结构化研判 */
+h2.stock-detail-title { margin: 4px 0 8px; font-size: 20px; color: #111827; }
+.detail details ul { margin: 6px 0 6px 18px; }
+.detail details table.grid { margin: 8px 0; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
 .filter-bar input[type=text] { padding: 6px 10px; border: 1px solid #d1d5db;
   border-radius: 6px; font-size: 13px; min-width: 180px; }
