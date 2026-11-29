@@ -625,17 +625,32 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ---
 
-> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 167 份 czsc_mi 相关交付文档（含 163 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
+> 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 168 份 czsc_mi 相关交付文档（含 164 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W204）（12 份）
+## 十三、全栈 Rust 重构（W195–W204）（13 份）
+
+#### W221 · 用户验收反馈修复 + Web 原则落地（指数/个股独立页/板块行业口径/扫描详情独立页/表头排序分页统计/观测触发）
+- 产物：`/workspace/W221_用户反馈修复与Web原则落地_自测与交付.md`
+- 背景：用户列出 7 类实测问题：①大盘指数刷新后变成股票列表；②个股完整明细为空且应另起新页；③板块不是行业板块；④后台扫描没有详情页要单独打开、没有股息率、表格不支持点击排序过滤；⑤板块详情要和个股详情对齐且成分列表能点击跳转；⑥Web 原则——长表格分页+表头排序/筛选/统计、所有个股/板块/指数名称可跳转详情；⑦观测条件没有手动触发入口。
+- 修复：
+  - **指数**：`data.rs::indices()` SQL 曾拉全市场 `stock_kline_data`，误返 bj.920xxx 等股票。改为限定 8 只宽基指数白名单（sh.000001/sz.399001/sz.399006/sh.000300/sh.000016/sh.000905/sh.000688/sh.000852，对齐原版 `index_analysis.MAJOR_INDEXES`），后端加中文名映射并按原版顺序展示；前端指数名称可点击跳个股完整明细。
+  - **个股完整明细独立页**：新增 `Tab::StockDetail` 侧栏项，`StockFullView` 移出个股分析页独立成页；加代码输入框 + 查询按钮（无快照时明确提示），跨页点名称自动跳转查询。
+  - **板块行业口径**：`/api/sectors?kind=industry|concept` 按 base_code 前缀筛选（881/884=行业 321 个，885/886=概念 388 个），板块钻取页默认行业口径；成分股名称全部可点击跳个股完整明细。
+  - **扫描详情独立页**：新增 `Tab::ScanDetail`，`?scan_job=ID` 新标签直达（对齐原版 W119 鉴权直达详情页），展示该 job 结果大表（名称可跳个股）+ 匹配 Excel 下载 + 分页；任务台账新增「扫描任务台账」区块，每行「查看详情↗」`window.open` 新标签。
+  - **Web 原则**：扫描结果表加表头点击排序（13 字段列索引映射，重复点切换升降序）、分页（每页 50）、统计摘要（评分/回撤/PB/PE/股息率均值）；扫描明细页每页 100 分页。扫描表本就有股息率列（★股息率%，列15）与名称跳转，本批确认保留并强化。
+  - **观测手动触发**：桥接脚本加 `check` 子命令（调原版 `watch_service.evaluate_all(db, notify=...)`），新增 `POST /api/watch/rule/check`，前端观测页加「🧪 运行观测检测（含飞书通知）」按钮 + 结果提示。
+- **W220 遗留 bug 修正**：本轮做 check 零残留校验时发现 W220 的 `watch_rules_panel.py::restore` 有两个 bug——①`executemany` 参数用了生成器（Python 3.14 报 `parameters are of unsupported type`），②restore 分支把 `{"ok","data"}` 整包传给 `_restore_tables` 导致取不到表名（恢复从未真正生效，W220 交付文档"sha256 一致"结论实为 add/delete 互逆的假象）。已修：改 tuple + 取 `doc["data"]`，实测恢复后 sha256 精确匹配基线。W220 文档必须补记此修正。
+- 自测：单测 34 passed / 0 failed；server release + trunk wasm + CSS 全通过；API 验证指数 8 只带中文名、行业 321/概念 388、check 508 行；写闭环零残留（快照 sha256 精确恢复 `6c57378…`）；E2E 24/24 PASS（指数/导航 13 项/明细独立页查询/板块行业+成分跳转/表头排序分页统计/扫描详情独立页+Excel/观测触发按钮/无 JS 异常）。
+- 提交：rust_main 代码 + main 设计文档登记，均带 `[skip ci]`。
 
 #### W220 · 观测条件规则 CRUD 补齐（新增/编辑/删除 + 多标的 + 条件编辑 + W161 同步，收官后复审缺口）
 - 产物：`/workspace/W220_观测条件规则CRUD补齐_自测与交付.md`
 - 背景：W204 基线 P2 明确项 + W176 多标的迭代——原版网页「定制观测条件」页（`watch_view.py::view_watch_rules_page`）有完整规则增删改（多标的编辑器 + MA/MACD/BIAS 条件编辑 + AND/OR + 启用/通知开关 + W161 规则同步 mi_fav）。Rust 端此前仅有 `/api/watch/rules`、`/api/watch/detail` 两条 GET 只读，前端 `WatchRulesView` 只展示列表与详情，无任何写入口，是继 W219 后又一处复审发现的漏登缺口。
 - 方案（口径零偏差）：新增 `rust/scripts/watch_rules_panel.py` 桥接脚本，list/detail/snapshot/restore 只读 + add/update/delete 写，写操作直接调用原版 `MysteryDB.add_rule/update_rule/delete_rule` 并触发 `watch_sync.sync_after_change`（W161），不重复定义任何口径。鉴于生产库 2.9G 不做整库备份，改为**表级 JSON 备份**：写前把 `watch_rule`/`watch_condition`/`watch_rule_target` 三表快照写到 `watch_rules_backups/`（带时间戳），测试后可用 `restore` 逐行恢复。Rust fork 生产 venv python 执行（cwd=原版项目根、HOME=/tmp，spawn_blocking 隔离），新增 3 条 POST `/api/watch/rule/{add,update,delete}`，受 `MYSTERY_WRITE_ENABLED` write_guard 保护；白名单校验 metric(ma/macd/bias)×period(daily/weekly/30m/60m)×op(按指标)、标的/规则文本长度、注入防护，条件以 base64 JSON 传入。
 - 前端：`WatchRulesView` 叠加「➕ 新增规则」+ 详情区「✏️ 编辑 / 🗑 删除」；表单含名称/逻辑/理由/启用/通知、标的多行文本（`代码|名称|类型`）、条件 JSON 数组文本域（字段完整对齐原版条件编辑器，入口形态为粘贴而非表单控件，能力无损）。信号双向绑定（prop:value/prop:checked + on:input/on:change），编辑态从详情载入预填。
-- 自测：单测 wr_tests 5/5（枚举/op 按指标/注入/payload 合法性）；`cargo test --workspace` 34 passed / 0 failed；server release + trunk wasm + CSS 全通过。写闭环经公网 API add→确认(4→5)→update→delete 全程正确，非法枚举/注入 400、GET 写路由 405；**快照 sha256 写前写后逐字节一致（a06a7165…，零残留）**。E2E 24/24 PASS（含表单展开/编辑预填、12 导航项回归、移动端侧栏点项收起、无 JS 异常）。
+- 自测：单测 wr_tests 5/5（枚举/op 按指标/注入/payload 合法性）；`cargo test --workspace` 34 passed / 0 failed；server release + trunk wasm + CSS 全通过。写闭环经公网 API add→确认(4→5)→update→delete 全程正确，非法枚举/注入 400、GET 写路由 405；E2E 24/24 PASS（含表单展开/编辑预填、12 导航项回归、移动端侧栏点项收起、无 JS 异常）。
+- **勘误（W221 发现）**：上述"快照 sha256 写前写后一致（a06a7165…）"结论**不成立**——当时 restore 有 bug（executemany 用生成器 + 传整包 `{"ok","data"}` 导致取不到表名），恢复从未真正生效，一致系 add/delete 互逆的假象。W221 已修复 restore 并以 check 后的 hit_count 改动实测：restore 后 sha256 精确匹配基线（`6c57378…`），零残留结论至此才真正成立。
 - 提交：rust_main 代码 + main 设计文档登记，均带 `[skip ci]`。
 
 #### W219 · 自选股管理补齐（导出/导入/通达信板块同步/持仓/增删，收官后复审缺口）
