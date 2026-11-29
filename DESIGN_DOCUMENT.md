@@ -630,6 +630,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 
 ## 十三、全栈 Rust 重构（W195–W204）（10 份）
 
+#### W216 · P3 个股完整明细 + 数据治理核对（rust_main e45e01d，分批迁移收官）
+- 产物：`/workspace/W216_P3_个股完整明细与数据治理核对_自测与交付.md`
+- 数据治理结论：W185(盘中日K污染防护)/W186(PE/PB补齐)/W187(估值股息率)均为扫描链/数据层逻辑，随 launch_scan 复用的原版 czsc-mi CLI 继承；payload 已含 dividend_yield/dividend_per_share/PE/PB，验证 W187 生效；Rust 不重写避免双份处理。
+- 个股明细：data.rs::latest_payload(symbol) 按 job_id DESC 取最新快照；API `GET /api/stock/full?symbol=` 返回完整 payload(mystery/chan/macd/candlestick/financial)；前端 `StockFullView` 叠加个股页，渲染原版8区(缠论结构日/周/月切换+中枢表、主升浪8项、判定依据/平台/阶段、分析明细/高级形态/K线组合、30/60MACD、主力吸筹)。
+- 缠论边界：原版 plotly 交互图为 czsc 重型产物，纯 Rust WASM 不重写；以「结构文本+中枢列表」对齐原版降级展示，数据同源。
+- 验证：后端+前端编译通过；stock/full 实测字段齐全；Playwright E2E 21/21（8区渲染+周线切换+6页回归+移动端+无JS异常）；板块强度单独复核 709 行。
+- 里程碑：P0(首字母/扫描全字段/Excel) + P1(真三振池/板块强度/系统状态/观测条件/250参数/数据维护) + P2(定时任务/飞书核对/自选股分级) + P3(个股明细/数据治理核对) 全部分批迁移完成，侧栏12项全可用。
+
 #### W215 · P2-b 飞书通知核对 + 自选股分级W192（rust_main 2f9f7cd）
 - 产物：`/workspace/W215_P2-b_飞书通知核对与自选股分级_自测与交付.md`
 - 飞书结论：通知触发在 cli.py(scan完成/watch detect)/watch_service.py(观测命中)；Rust launch_scan 未带 --no-notify，通知随 CLI 复用完整继承；W191 三类机器人为 env/文件配置无 Web 页——故飞书发送**不在 Rust 重写**（避免双份通知）。
