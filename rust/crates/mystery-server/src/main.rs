@@ -48,6 +48,9 @@ struct AppState {
     watch_rules_script: PathBuf,
     /// W222：comment_panel 桥接脚本路径（个股评论 CRUD，复用原版 MysteryDB）。
     comment_script: PathBuf,
+    /// W223：sector_scan_panel 桥接脚本路径（板块成分股 Top10/后台扫描，
+    /// 复用原版 scan_market(universe=行业板块成分股, scan_type=sector:{name})）。
+    sector_scan_script: PathBuf,
 }
 
 impl AppState {
@@ -111,6 +114,9 @@ async fn main() {
     // W222：comment_panel 桥接脚本（与 watch_rules 同目录）。
     let comment_script = PathBuf::from(std::env::var("MYSTERY_COMMENT_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/comment_panel.py".to_string()));
+    // W223：sector_scan_panel 桥接脚本（与 comment_script 同目录）。
+    let sector_scan_script = PathBuf::from(std::env::var("MYSTERY_SECTOR_SCAN_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/sector_scan_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -125,6 +131,7 @@ async fn main() {
         watchlist_script,
         watch_rules_script,
         comment_script,
+        sector_scan_script,
     };
 
     let api = Router::new()
@@ -146,6 +153,10 @@ async fn main() {
         .route("/api/sector/bars", get(sector_bars_handler))
         .route("/api/sector/stocks", get(sector_stocks_handler))
         .route("/api/sector/analysis", get(sector_analysis_handler))
+        // W223：板块成分股扫描快捷入口（对齐原版板块钻取页两个按钮）
+        .route("/api/sector/scan/stocks", get(sector_scan_stocks_handler))
+        .route("/api/sector/scan/top10", post(sector_scan_top10_handler))
+        .route("/api/sector/scan/bg", post(sector_scan_bg_handler))
         .route("/api/watch/rules", get(watch_rules_handler))
         .route("/api/watch/detail", get(watch_detail_handler))
         .route("/api/stock/detail", get(stock_detail_handler))
@@ -672,6 +683,177 @@ async fn sector_analysis_handler(
     Ok(Json(json!({"ok": true, "data": result})))
 }
 
+// ===========================================================================
+// W223：板块成分股扫描快捷入口（对齐原版板块钻取页两个按钮）
+// 原版 Top10 = 同步 scan_market(universe=成分股[:10], scan_type=sector:{name})；
+// 原版后台全部 = _bg_launch(fn=scan_market(universe=全部成分股)) + bg_task_log 台账。
+// Rust CLI 的 --board 是 tdx 自选板块口径，不能混用，故桥接脚本直调原版 service。
+// ===========================================================================
+
+/// 板块代码归一化：前端 /api/sectors 返回 `881155.TI`（带 .TI 后缀），
+/// 原版 get_sector_stocks 用纯 6 位数字。取 `.` 前部分，校验纯 6 位数字。
+/// 返回 Some(纯数字) 表示合法，None 表示非法（防注入）。
+fn normalize_sector_code(code: &str) -> Option<String> {
+    let base = code.split('.').next().unwrap_or("");
+    if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) {
+        Some(base.to_string())
+    } else {
+        None
+    }
+}
+
+/// 板块代码须为 6 位数字或 `6位数字.TI` 等带后缀格式（防注入）。
+fn valid_sector_code(code: &str) -> bool {
+    normalize_sector_code(code).is_some()
+}
+
+/// 板块名称合法性：非空、≤40 字、无换行/制表符。
+fn valid_sector_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 40
+        && !name.chars().any(|c| c == '\r' || c == '\n' || c == '\t')
+}
+
+/// 同步调用 sector_scan_panel.py，捕获 stdout JSON。
+fn run_sector_scan_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.sector_scan_script)
+        .args(args)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .env("MYSTERY_REPO_DIR", &st.repo_dir)
+        .output()
+        .map_err(|e| { eprintln!("[sector-scan script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let parsed = serde_json::from_str::<Value>(raw.trim()).ok();
+    if out.status.success() {
+        return parsed.ok_or(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    eprintln!("[sector-scan script exit] {} stderr={}",
+        raw.trim(), String::from_utf8_lossy(&out.stderr).trim());
+    // 业务失败（如无成分股）脚本返回 ok:false 且非 0 退出码，回传给前端展示。
+    parsed.filter(|v| v.get("error").is_some()).ok_or(StatusCode::BAD_GATEWAY)
+}
+
+#[derive(Debug, Deserialize)]
+struct SectorScanQuery { code: String }
+
+#[derive(Debug, Deserialize)]
+struct SectorScanReq { code: String, name: String }
+
+/// 只读：板块成分股（含 W175 自动同步兜底），供前端确认股票池。
+async fn sector_scan_stocks_handler(
+    State(st): State<AppState>, Query(q): Query<SectorScanQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let code = normalize_sector_code(&q.code).ok_or(StatusCode::BAD_REQUEST)?;
+    let v = tokio::task::spawn_blocking(move || {
+        run_sector_scan_script(&st, &["stocks", &code])
+    }).await.map_err(|e| { eprintln!("[sector/scan/stocks join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：同步扫描板块前 10 只成分股，出结果表（对齐原版「分析板块成分股 Top10」）。
+async fn sector_scan_top10_handler(
+    State(st): State<AppState>, Json(req): Json<SectorScanReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    if !valid_sector_name(&req.name) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let code = normalize_sector_code(&req.code).ok_or(StatusCode::BAD_REQUEST)?;
+    let name = req.name.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        run_sector_scan_script(&st, &["top10", &code, &name])
+    }).await.map_err(|e| { eprintln!("[sector/scan/top10 join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：后台扫描全部成分股（systemd-run 独立进程 + bg_task_log 台账）。
+async fn sector_scan_bg_handler(
+    State(st): State<AppState>, Json(req): Json<SectorScanReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    if !valid_sector_name(&req.name) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let code = normalize_sector_code(&req.code).ok_or(StatusCode::BAD_REQUEST)?;
+    let task_id = data::new_task_id();
+    let label = format!("板块:{}({})", req.name, code);
+    let ts = data::local_iso_now();
+    // 台账留痕（scan_type=sector:{name}，与原版 _bg_launch 一致）。
+    let scan_type = format!("sector:{}", req.name);
+    st.sql.log_task_start(&task_id, &label, &scan_type, &ts).await
+        .map_err(|e| { eprintln!("[sector/scan/bg ledger] {}", e); StatusCode::BAD_GATEWAY })?;
+
+    let py = st.venv_python.clone();
+    let script = st.sector_scan_script.clone();
+    let dbp = st.db_path.clone();
+    let repo = st.repo_dir.clone();
+    let log_dir = st.log_dir.clone();
+    let tid = task_id.clone();
+    let launch_code = code.clone();
+    let name = req.name.clone();
+    let launch = tokio::task::spawn_blocking(move || {
+        launch_sector_scan(&py, &script, &launch_code, &name, &dbp, &repo, &log_dir, &tid)
+    }).await.map_err(|e| { eprintln!("[sector/scan/bg join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if let Err(e) = &launch {
+        eprintln!("[sector/scan/bg launch] {}", e);
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    Ok(Json(json!({
+        "ok": true, "task_id": task_id, "code": code, "name": req.name,
+        "label": label, "launched_at": ts, "detail": launch.unwrap(),
+    })))
+}
+
+/// systemd-run 拉起 sector_scan_panel.py bg CODE NAME TASK_ID（对齐 launch_rebuild 模式）。
+fn launch_sector_scan(
+    py: &str, script: &PathBuf, code: &str, name: &str,
+    dbp: &str, repo: &PathBuf, log_dir: &PathBuf, task_id: &str,
+) -> Result<Value, String> {
+    use std::process::Command;
+    let unit = format!("czsc-mi-scan-{}", task_id);
+    let log_file = log_dir.join(format!("scan_sector_{}.log", task_id));
+    // 附加 --bg-task-id 标记：让 stop_task_process 的 pkill -f 'bg-task-id {id}'
+    // 兜底能命中脚本进程（systemd unit stop 为主，pkill 为跨进程兜底）。
+    let inner = format!(
+        "exec {} {} bg {} {} {} --bg-task-id {} >> {} 2>&1",
+        shell_quote(py), shell_quote(&script.to_string_lossy()),
+        shell_quote(code), shell_quote(name), shell_quote(task_id), task_id,
+        shell_quote(&log_file.to_string_lossy())
+    );
+    let mut cmd = Command::new("systemd-run");
+    cmd.arg("--user")
+        .arg(format!("--unit={}", unit))
+        .arg("--collect")
+        .arg(format!("--setenv=MYSTERY_DB_PATH={}", dbp))
+        .arg(format!("--setenv=MYSTERY_REPO_DIR={}", repo.to_string_lossy()))
+        .arg(format!("--property=WorkingDirectory={}", repo.to_string_lossy()))
+        .arg("/bin/bash").arg("-c").arg(&inner);
+    for key in ["MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR"] {
+        if let Ok(v) = std::env::var(key) {
+            if !v.is_empty() { cmd.arg(format!("--setenv={}={}", key, v)); }
+        }
+    }
+    if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
+        cmd.arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{}", libc_getuid()));
+    }
+    let out = cmd.output().map_err(|e| format!("spawn systemd-run: {}", e))?;
+    if !out.status.success() {
+        return Err(format!("systemd-run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(json!({
+        "mode": "systemd-run", "unit": unit,
+        "log": log_file.to_string_lossy(),
+        "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    }))
+}
+
 /// 自选规则列表（含条件/标的数量）。
 async fn watch_rules_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
@@ -1178,8 +1360,10 @@ fn stop_task_process(task_id: &str) -> Value {
         } else { "inactive" }
     } else { "skipped" };
 
-    // 2) pkill -f 'czsc-mi.*bg-task-id {id}'（task_id 已 hex 校验）
-    let pat = format!("czsc-mi.*bg-task-id {}", task_id);
+    // 2) pkill -f 'bg-task-id {id}'（task_id 已 hex 校验）
+    // 放宽前缀：原版 CLI 命令行含 `czsc-mi scan ... --bg-task-id`，W223 板块扫描
+    // 脚本命令行同样附加 `--bg-task-id {id}`，两者都能被此模式命中，保证终止兜底。
+    let pat = format!("bg-task-id {}", task_id);
     let pkill = match Command::new("pkill").arg("-f").arg(&pat).output() {
         Ok(o) if o.status.success() || o.status.code() == Some(1) => "ok",
         _ => "failed",
@@ -2032,5 +2216,35 @@ mod cmt_tests {
         assert!(valid_comment_content("看多"));
         assert!(!valid_comment_content("   "));
         assert!(!valid_comment_content(&"x".repeat(2001)));
+    }
+}
+
+#[cfg(test)]
+mod sector_scan_tests {
+    use super::*;
+    #[test]
+    fn sector_code_guard() {
+        assert!(valid_sector_code("881155"));
+        assert!(valid_sector_code("885300"));
+        assert!(valid_sector_code("881155.TI")); // /api/sectors 返回格式
+        assert_eq!(normalize_sector_code("881155.TI"), Some("881155".to_string()));
+        assert_eq!(normalize_sector_code("884020.TI"), Some("884020".to_string()));
+        assert!(!valid_sector_code("881155;rm"));
+        assert!(!valid_sector_code("88115"));
+        assert!(!valid_sector_code("sh600519"));
+    }
+    #[test]
+    fn sector_name_guard() {
+        assert!(valid_sector_name("银行"));
+        assert!(valid_sector_name(" Semiconductor Sector "));
+        assert!(!valid_sector_name(""));
+        assert!(!valid_sector_name("银行\n--report"));
+        assert!(!valid_sector_name(&"x".repeat(41)));
+    }
+    #[test]
+    fn sector_scan_shell_quote() {
+        assert_eq!(shell_quote("881155"), "881155");
+        assert_eq!(shell_quote("银行"), "'银行'");
+        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
 }

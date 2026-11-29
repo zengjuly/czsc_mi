@@ -2520,6 +2520,11 @@ fn SectorView() -> impl IntoView {
     let (sec_q, set_sec_q) = signal(String::new());
     let (sec_items, set_sec_items) = signal::<Vec<Value>>(Vec::new());
     let (show_sec, set_show_sec) = signal(false);
+    // W223：板块成分股扫描快捷入口（对齐原版板块页两个按钮）
+    let (scan_msg, set_scan_msg) = signal(String::new());
+    let (scan_busy, set_scan_busy) = signal(false);
+    let (top10_rows, set_top10_rows) = signal::<Vec<Value>>(Vec::new());
+    let (show_top10, set_show_top10) = signal(false);
 
     let load_sectors = move || {
         set_err.set(None);
@@ -2586,6 +2591,67 @@ fn SectorView() -> impl IntoView {
         });
     };
 
+    // W223：Top10 同步扫描（对齐原版「分析板块成分股 Top10」）
+    let on_top10 = {
+        move |_| {
+            let code = selected.get();
+            if code.is_empty() { return; }
+            if scan_busy.get() { return; }
+            set_scan_busy.set(true);
+            set_scan_msg.set("正在扫描前 10 只成分股…".to_string());
+            // 板块名称：优先从已加载列表按 code 找，回退到 code 本身。
+            let name = sectors.get().into_iter()
+                .find(|s| jstr(s, "sector_code") == code)
+                .map(|s| jstr(&s, "sector_name"))
+                .unwrap_or_else(|| code.clone());
+            let code2 = code.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"code": code2, "name": name});
+                match fetch_post("/api/sector/scan/top10", &body).await {
+                    Ok(v) => {
+                        let n = (v.get("n").and_then(|x| x.as_f64()).unwrap_or(0.0)) as usize;
+                        if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                            set_top10_rows.set(arr_of(&v, "rows"));
+                            set_show_top10.set(true);
+                            set_scan_msg.set(format!("扫描完成：{} 只成分股", n));
+                        } else {
+                            let e = jstr(&v, "error");
+                            set_scan_msg.set(format!("扫描未出结果：{}", if e.is_empty() { "无成分股".into() } else { e }));
+                        }
+                    }
+                    Err(e) => set_scan_msg.set(format!("扫描失败: {}", e)),
+                }
+                set_scan_busy.set(false);
+            });
+        }
+    };
+    // W223：后台扫描全部成分股（对齐原版「🚀 后台扫描全部成分股」）
+    let on_bg = {
+        move |_| {
+            let code = selected.get();
+            if code.is_empty() { return; }
+            if scan_busy.get() { return; }
+            set_scan_busy.set(true);
+            set_scan_msg.set("正在启动后台扫描…".to_string());
+            let name = sectors.get().into_iter()
+                .find(|s| jstr(s, "sector_code") == code)
+                .map(|s| jstr(&s, "sector_name"))
+                .unwrap_or_else(|| code.clone());
+            let code2 = code.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"code": code2, "name": name});
+                match fetch_post("/api/sector/scan/bg", &body).await {
+                    Ok(v) => {
+                        let tid = jstr(&v, "task_id");
+                        set_scan_msg.set(format!("已启动后台扫描 {}（进度见扫描页任务台账）", tid));
+                    }
+                    Err(e) => set_scan_msg.set(format!("启动失败: {}", e)),
+                }
+                set_scan_busy.set(false);
+            });
+        }
+    };
+
     load_sectors();
 
     view! {
@@ -2630,6 +2696,40 @@ fn SectorView() -> impl IntoView {
                     <div>
                         <p>"当前: " {selected.get()} "  成分股 " {jf64(&stats.get(), "n_stocks") as i64}
                            "  最新K线 " {jstr(&stats.get(), "last_date")}</p>
+                        <div class="chip-list">
+                            <button prop:disabled=scan_busy
+                                on:click=on_top10>"📊 分析板块成分股 Top10"</button>
+                            <button prop:disabled=scan_busy
+                                on:click=on_bg>"🚀 后台扫描全部成分股"</button>
+                        </div>
+                        {move || if scan_msg.get().is_empty() { None }
+                            else { Some(view! { <p class="muted">{scan_msg.get()}</p> })}}
+                        {move || if show_top10.get() && !top10_rows.get().is_empty() {
+                            Some(view! { <div class="table-wrap">
+                                <h3>"板块成分股 Top10 扫描结果（按分降序，点名称进个股完整明细）"</h3>
+                                <table class="grid">
+                                    <tr><th>代码</th><th>名称</th><th>得分</th><th>建议</th></tr>
+                                    {top10_rows.get().into_iter().map(|r| {
+                                        let sc = market_code(&jstr(&r, "symbol"));
+                                        let sc2 = sc.clone();
+                                        let nm = jstr(&r, "name");
+                                        let score = jf64(&r, "score");
+                                        let sugg = jstr(&r, "advice");
+                                        view! { <tr>
+                                            <td>{sc}</td>
+                                            <td><button class="name-link" on:click=move |_| {
+                                                if let Some(cx) = use_context::<AppCtx>() {
+                                                    cx.goto_stock.set(sc2.clone());
+                                                    cx.set_tab.set(Tab::StockDetail);
+                                                }
+                                            }>{nm}</button></td>
+                                            <td>{format!("{:.1}", score)}</td>
+                                            <td>{sugg}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table>
+                            </div> })
+                        } else { None }}
                         {move || match analysis.get() {
                             Some(v) => view! { <AnalysisView data=v/> }.into_any(),
                             None => view! { <p class="muted">"分析中…"</p> }.into_any(),
