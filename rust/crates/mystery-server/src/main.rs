@@ -46,6 +46,8 @@ struct AppState {
     watchlist_script: PathBuf,
     /// W220：watch_rules_panel 桥接脚本路径（观测条件规则 CRUD）。
     watch_rules_script: PathBuf,
+    /// W222：comment_panel 桥接脚本路径（个股评论 CRUD，复用原版 MysteryDB）。
+    comment_script: PathBuf,
 }
 
 impl AppState {
@@ -106,6 +108,9 @@ async fn main() {
     // W220：watch_rules_panel 桥接脚本（与 config/watchlist 脚本同目录）。
     let watch_rules_script = PathBuf::from(std::env::var("MYSTERY_WATCH_RULES_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watch_rules_panel.py".to_string()));
+    // W222：comment_panel 桥接脚本（与 watch_rules 同目录）。
+    let comment_script = PathBuf::from(std::env::var("MYSTERY_COMMENT_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/comment_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -119,6 +124,7 @@ async fn main() {
         config_script,
         watchlist_script,
         watch_rules_script,
+        comment_script,
     };
 
     let api = Router::new()
@@ -135,6 +141,7 @@ async fn main() {
         .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
+        .route("/api/sector/search", get(sector_search_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
         .route("/api/sector/bars", get(sector_bars_handler))
         .route("/api/sector/stocks", get(sector_stocks_handler))
@@ -181,6 +188,11 @@ async fn main() {
         .route("/api/watch/rule/update", post(wr_update_handler))
         .route("/api/watch/rule/delete", post(wr_delete_handler))
         .route("/api/watch/rule/check", post(wr_check_handler))
+        // W222：个股评论 CRUD（原版个股详情页底部功能，复用原版 MysteryDB）。
+        .route("/api/comment/list", get(comment_list_handler))
+        .route("/api/comment/add", post(comment_add_handler))
+        .route("/api/comment/update", post(comment_update_handler))
+        .route("/api/comment/delete", post(comment_delete_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -549,6 +561,47 @@ async fn sectors_handler(
             _ => true,
         }
     }).collect();
+    Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
+}
+
+/// W222：板块拼音首字母检索。原版 Streamlit selectbox 用 decorate_option 后缀
+/// 「名称（代码） · PY」，输入首字母即可命中；Rust 复用同一 pinyin::initials 口径。
+#[derive(Debug, Deserialize)]
+struct SectorSearchQuery {
+    #[serde(default)] q: String,
+    #[serde(default)] kind: String,
+    #[serde(default = "default_sector_search_limit")] limit: usize,
+}
+fn default_sector_search_limit() -> usize { 12 }
+
+async fn sector_search_handler(
+    State(st): State<AppState>, Query(q): Query<SectorSearchQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let kw = q.q.trim().to_lowercase();
+    let rs = st.sql.sectors().await
+        .map_err(|e| { eprintln!("[sector/search] {}", e); StatusCode::BAD_GATEWAY })?;
+    let mut items: Vec<Value> = Vec::new();
+    for mut it in rs.as_items() {
+        let bc = it.get("base_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let kind_ok = match q.kind.as_str() {
+            "industry" => sector_is_industry(&bc),
+            "concept" => sector_is_concept(&bc),
+            _ => true,
+        };
+        if !kind_ok { continue; }
+        let name = it.get("sector_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let code = it.get("sector_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let py = pinyin::initials(&name).to_lowercase();
+        let hit = kw.is_empty()
+            || name.to_lowercase().contains(&kw)
+            || code.to_lowercase().contains(&kw)
+            || py.contains(&kw);
+        if !hit { continue; }
+        if let Some(m) = it.as_object_mut() { m.insert("initials".to_string(), Value::String(py.to_uppercase())); }
+        items.push(it);
+        if items.len() >= q.limit.max(1) { break; }
+    }
     Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
 }
 
@@ -1857,5 +1910,127 @@ mod wr_tests {
         };
         let b64 = wr_encode_payload(&good).expect("valid payload");
         assert!(!b64.is_empty());
+    }
+}
+
+// ===========================================================================
+// W222：个股评论 CRUD。原版个股详情页底部「个股评论」在原版网页/CLI 均有
+// add/list/update/delete；Rust 复用原版 MysteryDB（comment_panel.py）实现同源写入，
+// 表级 JSON 备份 + write_guard + 参数白名单，口径零偏差。
+// ===========================================================================
+
+fn valid_comment_symbol(s: &str) -> bool { valid_wr_symbol(s) }
+fn valid_comment_content(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= 2000
+}
+fn comment_b64(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(s.as_bytes())
+}
+
+#[derive(Debug, Deserialize)]
+struct CommentListQuery { symbol: String }
+
+#[derive(Debug, Deserialize)]
+struct CommentAddReq { symbol: String, content: String }
+
+#[derive(Debug, Deserialize)]
+struct CommentUpdateReq { id: i64, content: String }
+
+#[derive(Debug, Deserialize)]
+struct CommentDeleteReq { id: i64 }
+
+fn run_comment_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.comment_script)
+        .args(args)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .output()
+        .map_err(|e| { eprintln!("[cmt-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if out.status.success() {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        return serde_json::from_str(raw.trim())
+            .map_err(|e| { eprintln!("[cmt-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
+    }
+    eprintln!("[cmt-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
+    Err(StatusCode::BAD_GATEWAY)
+}
+
+fn comment_backup_dir(st: &AppState) -> String {
+    st.log_dir.join("comment_backups").to_string_lossy().to_string()
+}
+
+async fn comment_list_handler(
+    State(st): State<AppState>, Query(q): Query<CommentListQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if !valid_comment_symbol(&q.symbol) { return Err(StatusCode::BAD_REQUEST); }
+    let sym = q.symbol.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        run_comment_script(&st, &["list", &sym])
+    }).await.map_err(|e| { eprintln!("[cmt/list join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+async fn comment_add_handler(
+    State(st): State<AppState>, Json(req): Json<CommentAddReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if !valid_comment_symbol(&req.symbol) || !valid_comment_content(&req.content) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let sym = req.symbol.clone();
+    let content = comment_b64(&req.content);
+    let bk = comment_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_comment_script(&st, &["add", &sym, &content, &bk])
+    }).await.map_err(|e| { eprintln!("[cmt/add join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+async fn comment_update_handler(
+    State(st): State<AppState>, Json(req): Json<CommentUpdateReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.id <= 0 || !valid_comment_content(&req.content) { return Err(StatusCode::BAD_REQUEST); }
+    let id = req.id.to_string();
+    let content = comment_b64(&req.content);
+    let bk = comment_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_comment_script(&st, &["update", &id, &content, &bk])
+    }).await.map_err(|e| { eprintln!("[cmt/update join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+async fn comment_delete_handler(
+    State(st): State<AppState>, Json(req): Json<CommentDeleteReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.id <= 0 { return Err(StatusCode::BAD_REQUEST); }
+    let id = req.id.to_string();
+    let bk = comment_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_comment_script(&st, &["delete", &id, &bk])
+    }).await.map_err(|e| { eprintln!("[cmt/delete join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[cfg(test)]
+mod cmt_tests {
+    use super::*;
+    #[test]
+    fn comment_symbol_guard() {
+        assert!(valid_comment_symbol("600872.SH"));
+        assert!(!valid_comment_symbol("600872.SH;rm -rf /"));
+        assert!(!valid_comment_symbol("../etc/passwd"));
+    }
+    #[test]
+    fn comment_content_guard() {
+        assert!(valid_comment_content("看多"));
+        assert!(!valid_comment_content("   "));
+        assert!(!valid_comment_content(&"x".repeat(2001)));
     }
 }

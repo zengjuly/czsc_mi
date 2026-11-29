@@ -255,3 +255,11 @@ details li { margin: 2px 0; }
 .table-pager { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 10px 0; font-size: 13px; }
 .table-stats { margin: 6px 0 12px; }
 .table-stats p { margin: 4px 0; }
+
+/* W222 个股评论 + 拼音联想入口 */
+.cmt-section { margin-top: 16px; }
+.cmt-section h3 { font-size: 15px; margin: 8px 0; color: #1f2937; }
+.cmt-section .filter-bar textarea { flex: 1; min-width: 240px; box-sizing: border-box;
+  padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; resize: vertical; }
+.cmt-section .grid td:nth-child(2) { min-width: 240px; word-break: break-word; }
+.search-box input[type=text] { min-width: 220px; }

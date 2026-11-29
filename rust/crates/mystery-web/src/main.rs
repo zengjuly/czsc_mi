@@ -678,6 +678,12 @@ fn ScanDetailView() -> impl IntoView {
     let (job_id, set_job_id) = signal::<i64>(0);
     let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
     let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    // W222：详情页同样支持全量筛选 / 排序 / 统计（与主扫描表口径一致）
+    let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (keyword, set_keyword) = signal::<String>(String::new());
+    let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
+    let (sort_idx, set_sort_idx) = signal::<usize>(0);
+    let (sort_desc, set_sort_desc) = signal::<bool>(true);
     let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
     let (err, set_err) = signal::<Option<String>>(None);
     let (loading, set_loading) = signal(false);
@@ -702,6 +708,80 @@ fn ScanDetailView() -> impl IntoView {
         });
     };
     let load_job_btn = { let f = load_job; move |_| f(job_id.get()) };
+
+    // 全量筛选 + 排序（跨页生效，空值恒末尾）
+    let recompute = move || {
+        let kw = keyword.get().trim().to_lowercase();
+        let selections = sels.get();
+        let mut out: Vec<Vec<Value>> = rows.get().into_iter().filter(|row| {
+            if !kw.is_empty() {
+                let hay = format!("{} {} {}",
+                    row.get(NAME_COL).map(cell_text).unwrap_or_default(),
+                    row.get(CODE_COL).map(cell_text).unwrap_or_default(),
+                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                if !hay.contains(&kw) { return false; }
+            }
+            for (k, &ci) in FILTER_COLS.iter().enumerate() {
+                if let Some(s) = selections.get(k).and_then(|x| x.as_ref()) {
+                    if s != "全部" && row.get(ci).map(cell_text).unwrap_or_default() != *s { return false; }
+                }
+            }
+            true
+        }).collect();
+        let si = SORT_COLS[sort_idx.get()].1;
+        let desc = sort_desc.get();
+        let numeric = matches!(si, 0 | 5 | 10 | 13 | 14 | 15 | 24);
+        out.sort_by(|a, b| {
+            let va = a.get(si).cloned().unwrap_or(Value::Null);
+            let vb = b.get(si).cloned().unwrap_or(Value::Null);
+            let ka = if numeric { cell_num(&va) } else { None };
+            let kb = if numeric { cell_num(&vb) } else { None };
+            let ord = if numeric {
+                match (ka, kb) {
+                    (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                }
+            } else {
+                let sa = cell_text(&va); let sb = cell_text(&vb);
+                let ea = sa.is_empty() || sa == "-";
+                let eb = sb.is_empty() || sb == "-";
+                match (ea, eb) {
+                    (true, true) => std::cmp::Ordering::Equal,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => sa.cmp(&sb),
+                }
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+        set_shown.set(out);
+        set_page.set(0);
+    };
+    { let r = recompute.clone(); create_effect(move |_| { let _ = rows.get(); r(); }); }
+    let on_keyword = move |ev: leptos::ev::Event| {
+        set_keyword.set(event_target_value(&ev));
+        recompute();
+    };
+    let on_sort = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if let Some(i) = SORT_COLS.iter().position(|(n, _)| *n == v) { set_sort_idx.set(i); }
+        recompute();
+    };
+    let toggle_desc = move |_| { set_sort_desc.set(!sort_desc.get()); recompute(); };
+    let clear_filters = move |_| {
+        set_keyword.set(String::new());
+        set_sels.set(vec![None; FILTER_COLS.len()]);
+        recompute();
+    };
+    let on_header_sort = move |col: usize| {
+        if let Some(i) = SORT_COLS.iter().position(|(_, ci)| *ci == col) {
+            if sort_idx.get() == i { set_sort_desc.set(!sort_desc.get()); }
+            else { set_sort_idx.set(i); set_sort_desc.set(true); }
+            recompute();
+        }
+    };
 
     // 从 AppCtx 读 URL 传入的 job_id，自动加载
     {
@@ -755,11 +835,65 @@ fn ScanDetailView() -> impl IntoView {
                     }).collect::<Vec<_>>()}
                 </div> }.into_any()
             }}
-            <p class="muted">"共 " {move || rows.get().len()} " 条结果"</p>
+            <div class="filter-bar">
+                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <label>"排序"</label>
+                <select on:change=on_sort>
+                    {SORT_COLS.iter().map(|(n, _)| {
+                        let name = n.to_string();
+                        let val = name.clone();
+                        view! { <option value=val>{name}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <button on:click=toggle_desc>{move || if sort_desc.get() { "降序↓".to_string() } else { "升序↑".to_string() }}</button>
+                <button on:click=clear_filters>"清除筛选"</button>
+            </div>
+            <div class="filter-bar col-filters">
+                {move || FILTER_COLS.iter().enumerate().map(|(k, &ci)| {
+                    let col_name = columns.get().get(ci).and_then(|c| c.get("name")).and_then(|v| v.as_str())
+                        .unwrap_or("列").to_string();
+                    let mut opts: Vec<String> = rows.get().iter().filter_map(|r| r.get(ci))
+                        .map(cell_text).filter(|s| !s.is_empty() && s != "-").collect();
+                    opts.sort(); opts.dedup();
+                    let cur = sels.get().get(k).cloned().flatten().unwrap_or_else(|| "全部".to_string());
+                    view! { <label class="col-filter">
+                        <span>{col_name}</span>
+                        <select prop:value=cur on:change={
+                            let k = k;
+                            move |ev: leptos::ev::Event| {
+                                let v = event_target_value(&ev);
+                                let mut s = sels.get();
+                                if s.len() != FILTER_COLS.len() { s = vec![None; FILTER_COLS.len()]; }
+                                s[k] = if v == "全部" { None } else { Some(v) };
+                                set_sels.set(s);
+                                recompute();
+                            }
+                        }>
+                            <option value="全部">"全部"</option>
+                            {opts.into_iter().map(|o| {
+                                let o2 = o.clone();
+                                view! { <option value=o>{o2}</option> }
+                            }).collect::<Vec<_>>()}
+                        </select>
+                    </label> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <p class="muted">"共 " {move || shown.get().len()} " 条 / 原始 " {move || rows.get().len()} " 条结果"</p>
             <div class="table-wrap scan-table-wrap">
             <table class="grid scan-grid">
-                <tr>{move || columns.get().iter().map(|c| view! { <th>{jstr(c, "name")}</th> }).collect::<Vec<_>>()}</tr>
-                {move || rows.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                <tr>{move || columns.get().iter().enumerate().map(|(i, c)| {
+                    let name = jstr(c, "name");
+                    let sortable = SORT_COLS.iter().any(|(_, ci)| *ci == i);
+                    let marker = if sortable && sort_idx.get() == i {
+                        if sort_desc.get() { " ↓" } else { " ↑" }
+                    } else { "" };
+                    if sortable {
+                        view! { <th><button class="th-sort" on:click=move |_| on_header_sort(i)>{name}{marker}</button></th> }.into_any()
+                    } else {
+                        view! { <th>{name}</th> }.into_any()
+                    }
+                }).collect::<Vec<_>>()}</tr>
+                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
                     let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
                     view! { <tr>{row.into_iter().enumerate().map(|(i, v)| {
                         if i == NAME_COL || i == DETAIL_COL {
@@ -780,11 +914,27 @@ fn ScanDetailView() -> impl IntoView {
             </div>
             <div class="table-pager">
                 <button on:click=move |_| set_page.set(page.get().saturating_sub(1))>"← 上一页"</button>
-                <span>"第 " {move || page.get() + 1} " / " {move || (rows.get().len() + page_size - 1) / page_size} " 页"</span>
+                <span>"第 " {move || page.get() + 1} " / " {move || (shown.get().len() + page_size - 1) / page_size} " 页（每页 " {page_size} " 条）"</span>
                 <button on:click=move |_| {
-                    let maxp = (rows.get().len() + page_size - 1) / page_size;
+                    let maxp = (shown.get().len() + page_size - 1) / page_size;
                     if page.get() + 1 < maxp { set_page.set(page.get() + 1); }
                 }>"下一页 →"</button>
+            </div>
+            <div class="table-stats">
+                {move || {
+                    let data = shown.get();
+                    if data.is_empty() { return view! { <span></span> }.into_any(); }
+                    let avg = |ci: usize| -> String {
+                        let vals: Vec<f64> = data.iter().filter_map(|r| r.get(ci).and_then(cell_num)).collect();
+                        if vals.is_empty() { "—".to_string() }
+                        else { format!("{:.2}", vals.iter().sum::<f64>() / vals.len() as f64) }
+                    };
+                    view! { <p class="muted">
+                        "统计（当前筛选 " {data.len()} " 条）："
+                        " 评分均值 " {avg(5)} "  回撤均值 " {avg(24)}
+                        "  PB均值 " {avg(13)} "  PE均值 " {avg(14)} "  股息率均值 " {avg(15)}
+                    </p> }.into_any()
+                }}
             </div>
         </section>
     }
@@ -1321,6 +1471,10 @@ fn WatchRulesView() -> impl IntoView {
     let (f_notify, set_f_notify) = signal(true);
     let (f_targets, set_f_targets) = signal(String::new());
     let (f_conds, set_f_conds) = signal("[]".to_string());
+    // W222：观测条件多标的编辑器首字母联想（对齐原版 W158）
+    let (tgt_q, set_tgt_q) = signal(String::new());
+    let (tgt_items, set_tgt_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_tgt, set_show_tgt) = signal(false);
 
     let reload = move || {
         wasm_bindgen_futures::spawn_local(async move {
@@ -1353,6 +1507,24 @@ fn WatchRulesView() -> impl IntoView {
         set_f_conds.set("[]".to_string());
         set_msg.set(None);
         set_show_form.set(true);
+    };
+
+    // W222：多标的编辑器首字母联想
+    let on_tgt_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_tgt_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_tgt_items.set(Vec::new());
+            set_show_tgt.set(false);
+            return;
+        }
+        set_show_tgt.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_tgt_items.set(arr_of(&res, "items"));
+            }
+        });
     };
 
     // W221：手动触发观测检测（对齐原版「运行观测检测」，会发飞书通知）
@@ -1498,6 +1670,27 @@ fn WatchRulesView() -> impl IntoView {
                     <div class="wr-row">
                         <label><input type="checkbox" prop:checked=f_enabled on:change=move |ev| set_f_enabled.set(event_target_checked(&ev)) /> "启用"</label>
                         <label><input type="checkbox" prop:checked=f_notify on:change=move |ev| set_f_notify.set(event_target_checked(&ev)) /> "成立时飞书通知"</label>
+                    </div>
+                    <div class="search-box">
+                        <input type="text" placeholder="标的搜索：名称 / 代码 / 首字母，如 gzmt" prop:value=tgt_q
+                            on:input=on_tgt_input />
+                        {move || if show_tgt.get() && !tgt_items.get().is_empty() {
+                            Some(view! { <div class="suggest-list">
+                                {tgt_items.get().into_iter().map(|s| {
+                                    let nm = jstr(&s, "name");
+                                    let cd = jstr(&s, "code");
+                                    let py = jstr(&s, "initials");
+                                    let label = format!("{}（{}） · {}", nm, cd, py);
+                                    view! { <button class="suggest-item" on:click=move |_| {
+                                        let cur = f_targets.get();
+                                        let line = format!("{}|{}|stock", market_code(&cd), nm);
+                                        let next = if cur.trim().is_empty() { line } else { format!("{}\n{}", cur, line) };
+                                        set_f_targets.set(next);
+                                        set_show_tgt.set(false);
+                                    }>{label}</button> }
+                                }).collect::<Vec<_>>()}
+                            </div> })
+                        } else { None }}
                     </div>
                     <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
                         <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
@@ -2034,6 +2227,23 @@ fn StockFullView() -> impl IntoView {
     let (loading, set_loading) = signal(false);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
     let (show_chart, set_show_chart) = signal(false);
+    // W222：个股评论（原版个股详情页底部区块，增删改查）
+    let (comments, set_comments) = signal::<Vec<Value>>(Vec::new());
+    let (cmt_text, set_cmt_text) = signal(String::new());
+    let (cmt_edit, set_cmt_edit) = signal::<Option<(i64, String)>>(None);
+    let (cmt_msg, set_cmt_msg) = signal(String::new());
+
+    let load_comments = move || {
+        let sym = code.get();
+        if sym.trim().is_empty() { set_comments.set(Vec::new()); return; }
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/comment/list?symbol={}", urlencode(&sym));
+            if let Ok(v) = fetch_json(&url).await {
+                set_comments.set(arr_of(&v, "data"));
+            }
+        });
+    };
+    { let f = load_comments.clone(); create_effect(move |_| { let _ = code.get(); f(); }); }
 
     // 查询逻辑（输入框按钮 + 跨页跳转共用）
     let do_query = move |c: String| {
@@ -2059,6 +2269,49 @@ fn StockFullView() -> impl IntoView {
     let do_query_btn = {
         let f = do_query;
         move |_| f(code.get())
+    };
+
+    let on_cmt_add = {
+        let reload = load_comments.clone();
+        move |_| {
+            let sym = code.get();
+            let content = cmt_text.get();
+            if sym.trim().is_empty() { set_cmt_msg.set("请先查询一只股票".into()); return; }
+            if content.trim().is_empty() { set_cmt_msg.set("评论内容不能为空".into()); return; }
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"symbol": sym, "content": content});
+                match fetch_post("/api/comment/add", &body).await {
+                    Ok(_) => { set_cmt_text.set(String::new()); set_cmt_msg.set("评论已保存".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("保存失败: {}", e)),
+                }
+            });
+        }
+    };
+    let on_cmt_save = {
+        let reload = load_comments.clone();
+        move |id: i64| {
+            let content = cmt_edit.get().map(|(_, t)| t).unwrap_or_default();
+            if content.trim().is_empty() { set_cmt_msg.set("评论内容不能为空".into()); return; }
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"id": id, "content": content});
+                match fetch_post("/api/comment/update", &body).await {
+                    Ok(_) => { set_cmt_edit.set(None); set_cmt_msg.set("评论已更新".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("更新失败: {}", e)),
+                }
+            });
+        }
+    };
+    let on_cmt_del = {
+        let reload = load_comments.clone();
+        move |id: i64| {
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"id": id});
+                match fetch_post("/api/comment/delete", &body).await {
+                    Ok(_) => { set_cmt_msg.set("评论已删除".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("删除失败: {}", e)),
+                }
+            });
+        }
     };
 
     // 跨页跳转：点任意个股名称 → 本页自动查询
@@ -2198,6 +2451,56 @@ fn StockFullView() -> impl IntoView {
                 }
                 None => view! { <p class="muted">"输入代码或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
             }}
+            {move || if code.get().trim().is_empty() {
+                view! { <span></span> }.into_any()
+            } else {
+                view! { <div class="cmt-section">
+                    <hr/>
+                    <h3>"📝 个股评论（" {code.get()} "）"</h3>
+                    <p class="muted">{move || cmt_msg.get()}</p>
+                    <div class="filter-bar">
+                        <textarea rows="2" placeholder="新增评论内容" prop:value=move || cmt_text.get()
+                            on:input=move |ev| set_cmt_text.set(event_target_value(&ev))></textarea>
+                        <button class="primary" on:click=on_cmt_add>"保存评论"</button>
+                    </div>
+                    <div class="table-wrap"><table class="grid">
+                        <tr><th>"ID"</th><th>"内容"</th><th>"时间"</th><th>"操作"</th></tr>
+                        {move || comments.get().into_iter().map(|c| {
+                            let id = c.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                            let content = jstr(&c, "content");
+                            let created = jstr(&c, "created_at");
+                            let updated = jstr(&c, "updated_at");
+                            let ts = if updated == created { created } else { format!("{} · 更新 {}", created, updated) };
+                            let save = on_cmt_save;
+                            let del = on_cmt_del;
+                            let eid = id;
+                            let content2 = content.clone();
+                            view! { <tr>
+                                <td>{id}</td>
+                                <td>{move || match cmt_edit.get() {
+                                    Some((edit_id, ref txt)) if edit_id == eid => view! {
+                                        <input type="text" prop:value=txt.clone()
+                                            on:input=move |ev| {
+                                                let v = event_target_value(&ev);
+                                                set_cmt_edit.set(Some((eid, v)));
+                                            } />
+                                    }.into_any(),
+                                    _ => view! { <span>{content2.clone()}</span> }.into_any(),
+                                }}</td>
+                                <td>{ts}</td>
+                                <td>
+                                    <button on:click=move |_| set_cmt_edit.set(Some((eid, content.clone())))>"编辑"</button>
+                                    <button class="danger" on:click=move |_| del(eid)>"删除"</button>
+                                    {move || if cmt_edit.get().map(|(x, _)| x == eid).unwrap_or(false) {
+                                        view! { <button class="primary" on:click=move |_| save(eid)>"保存修改"</button>
+                                            <button on:click=move |_| set_cmt_edit.set(None)>"取消"</button> }.into_any()
+                                    } else { view! { <span></span> }.into_any() }}
+                                </td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
+                    </table></div>
+                </div> }.into_any()
+            }}
         </section>
     }
 }
@@ -2213,6 +2516,10 @@ fn SectorView() -> impl IntoView {
     let (stocks, set_stocks) = signal::<Vec<Value>>(Vec::new());
     let (analysis, set_analysis) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
+    // W222：板块首字母联想（对齐原版 selectbox 的「名称（代码） · PY」）
+    let (sec_q, set_sec_q) = signal(String::new());
+    let (sec_items, set_sec_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_sec, set_show_sec) = signal(false);
 
     let load_sectors = move || {
         set_err.set(None);
@@ -2262,6 +2569,23 @@ fn SectorView() -> impl IntoView {
         });
     };
 
+    let on_sec_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_sec_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_sec_items.set(Vec::new());
+            set_show_sec.set(false);
+            return;
+        }
+        set_show_sec.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/sector/search?kind=industry&limit=12&q={}", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_sec_items.set(arr_of(&res, "items"));
+            }
+        });
+    };
+
     load_sectors();
 
     view! {
@@ -2269,7 +2593,26 @@ fn SectorView() -> impl IntoView {
             <h2>"行业板块清单（881/884 行业口径，对齐原版日报「行业板块」）"</h2>
             <button on:click=move |_| load_sectors()>"刷新板块"</button>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
-            <p class="muted">"共 " {move || sectors.get().len()} " 个板块（点击查看详情）"</p>
+            <p class="muted">"共 " {move || sectors.get().len()} " 个行业板块（点击查看详情；支持首字母，如 yd/bd）"</p>
+            <div class="search-box">
+                <input type="text" placeholder="板块名称 / 代码 / 首字母，如 yd、bd、881" prop:value=sec_q
+                    on:input=on_sec_input />
+                {move || if show_sec.get() && !sec_items.get().is_empty() {
+                    Some(view! { <div class="suggest-list">
+                        {sec_items.get().into_iter().map(|s| {
+                            let name = jstr(&s, "sector_name");
+                            let code = jstr(&s, "sector_code");
+                            let py = jstr(&s, "initials");
+                            let label = format!("{}（{}） · {}", name, code, py);
+                            let pick = on_select;
+                            view! { <button class="suggest-item" on:click=move |_| {
+                                set_show_sec.set(false);
+                                pick(code.clone());
+                            }>{label}</button> }
+                        }).collect::<Vec<_>>()}
+                    </div> })
+                } else { None }}
+            </div>
             <div class="sector-list">
                 {move || sectors.get().into_iter().map(|s| {
                     let code = jstr(&s, "sector_code");
@@ -2360,6 +2703,10 @@ fn WatchlistOpsView() -> impl IntoView {
     let (add_code, set_add_code) = signal::<String>(String::new());
     let (add_name, set_add_name) = signal::<String>(String::new());
     let (del_code, set_del_code) = signal::<String>(String::new());
+    // W222：添加自选支持首字母联想（对齐原版「添加自选股」输入框）
+    let (pick_q, set_pick_q) = signal(String::new());
+    let (pick_items, set_pick_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_pick, set_show_pick) = signal(false);
     // 板块选择
     let (sel_boards, set_sel_boards) = signal::<Vec<String>>(Vec::new());
 
@@ -2452,6 +2799,22 @@ fn WatchlistOpsView() -> impl IntoView {
         if code.trim().is_empty() { set_msg.set("请填代码".into()); return; }
         do_post("/api/watchlist/remove", serde_json::json!({"code": code}), "已移出自选".into());
     };
+    let on_pick_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_pick_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_pick_items.set(Vec::new());
+            set_show_pick.set(false);
+            return;
+        }
+        set_show_pick.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_pick_items.set(arr_of(&res, "items"));
+            }
+        });
+    };
 
     view! {
         <section class="card wl-ops">
@@ -2510,6 +2873,25 @@ fn WatchlistOpsView() -> impl IntoView {
                 </div>
                 <div class="wl-op-block">
                     <h3>"✏️ 增删自选"</h3>
+                    <div class="search-box">
+                        <input type="text" placeholder="代码 / 名称 / 首字母，如 gzmt" prop:value=pick_q
+                            on:input=on_pick_input />
+                        {move || if show_pick.get() && !pick_items.get().is_empty() {
+                            Some(view! { <div class="suggest-list">
+                                {pick_items.get().into_iter().map(|s| {
+                                    let nm = jstr(&s, "name");
+                                    let cd = jstr(&s, "code");
+                                    let py = jstr(&s, "initials");
+                                    let label = format!("{}（{}） · {}", nm, cd, py);
+                                    view! { <button class="suggest-item" on:click=move |_| {
+                                        set_show_pick.set(false);
+                                        set_add_code.set(market_code(&cd));
+                                        set_add_name.set(nm.clone());
+                                    }>{label}</button> }
+                                }).collect::<Vec<_>>()}
+                            </div> })
+                        } else { None }}
+                    </div>
                     <div class="cfg-actions">
                         <input type="text" placeholder="代码 如 600519.SH" prop:value=move || add_code.get()
                             on:input=move |ev| set_add_code.set(event_target_value(&ev)) />
@@ -2823,6 +3205,17 @@ async fn fetch_post(url: &str, body: &Value) -> Result<Value, String> {
         return Err(format!("http {}: {}", resp.status(), detail));
     }
     Ok(parsed)
+}
+
+/// 把库内代码 sh.600519 转成展示/业务常用代码 600519.SH。
+fn market_code(s: &str) -> String {
+    if let Some((ex, code)) = s.split_once('.') {
+        let e = ex.to_ascii_lowercase();
+        if matches!(e.as_str(), "sh" | "sz" | "bj") && !code.is_empty() {
+            return format!("{}.{}", code, e.to_ascii_uppercase());
+        }
+    }
+    s.to_string()
 }
 
 fn urlencode(s: &str) -> String {
