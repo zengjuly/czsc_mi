@@ -125,6 +125,8 @@ async fn main() {
         // P2-b：自选股分级（W192）
         .route("/api/watchlist/items", get(watchlist_items_handler))
         .route("/api/watchlist/priority", post(watchlist_priority_handler))
+        // P3：个股页完整明细（自动取最新 job 的 payload）
+        .route("/api/stock/full", get(stock_full_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -843,6 +845,30 @@ async fn watchlist_priority_handler(
     }).await.map_err(|e| { eprintln!("[watchlist/priority join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
     let v = result.map_err(|e| { eprintln!("[watchlist/priority] {}", e); StatusCode::BAD_REQUEST })?;
     Ok(Json(v))
+}
+
+// ===========================================================================
+// P3：个股页完整明细 —— 自动取该 symbol 最新 job 的 payload。
+// ===========================================================================
+#[derive(Debug, Deserialize)]
+struct StockFullQuery { symbol: String }
+
+async fn stock_full_handler(
+    State(st): State<AppState>, Query(q): Query<StockFullQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if q.symbol.trim().is_empty() { return Err(StatusCode::BAD_REQUEST); }
+    let rs = st.sql.latest_payload(&q.symbol).await
+        .map_err(|e| { eprintln!("[stock/full] {}", e); StatusCode::BAD_GATEWAY })?;
+    let row = rs.rows.first();
+    let payload = row.and_then(|r| rs.str_at(r, "payload_json"))
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null);
+    let found = !payload.is_null();
+    Ok(Json(json!({
+        "ok": true, "symbol": q.symbol, "found": found,
+        "payload": payload,
+    })))
 }
 
 #[derive(Debug, Deserialize)]

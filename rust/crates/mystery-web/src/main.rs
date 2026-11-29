@@ -124,7 +124,7 @@ fn App() -> impl IntoView {
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
                     Tab::Watch => view! { <><WatchlistTierView/><WatchView/></> }.into_any(),
-                    Tab::Stock => view! { <StockView/> }.into_any(),
+                    Tab::Stock => view! { <><StockView/><StockFullView/></> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
                     Tab::Yearline => view! { <YearlineView/> }.into_any(),
@@ -1389,6 +1389,164 @@ fn WatchlistTierView() -> impl IntoView {
                 <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
             </div>
             <p class="muted">"⚠️ 持仓股恒为最高挡（held），级别字段仅记录；设置经原版 CLI 执行，与原版通知分组完全一致。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P3：个股页完整明细（对齐原版 views/stock.py 的 8 个 expander + 缠论结构文本）
+// 数据源：/api/stock/full（自动取该 symbol 最新 job 的 payload）。
+// 缠论图为 czsc 计算的重型图，此处以「结构文本 + 中枢列表」对齐原版文本降级展示。
+// ===========================================================================
+fn jarr(v: &Value, k: &str) -> Vec<Value> {
+    v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+fn jobject(v: &Value, k: &str) -> Value {
+    v.get(k).cloned().unwrap_or(Value::Null)
+}
+fn jfmt(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(x) => format!("{:.2}", x),
+            None => "-".into(),
+        },
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => if *b { "是" } else { "否" }.into(),
+        _ => "-".into(),
+    }
+}
+
+#[component]
+fn StockFullView() -> impl IntoView {
+    let (full, set_full) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (freq, set_freq) = signal(String::from("1d"));
+
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_err.set(None);
+            set_full.set(None);
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = format!("/api/stock/full?symbol={}", urlencode(&c));
+                match fetch_json(&url).await {
+                    Ok(v) => {
+                        if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
+                            set_full.set(Some(jobject(&v, "payload")));
+                        } else {
+                            set_err.set(Some("该股暂无扫描明细（未进入扫描结果）".into()));
+                        }
+                    }
+                    Err(e) => set_err.set(Some(e)),
+                }
+            });
+        });
+    }
+
+    view! {
+        <section class="card">
+            <h2>"📊 个股完整明细（扫描快照 · 8 区）"</h2>
+            <p class="muted">"对齐原版个股页：缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹。数据取自该股最近一次扫描快照。"</p>
+            {move || err.get().map(|e| view! { <p class="bad">"提示: " {e}</p> })}
+            {move || match full.get() {
+                Some(p) => {
+                    let my = jobject(&p, "mystery");
+                    let ch = jobject(&p, "chan");
+                    let f = freq.get();
+                    let chan_node = jobject(&ch, &f);
+                    let bis = jarr(&chan_node, "bis");
+                    let zss = jarr(&chan_node, "zss");
+                    let c8 = jobject(&my, "checklist8");
+                    let mw = jobject(&my, "main_wave");
+                    let plat = jobject(&my, "platform");
+                    let stage = jobject(&my, "stage");
+                    let pat = jobject(&my, "patterns");
+                    let tech = jobject(&my, "technical");
+                    let vap = jobject(&my, "vap_atr");
+                    let acc = jobject(&my, "accumulation");
+                    let reasons = jarr(&mw, "判定依据");
+                    let macd = jobject(&p, "macd");
+                    let candle = jobject(&p, "candlestick");
+                    view! {
+                        <div class="detail">
+                            <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
+                            <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
+
+                            <details open>
+                                <summary>"缠论结构（czsc，仅展示）"</summary>
+                                <div class="freq-tabs">
+                                    {[("1d","日线"),("1w","周线"),("1M","月线")].iter().map(|(k,lab)| {
+                                        let kk = k.to_string();
+                                        view! { <button class=if f == *k {"chip sel"} else {"chip"}
+                                            on:click=move |_| set_freq.set(kk.clone())>{*lab}</button> }
+                                    }).collect::<Vec<_>>()}
+                                </div>
+                                <p><strong>{f.clone()}</strong>{"：分型 "} {jf64(&chan_node,"n_fx") as i64}" 笔 " {bis.len()}" 中枢 " {zss.len()}" 最新笔 " {jstr(&chan_node,"last_bi_dir")}" 背驰 " {jstr(&chan_node,"divergence")}" 买卖点 " {jstr(&chan_node,"bs_flag")}</p>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"中枢起"</th><th>"中枢止"</th><th>"ZG"</th><th>"ZD"</th><th>"GG"</th><th>"DD"</th><th>"笔数"</th></tr>
+                                    {zss.into_iter().rev().take(5).map(|z| view! { <tr>
+                                        <td>{jstr(&z,"sdt")}</td><td>{jstr(&z,"edt")}</td>
+                                        <td class="num">{jfmt(&z,"zg")}</td><td class="num">{jfmt(&z,"zd")}</td>
+                                        <td class="num">{jfmt(&z,"gg")}</td><td class="num">{jfmt(&z,"dd")}</td>
+                                        <td>{jf64(&z,"n_bi") as i64}</td>
+                                    </tr> }).collect::<Vec<_>>()}
+                                </table></div>
+                                <p class="muted">"缠论图由 czsc 计算生成；此处对齐原版「图不可用时的结构文本」降级展示，笔/中枢数据来源同上。"</p>
+                            </details>
+
+                            <details>
+                                <summary>"主升浪 8 项指标"</summary>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"指标"</th><th>"满足"</th></tr>
+                                    {if let Some(obj) = c8.as_object() {
+                                        obj.iter().map(|(k,v)| view! { <tr>
+                                            <td>{k.clone()}</td>
+                                            <td>{if v.as_bool().unwrap_or(false) {"✅"} else {"—"}}</td>
+                                        </tr> }).collect::<Vec<_>>()
+                                    } else { Vec::new() }}
+                                </table></div>
+                            </details>
+
+                            <details>
+                                <summary>"判定依据 / 平台 / 阶段"</summary>
+                                <p><strong>"主升浪状态: "</strong>{jstr(&mw,"主升浪状态")}"  平台: " {jstr(&jobject(&plat,"平台范围"),"下沿")}"~"{jstr(&jobject(&plat,"平台范围"),"上沿")}</p>
+                                <ul>{reasons.into_iter().map(|r| view! { <li>{r.as_str().unwrap_or("").to_string()}</li> }).collect::<Vec<_>>()}</ul>
+                            </details>
+
+                            <details>
+                                <summary>"分析明细 / 高级形态 / K线组合"</summary>
+                                <p><strong>"技术:"</strong> {tech.to_string().chars().take(300).collect::<String>()}</p>
+                                <p><strong>"形态:"</strong> {pat.to_string().chars().take(300).collect::<String>()}</p>
+                                <p><strong>"K线组合:"</strong> {candle.to_string().chars().take(300).collect::<String>()}</p>
+                            </details>
+
+                            <details>
+                                <summary>"30 / 60 分钟 MACD 状态"</summary>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"周期"</th><th>"状态"</th><th>"DIF"</th><th>"DEA"</th><th>"柱"</th><th>"时间"</th></tr>
+                                    {["30m","60m"].iter().map(|k| {
+                                        let m = jobject(&macd, k);
+                                        view! { <tr>
+                                            <td>{*k}</td><td>{jstr(&m,"state")}</td>
+                                            <td class="num">{jfmt(&m,"dif")}</td><td class="num">{jfmt(&m,"dea")}</td>
+                                            <td class="num">{jfmt(&m,"hist")}</td><td>{jstr(&m,"ts")}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table></div>
+                            </details>
+
+                            <details>
+                                <summary>"主力建仓 / 吸筹研判"</summary>
+                                <p>{acc.to_string().chars().take(400).collect::<String>()}</p>
+                                <p class="muted">"vap_atr: " {vap.to_string().chars().take(200).collect::<String>()}</p>
+                            </details>
+                        </div>
+                    }.into_any()
+                }
+                None => view! { <p class="muted">"输入代码或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
+            }}
         </section>
     }
 }

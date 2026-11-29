@@ -249,6 +249,14 @@ impl SqlClient {
             vec![serde_json::json!(job_id), serde_json::json!(symbol)],
         ).await
     }
+    /// P3：取某 symbol 在最新 job 的完整 payload（个股明细用）。
+    pub async fn latest_payload(&self, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT payload_json, job_id, score FROM scan_results WHERE symbol=? \
+             ORDER BY job_id DESC LIMIT 1",
+            vec![serde_json::json!(symbol)],
+        ).await
+    }
 
     /// 板块清单（启用）。与 Python get_sector_meta 口径一致：返回原始三列。
     /// 注意 sector_meta 混合 ths_ / .TI 两种 code，补数由前端按需调用 stats 接口。
