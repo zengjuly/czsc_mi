@@ -628,7 +628,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 166 份 czsc_mi 相关交付文档（含 162 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W204）（10 份）
+## 十三、全栈 Rust 重构（W195–W204）（11 份）
+
+#### W219 · 自选股管理补齐（导出/导入/通达信板块同步/持仓/增删，收官后复审缺口）
+- 产物：`/workspace/W219_自选股管理补齐_自测与交付.md`
+- 背景：W204 基线 CLI 入口明确列出 `watchlist` 子命令（import-tdx/export/import/hold/priority/sync-boards/refresh-board-names）；复审发现原版网页「自选股」页（stock.py）确有这批写入口，而 Rust 端此前仅迁移 items/priority 两条 API，是本轮全量对齐唯一残留缺口（W215/W216/W218 交付文档均漏登）。priority 已在 W192 迁移，本批补齐其余。
+- 方案（口径零偏差）：新增 `rust/scripts/watchlist_panel.py` 桥接脚本，9 子命令 overview/export/import/import-tdx/sync-boards/refresh-board-names/hold/add/remove 全部调用原版 `mystery.services.watchlist` 函数（导出 5 格式、导入 6 格式×2 模式、板块增量/覆盖同步、持仓、增删），本脚本不重复定义任何口径。写操作统一在脚本内先备份 `watchlist.json`/`tdx_boards.json` 到 `watchlist_backups/`（带时间戳）。Rust fork 生产 venv python 执行（cwd=原版项目根、HOME=/tmp 绕开 czsc 缓存权限，spawn_blocking 隔离）。
+- 后端：AppState 新增 `watchlist_script`（env `MYSTERY_WATCHLIST_SCRIPT` 可覆盖）。`GET /api/watchlist/overview` 只读聚合（已同步/可用板块、只数、持仓数）；`GET /api/watchlist/export?fmt=` 只读导出（json/csv/txt/ths/tdx）；`POST /api/watchlist/{import,import-tdx,sync-boards,refresh-board-names,hold,add,remove}` 写操作受 `MYSTERY_WRITE_ENABLED` 保护，格式/模式/代码白名单 + 导入文本 base64 传递（≤2MB）+ 防注入，非法 400。
+- 前端：`WatchlistOpsView` 叠加在「自选股」页（WatchlistTierView 与 WatchView 之间），4 操作块：导出 5 按钮（Blob `<a download>` 浏览器下载）、导入（textarea 粘贴 + 格式/方式 select + 确认导入 + 从通达信 zxg.blk 导入）、板块同步（同步/刷新名 + 概览统计）、增删自选。样式 `.wl-ops-grid/.wl-op-block`。
+- 验证：后端单测 wl_tests 3/3（导出格式/导入格式模式/代码注入防护）；`cargo test --release --workspace` 全绿（29 passed）；前端 trunk 通过；API 实测 overview 253/11、export 5 格式、非法格式 400、GET 写路由 405；写闭环 add→确认→remove 经公网 API 全程正确、生产 watchlist.json sha256 与基线逐字节一致（零残留）；E2E 34/34（API 3 + 管理区标题/4块/5导出按钮/textarea/2 select/6 写按钮/统计/CSV 真实下载 + 桌面无JS异常 + 7页全回归 + 12导航 + 移动端侧栏打开→点项收起→管理区渲染→无JS异常）。
+- 边界：导入入口用文本框粘贴而非文件上传（CLI import 全部格式能力无损，仅入口形态差异）；O3 无 TDX blocknew 源，sync-boards/import-tdx 走原版优雅返回（0 板块/未找到）；所有写操作受 write_guard 保护、写前备份，与原版行为一致。
 
 #### W218 · 运行时配置覆盖层网页读写 5 组（收官后补齐 W212 写操作边界）
 - 产物：`/workspace/W218_配置覆盖层网页读写_自测与交付.md`
