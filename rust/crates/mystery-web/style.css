@@ -235,3 +235,14 @@ details li { margin: 2px 0; }
   border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; resize: vertical; }
 .wl-op-block input[type=text] { padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
 .wl-op-block label { font-size: 13px; color: #374151; }
+
+/* W220 观测条件规则 CRUD 表单 */
+.wr-actions { display: flex; gap: 10px; margin: 10px 0; }
+.wr-form { border: 1px solid #d1d5db; border-radius: 8px; padding: 14px; margin: 12px 0; background: #fafbfc; }
+.wr-form h3 { margin: 0 0 10px; font-size: 15px; color: #1f2937; }
+.wr-row { display: flex; gap: 16px; flex-wrap: wrap; margin: 8px 0; align-items: center; }
+.wr-row label { font-size: 13px; color: #374151; display: inline-flex; align-items: center; gap: 6px; }
+.wr-label { display: block; font-size: 13px; color: #374151; margin: 10px 0; }
+.wr-label textarea { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 6px 8px;
+  border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; font-family: inherit; resize: vertical; }
+.wr-form input[type=text], .wr-form select { padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }

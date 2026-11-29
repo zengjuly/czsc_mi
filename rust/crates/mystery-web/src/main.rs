@@ -1060,7 +1060,8 @@ fn ConfigPanelView() -> impl IntoView {
 }
 
 // ===========================================================================
-// P1-c：观测条件（对齐原版 view_watch_rules_page，规则列表 + 详情）
+// P1-c：观测条件（对齐原版 view_watch_rules_page，规则 CRUD + 详情）
+// W220：补齐新增/编辑/删除（多标的 + 条件编辑 + 启用/通知开关），复用原版口径。
 // ===========================================================================
 #[component]
 fn WatchRulesView() -> impl IntoView {
@@ -1068,13 +1069,29 @@ fn WatchRulesView() -> impl IntoView {
     let (active, set_active) = signal::<i64>(0);
     let (detail, set_detail) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
+    let (msg, set_msg) = signal::<Option<String>>(None);
 
-    wasm_bindgen_futures::spawn_local(async move {
-        match fetch_json("/api/watch/rules").await {
-            Ok(v) => { set_rules.set(arr_of(&v, "items")); set_err.set(None); }
-            Err(e) => set_err.set(Some(e)),
-        }
-    });
+    // 表单字段（W220）
+    let (show_form, set_show_form) = signal(false);
+    let (edit_id, set_edit_id) = signal::<i64>(0); // 0=新增，>0=编辑
+    let (f_name, set_f_name) = signal(String::new());
+    let (f_logic, set_f_logic) = signal("AND".to_string());
+    let (f_reason, set_f_reason) = signal(String::new());
+    let (f_enabled, set_f_enabled) = signal(true);
+    let (f_notify, set_f_notify) = signal(true);
+    let (f_targets, set_f_targets) = signal(String::new());
+    let (f_conds, set_f_conds) = signal("[]".to_string());
+
+    let reload = move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/watch/rules").await {
+                Ok(v) => { set_rules.set(arr_of(&v, "items")); set_err.set(None); }
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    reload();
+
     let on_row = move |rid: i64| {
         set_active.set(rid);
         set_detail.set(None);
@@ -1084,11 +1101,156 @@ fn WatchRulesView() -> impl IntoView {
         });
     };
 
+    // 打开新增表单（清空字段）
+    let on_new = move |_| {
+        set_edit_id.set(0);
+        set_f_name.set(String::new());
+        set_f_logic.set("AND".to_string());
+        set_f_reason.set(String::new());
+        set_f_enabled.set(true);
+        set_f_notify.set(true);
+        set_f_targets.set(String::new());
+        set_f_conds.set("[]".to_string());
+        set_msg.set(None);
+        set_show_form.set(true);
+    };
+
+    // 打开编辑表单（载入当前规则详情）
+    let on_edit = move |rid: i64| {
+        let d = detail.get().unwrap_or(Value::Null);
+        set_edit_id.set(rid);
+        set_f_name.set(jstr(&d, "name"));
+        set_f_logic.set(jstr(&d, "logic"));
+        set_f_reason.set(jstr(&d, "reason"));
+        set_f_enabled.set(jbool(&d, "enabled"));
+        set_f_notify.set(jbool(&d, "notify"));
+        let tgs = arr_of(&d, "targets").into_iter().map(|t| {
+            format!("{}|{}|{}", jstr(&t, "symbol"), jstr(&t, "name"), jstr(&t, "sec_type"))
+        }).collect::<Vec<_>>().join("\n");
+        set_f_targets.set(tgs);
+        let cjs = serde_json::to_string(&arr_of(&d, "conditions")).unwrap_or_else(|_| "[]".to_string());
+        set_f_conds.set(cjs);
+        set_msg.set(None);
+        set_show_form.set(true);
+    };
+
+    // 删除规则
+    let on_delete = move |rid: i64| {
+        set_msg.set(None);
+        let body = serde_json::json!({ "id": rid });
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post("/api/watch/rule/delete", &body).await {
+                Ok(_) => {
+                    set_active.set(0);
+                    set_detail.set(None);
+                    set_msg.set(Some(format!("已删除规则 #{}", rid)));
+                    let v = fetch_json("/api/watch/rules").await;
+                    if let Ok(v) = v { set_rules.set(arr_of(&v, "items")); }
+                }
+                Err(e) => set_msg.set(Some(format!("删除失败: {}", e))),
+            }
+        });
+    };
+
+    // 保存规则（新增或更新）
+    let on_save = move |_| {
+        let name = f_name.get();
+        let logic = f_logic.get();
+        let reason = f_reason.get();
+        let enabled = f_enabled.get();
+        let notify = f_notify.get();
+        let targets_txt = f_targets.get();
+        let conds_txt = f_conds.get();
+        let rid = edit_id.get();
+        if name.trim().is_empty() {
+            set_msg.set(Some("请填写规则名称".to_string()));
+            return;
+        }
+        // 标的：每行 "代码|名称|类型"
+        let targets: Vec<Value> = targets_txt.lines().filter_map(|ln| {
+            let ln = ln.trim();
+            if ln.is_empty() { return None; }
+            let mut p = ln.splitn(3, '|');
+            let symbol = p.next().unwrap_or("").trim();
+            if symbol.is_empty() { return None; }
+            let nm = p.next().unwrap_or("").trim();
+            let st = p.next().unwrap_or("stock").trim();
+            Some(serde_json::json!({
+                "symbol": symbol, "name": nm,
+                "sec_type": if matches!(st, "stock"|"index"|"sector"|"etf") { st } else { "stock" }
+            }))
+        }).collect();
+        if targets.is_empty() {
+            set_msg.set(Some("请至少填写一个标的（每行一个：代码|名称|类型）".to_string()));
+            return;
+        }
+        // 条件：JSON 数组
+        let conds: Vec<Value> = serde_json::from_str(&conds_txt).unwrap_or_else(|_| Vec::new());
+        if conds.is_empty() {
+            set_msg.set(Some("请至少填写一个条件（JSON 数组）".to_string()));
+            return;
+        }
+        let mut body = serde_json::json!({
+            "name": name, "logic": logic, "reason": reason,
+            "enabled": enabled, "notify": notify,
+            "targets": targets, "conditions": conds,
+        });
+        if rid > 0 { body["id"] = serde_json::json!(rid); }
+        let url = if rid > 0 { "/api/watch/rule/update" } else { "/api/watch/rule/add" };
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(url, &body).await {
+                Ok(_) => {
+                    set_show_form.set(false);
+                    set_msg.set(Some(if rid > 0 { "规则已更新".to_string() } else { "规则已新增".to_string() }));
+                    let v = fetch_json("/api/watch/rules").await;
+                    if let Ok(v) = v { set_rules.set(arr_of(&v, "items")); }
+                }
+                Err(e) => set_msg.set(Some(format!("保存失败: {}", e))),
+            }
+        });
+    };
+
     view! {
         <section class="card">
             <h2>"🎯 定制观测条件（与/或 + 飞书通知）"</h2>
             <p class="muted">"支持均线/MACD/乖离多级别条件按 AND/OR 组合；条件成立时飞书通知，每日每规则首次成立通知一次。"</p>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            {move || msg.get().map(|m| view! { <p class="ok"> {m}</p> })}
+
+            <div class="wr-actions">
+                <button on:click=on_new class="primary">"➕ 新增规则"</button>
+            </div>
+
+            {move || if show_form.get() {
+                let title = if edit_id.get() > 0 { format!("编辑规则 #{}", edit_id.get()) } else { "新增规则".to_string() };
+                Some(view! { <div class="wr-form">
+                    <h3>{title}</h3>
+                    <div class="wr-row">
+                        <label>"规则名称" <input type="text" prop:value=f_name on:input=move |ev| set_f_name.set(event_target_value(&ev)) /></label>
+                        <label>"条件关系" <select prop:value=f_logic on:change=move |ev| set_f_logic.set(event_target_value(&ev))>
+                            <option value="AND">"AND"</option><option value="OR">"OR"</option>
+                        </select></label>
+                    </div>
+                    <label class="wr-label">"观测理由（随通知发出）" <textarea rows="2" prop:value=f_reason on:input=move |ev| set_f_reason.set(event_target_value(&ev))></textarea></label>
+                    <div class="wr-row">
+                        <label><input type="checkbox" prop:checked=f_enabled on:change=move |ev| set_f_enabled.set(event_target_checked(&ev)) /> "启用"</label>
+                        <label><input type="checkbox" prop:checked=f_notify on:change=move |ev| set_f_notify.set(event_target_checked(&ev)) /> "成立时飞书通知"</label>
+                    </div>
+                    <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
+                        <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
+                    </label>
+                    <label class="wr-label">"条件（JSON 数组；metric=ma/macd/bias，period=daily/weekly/30m/60m，op 按指标取值）"
+                        <textarea rows="5" prop:value=f_conds on:input=move |ev| set_f_conds.set(event_target_value(&ev))></textarea>
+                    </label>
+                    <p class="muted">"示例：" [{"metric":"macd","period":"daily","op":"golden","n":12,"n2":26,"signal":9,"note":"日线金叉"}]</p>
+                    <div class="wr-actions">
+                        <button on:click=on_save class="primary">"💾 保存规则"</button>
+                        <button on:click=move |_| set_show_form.set(false)>"取消"</button>
+                    </div>
+                </div> })
+            } else { None }}
+
             <p class="muted">"共 " {move || rules.get().len()} " 条规则（点行查看详情）"</p>
             <div class="table-wrap"><table class="grid">
                 <tr><th>"ID"</th><th>"名称"</th><th>"标的"</th><th>"逻辑"</th><th>"启用"</th><th>"通知"</th><th>"命中次数"</th><th>"最后命中"</th><th>"条件数"</th><th>"标的数"</th></tr>
@@ -1111,8 +1273,15 @@ fn WatchRulesView() -> impl IntoView {
                 let conds = d.as_ref().map(|x| arr_of(x, "conditions")).unwrap_or_default();
                 let targets = d.as_ref().map(|x| arr_of(x, "targets")).unwrap_or_default();
                 let reason = d.as_ref().map(|x| jstr(x, "reason")).unwrap_or_default();
+                let rid = active.get();
+                let rid_e = rid;
+                let rid_d = rid;
                 Some(view! { <div class="detail">
-                    <h3>"规则 #" {active.get()} " 详情"</h3>
+                    <h3>"规则 #" {rid} " 详情"</h3>
+                    <div class="wr-actions">
+                        <button on:click=move |_| on_edit(rid_e) class="primary">"✏️ 编辑此规则"</button>
+                        <button on:click=move |_| on_delete(rid_d)>"🗑 删除此规则"</button>
+                    </div>
                     <p><strong>"观测理由："</strong>{reason}</p>
                     <p><strong>"条件 ("</strong>{conds.len()}<strong>")"</strong></p>
                     <div class="table-wrap"><table class="grid">

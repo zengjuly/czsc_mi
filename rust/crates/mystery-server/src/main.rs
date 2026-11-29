@@ -44,6 +44,8 @@ struct AppState {
     config_script: PathBuf,
     /// W219：watchlist_panel 桥接脚本路径（自选股导入/导出/板块同步/持仓/增删）。
     watchlist_script: PathBuf,
+    /// W220：watch_rules_panel 桥接脚本路径（观测条件规则 CRUD）。
+    watch_rules_script: PathBuf,
 }
 
 impl AppState {
@@ -101,6 +103,9 @@ async fn main() {
     // W219：watchlist_panel 桥接脚本（与 config_script 同目录）。
     let watchlist_script = PathBuf::from(std::env::var("MYSTERY_WATCHLIST_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py".to_string()));
+    // W220：watch_rules_panel 桥接脚本（与 config/watchlist 脚本同目录）。
+    let watch_rules_script = PathBuf::from(std::env::var("MYSTERY_WATCH_RULES_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watch_rules_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -113,6 +118,7 @@ async fn main() {
         repo_dir,
         config_script,
         watchlist_script,
+        watch_rules_script,
     };
 
     let api = Router::new()
@@ -170,6 +176,10 @@ async fn main() {
         .route("/api/watchlist/hold", post(wl_hold_handler))
         .route("/api/watchlist/add", post(wl_add_handler))
         .route("/api/watchlist/remove", post(wl_remove_handler))
+        // W220：观测条件规则 CRUD（读走 /api/watch/rules|detail；写受 write_guard 保护）
+        .route("/api/watch/rule/add", post(wr_add_handler))
+        .route("/api/watch/rule/update", post(wr_update_handler))
+        .route("/api/watch/rule/delete", post(wr_delete_handler))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。
@@ -1513,6 +1523,191 @@ fn valid_wl_code(c: &str) -> bool {
         && !c.starts_with('.') && !c.ends_with('.')
 }
 
+// ===========================================================================
+// W220：观测条件规则 CRUD。桥接脚本 scripts/watch_rules_panel.py 复用原版
+// MysteryDB.add_rule/update_rule/delete_rule（口径零偏差 + W161 规则同步），
+// Rust 只做白名单分发、write_guard 保护、备份目录注入、payload base64 编码。
+// ===========================================================================
+
+/// 调用 watch_rules_panel.py，返回 stdout JSON。
+fn run_watch_rules_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.watch_rules_script)
+        .args(args)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .output()
+        .map_err(|e| { eprintln!("[wr-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if out.status.success() {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        return serde_json::from_str(raw.trim())
+            .map_err(|e| { eprintln!("[wr-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
+        if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
+            return Ok(v);
+        }
+    }
+    eprintln!("[wr-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
+    Err(StatusCode::BAD_GATEWAY)
+}
+
+fn wr_backup_dir(st: &AppState) -> String {
+    st.log_dir.join("watch_rules_backups").to_string_lossy().to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct WrCondReq {
+    metric: String,
+    period: String,
+    op: String,
+    #[serde(default)] n: Option<i64>,
+    #[serde(default)] n2: Option<i64>,
+    #[serde(default)] signal: Option<i64>,
+    #[serde(default)] threshold: Option<f64>,
+    #[serde(default)] note: String,
+}
+#[derive(Debug, Deserialize)]
+struct WrTargetReq {
+    symbol: String,
+    #[serde(default)] name: String,
+    #[serde(default)] sec_type: String,
+}
+#[derive(Debug, Deserialize)]
+struct WrRuleReq {
+    #[serde(default)] symbol: String,
+    #[serde(default)] name: String,
+    #[serde(default)] logic: String,
+    #[serde(default)] reason: String,
+    #[serde(default)] enabled: bool,
+    #[serde(default)] notify: bool,
+    #[serde(default)] conditions: Vec<WrCondReq>,
+    #[serde(default)] targets: Vec<WrTargetReq>,
+}
+#[derive(Debug, Deserialize)]
+struct WrUpdateReq { id: i64, #[serde(flatten)] rule: WrRuleReq }
+#[derive(Debug, Deserialize)]
+struct WrDeleteReq { id: i64 }
+
+fn valid_wr_metric(m: &str) -> bool { matches!(m, "ma" | "macd" | "bias") }
+fn valid_wr_period(p: &str) -> bool { matches!(p, "daily" | "weekly" | "30m" | "60m") }
+fn valid_wr_logic(l: &str) -> bool { matches!(l.to_ascii_uppercase().as_str(), "AND" | "OR") }
+fn valid_wr_op(metric: &str, op: &str) -> bool {
+    match metric {
+        "ma" => matches!(op, "above" | "below" | "golden" | "death"),
+        "macd" => matches!(op, "golden" | "death" | "above_zero" | "below_zero"),
+        "bias" => matches!(op, "gt" | "lt"),
+        _ => false,
+    }
+}
+fn valid_wr_symbol(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 16
+        && s.chars().all(|x| x.is_ascii_alphanumeric() || x == '.' || x == '_')
+        && !s.starts_with('.') && !s.ends_with('.')
+}
+
+/// 把请求校验后规范化为桥接脚本 payload（base64），拒绝任何非法枚举/注入。
+fn wr_encode_payload(req: &WrRuleReq) -> Result<String, StatusCode> {
+    use base64::Engine;
+    if req.targets.is_empty() || req.targets.len() > 1000 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if req.name.len() > 200 || req.reason.len() > 2000 || req.conditions.len() > 8 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if !valid_wr_logic(&req.logic) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let targets: Vec<Value> = req.targets.iter().map(|t| {
+        serde_json::json!({
+            "symbol": t.symbol,
+            "name": t.name.chars().take(80).collect::<String>(),
+            "sec_type": if matches!(t.sec_type.as_str(), "stock" | "index" | "sector" | "etf") { &t.sec_type } else { "" },
+        })
+    }).collect();
+    for t in &req.targets {
+        if !valid_wr_symbol(&t.symbol) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
+    let mut conds: Vec<Value> = Vec::new();
+    for c in &req.conditions {
+        if !valid_wr_metric(&c.metric) || !valid_wr_period(&c.period) || !valid_wr_op(&c.metric, &c.op) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if c.note.len() > 500 {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        if let Some(n) = c.n { if !(2..=2000).contains(&n) { return Err(StatusCode::BAD_REQUEST); } }
+        if let Some(n2) = c.n2 { if !(2..=2000).contains(&n2) { return Err(StatusCode::BAD_REQUEST); } }
+        if let Some(s) = c.signal { if !(2..=200).contains(&s) { return Err(StatusCode::BAD_REQUEST); } }
+        if let Some(th) = c.threshold { if !th.is_finite() || th.abs() > 1000.0 { return Err(StatusCode::BAD_REQUEST); } }
+        conds.push(serde_json::json!({
+            "metric": c.metric, "period": c.period, "op": c.op,
+            "n": c.n, "n2": c.n2, "signal": c.signal,
+            "threshold": c.threshold,
+            "note": c.note.chars().take(500).collect::<String>(),
+        }));
+    }
+    let head = if req.targets.len() == 1 { req.targets[0].symbol.clone() } else { "MULTI".to_string() };
+    let payload = serde_json::json!({
+        "symbol": head,
+        "name": req.name,
+        "logic": req.logic.to_ascii_uppercase(),
+        "reason": req.reason,
+        "enabled": req.enabled,
+        "notify": req.notify,
+        "targets": targets,
+        "conditions": conds,
+    }).to_string();
+    Ok(base64::engine::general_purpose::STANDARD.encode(payload.as_bytes()))
+}
+
+/// 写：新增观测规则。
+async fn wr_add_handler(
+    State(st): State<AppState>, Json(req): Json<WrRuleReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    let b64 = wr_encode_payload(&req)?;
+    let bk = wr_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["add", &b64, &bk])
+    }).await.map_err(|e| { eprintln!("[wr/add join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：更新观测规则（字段白名单由桥接脚本 update_rule 保证）。
+async fn wr_update_handler(
+    State(st): State<AppState>, Json(req): Json<WrUpdateReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.id <= 0 { return Err(StatusCode::BAD_REQUEST); }
+    let b64 = wr_encode_payload(&req.rule)?;
+    let id = req.id.to_string();
+    let bk = wr_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["update", &id, &b64, &bk])
+    }).await.map_err(|e| { eprintln!("[wr/update join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+/// 写：删除观测规则。
+async fn wr_delete_handler(
+    State(st): State<AppState>, Json(req): Json<WrDeleteReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.id <= 0 { return Err(StatusCode::BAD_REQUEST); }
+    let id = req.id.to_string();
+    let bk = wr_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watch_rules_script(&st, &["delete", &id, &bk])
+    }).await.map_err(|e| { eprintln!("[wr/delete join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
 #[cfg(test)]
 mod wl_tests {
     use super::*;
@@ -1555,5 +1750,61 @@ mod config_group_tests {
         assert!(!valid_config_group("resonance;rm"));
         assert!(!valid_config_group("../evil"));
         assert!(!valid_config_group("RESONANCE"));
+    }
+}
+
+#[cfg(test)]
+mod wr_tests {
+    use super::*;
+    #[test]
+    fn enum_whitelist() {
+        assert!(valid_wr_metric("ma") && valid_wr_metric("macd") && valid_wr_metric("bias"));
+        assert!(!valid_wr_metric("MA") && !valid_wr_metric("evil"));
+        assert!(valid_wr_period("daily") && valid_wr_period("30m"));
+        assert!(!valid_wr_period("1min") && !valid_wr_period(""));
+        assert!(valid_wr_logic("and") && valid_wr_logic("OR"));
+        assert!(!valid_wr_logic("XOR") && !valid_wr_logic(""));
+    }
+    #[test]
+    fn op_per_metric_whitelist() {
+        assert!(valid_wr_op("ma", "golden") && valid_wr_op("ma", "above"));
+        assert!(!valid_wr_op("ma", "above_zero")); // macd 专属算子不能用于 ma
+        assert!(valid_wr_op("macd", "above_zero") && valid_wr_op("bias", "gt"));
+        assert!(!valid_wr_op("bias", "golden"));
+        assert!(!valid_wr_op("evil", "gt"));
+    }
+    #[test]
+    fn symbol_injection_guard() {
+        assert!(valid_wr_symbol("600872.SH") && valid_wr_symbol("000001.SZ"));
+        assert!(!valid_wr_symbol("600872.SH;rm -rf /"));
+        assert!(!valid_wr_symbol("../etc/passwd"));
+        assert!(!valid_wr_symbol("") && !valid_wr_symbol(".SH"));
+    }
+    #[test]
+    fn payload_rejects_illegal_enum() {
+        let bad = WrRuleReq {
+            symbol: "".into(), name: "x".into(), logic: "AND".into(), reason: "".into(),
+            enabled: true, notify: false,
+            targets: vec![WrTargetReq { symbol: "600872.SH".into(), name: "".into(), sec_type: "".into() }],
+            conditions: vec![WrCondReq {
+                metric: "ma".into(), period: "daily".into(), op: "above_zero".into(),
+                n: Some(20), n2: None, signal: None, threshold: None, note: "".into(),
+            }],
+        };
+        assert!(wr_encode_payload(&bad).is_err()); // ma + above_zero 非法组合
+    }
+    #[test]
+    fn payload_accepts_valid_rule() {
+        let good = WrRuleReq {
+            symbol: "".into(), name: "测试".into(), logic: "and".into(), reason: "理由".into(),
+            enabled: true, notify: true,
+            targets: vec![WrTargetReq { symbol: "600872.SH".into(), name: "中炬高新".into(), sec_type: "stock".into() }],
+            conditions: vec![WrCondReq {
+                metric: "macd".into(), period: "daily".into(), op: "golden".into(),
+                n: Some(12), n2: Some(26), signal: Some(9), threshold: None, note: "金叉".into(),
+            }],
+        };
+        let b64 = wr_encode_payload(&good).expect("valid payload");
+        assert!(!b64.is_empty());
     }
 }
