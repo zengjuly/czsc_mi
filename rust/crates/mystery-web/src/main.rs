@@ -1,0 +1,3793 @@
+//! mystery-web：Leptos CSR / WASM 前端。
+//! M1：骨架 + Ping；M3：真实数据看板（指数列表 + 实时分析）。
+//! M3b：新增扫描结果 / 板块 / 自选 / 个股详情只读视图。
+//! 侧边导航：对齐原版 Streamlit 11 个导航页，未迁移项显示占位。
+//! 由 trunk 构建为 wasm32-unknown-unknown，产物由 mystery-server 托管。
+
+use leptos::prelude::*;
+use serde_json::Value;
+use wasm_bindgen::JsCast;
+
+fn main() {
+    mount_to_body(|| view! { <App/> });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    // 已迁移（5）
+    Indices, Scan, Sector, Watch, Stock,
+    // W221：个股完整明细独立页（对齐原版个股详情页，不再内嵌在个股分析页）
+    StockDetail,
+    // W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）
+    ScanDetail,
+    // 原版 11 页中尚未迁移的 6 页（占位，避免误导已实现）
+    Resonance, System, SectorStrength, Cron, WatchRules, Yearline, DataOps,
+}
+
+/// 侧边导航项：label + 是否已迁移。未迁移项点击显示占位卡片。
+fn nav_items() -> Vec<(Tab, &'static str, bool)> {
+    vec![
+        (Tab::Indices, "📊 大盘指数", true),
+        (Tab::Stock, "📈 个股分析", true),
+        (Tab::StockDetail, "📄 个股完整明细", true),
+        (Tab::Watch, "⭐ 自选股", true),
+        (Tab::Scan, "🔍 全市场扫描", true),
+        (Tab::Resonance, "🎯 真三振池", true),
+        (Tab::Sector, "🏭 板块钻取", true),
+        (Tab::SectorStrength, "📋 板块强度表", true),
+        (Tab::System, "🖥️ 系统状态", true),
+        (Tab::WatchRules, "🔔 观测条件", true),
+        (Tab::Yearline, "📐 250战法参数", true),
+        (Tab::DataOps, "🛠️ 数据维护", true),
+        (Tab::Cron, "⏰ 定时任务", true),
+    ]
+}
+
+fn page_title(t: Tab) -> &'static str {
+    match t {
+        Tab::Indices => "大盘指数", Tab::Stock => "个股分析", Tab::StockDetail => "个股完整明细", Tab::ScanDetail => "扫描任务详情", Tab::Watch => "自选股",
+        Tab::Scan => "全市场扫描", Tab::Sector => "板块钻取", Tab::Resonance => "真三振池",
+        Tab::System => "系统状态", Tab::SectorStrength => "板块强度表", Tab::Cron => "定时任务",
+        Tab::WatchRules => "观测条件", Tab::Yearline => "250战法参数", Tab::DataOps => "数据维护",
+    }
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let (tab, set_tab) = signal(Tab::Indices);
+    let (drawer_open, set_drawer_open) = signal(false);
+    let items = nav_items();
+    // P0-2：跨页跳转 context（扫描表点名称 → 个股页自动查询）
+    let goto_stock = RwSignal::new(String::new());
+    // P1-b：板块强度表点板块 → 板块钻取页自动加载
+    let goto_sector = RwSignal::new(String::new());
+    // W221：扫描任务详情（?scan_job=ID 新标签直达）
+    let scan_job_id = RwSignal::new(0i64);
+    {
+        if let Some(win) = web_sys::window() {
+            if let Ok(search) = win.location().search() {
+                if let Some(id) = search.split('&').find_map(|kv| kv.strip_prefix("?scan_job=").or_else(|| kv.strip_prefix("scan_job="))) {
+                    if let Ok(n) = id.parse::<i64>() {
+                        scan_job_id.set(n);
+                        set_tab.set(Tab::ScanDetail);
+                    }
+                }
+                // W225：个股完整明细新标签直达 ?stock=CODE（扫描表「详情↗」用）
+                if let Some(sc) = search.split('&').find_map(|kv| kv.strip_prefix("?stock=").or_else(|| kv.strip_prefix("stock="))) {
+                    let sc = sc.trim().to_string();
+                    if !sc.is_empty() {
+                        goto_stock.set(sc);
+                        set_tab.set(Tab::StockDetail);
+                    }
+                }
+            }
+        }
+    }
+    provide_context(AppCtx { goto_stock, goto_sector, scan_job_id, set_tab });
+    // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
+    let pick = move |t: Tab| {
+        set_tab.set(t);
+        set_drawer_open.set(false);
+    };
+    view! {
+        <div class="app-shell">
+            // 遮罩：仅移动端抽屉打开时显示，点遮罩关闭
+            <div
+                class=move || if drawer_open.get() { "drawer-backdrop show" } else { "drawer-backdrop" }
+                on:click=move |_| set_drawer_open.set(false)
+            ></div>
+            <aside class=move || if drawer_open.get() { "sidebar drawer-open" } else { "sidebar" }>
+                <div class="brand">
+                    <h1>"czsc_mi · Rust Web"</h1>
+                    <p>"全栈 Rust 重构 M3d"</p>
+                    // 抽屉内关闭按钮（移动端）
+                    <button class="drawer-close" on:click=move |_| set_drawer_open.set(false) aria-label="关闭菜单">"✕"</button>
+                </div>
+                <div class="nav-caption">"分析"</div>
+                <nav class="side-nav">
+                    {items.into_iter().take(13).map(|(t, label, _)| {
+                        let l = label.to_string();
+                        let on_pick = pick;
+                        view! {
+                            <button
+                                class=move || if tab.get() == t { "side-link sel" } else { "side-link" }
+                                on:click=move |_| on_pick(t)
+                            >{l}</button>
+                        }
+                    }).collect_view()}
+                </nav>
+                {move || if nav_items().into_iter().skip(13).count() > 0 {
+                    view! {
+                        <div class="nav-caption">"策略与系统（待迁移）"</div>
+                        <nav class="side-nav">
+                            {nav_items().into_iter().skip(13).map(|(t, label, _)| {
+                                let l = label.to_string();
+                                let on_pick = pick;
+                                view! {
+                                    <button
+                                        class=move || if tab.get() == t { "side-link sel todo" } else { "side-link todo" }
+                                        on:click=move |_| on_pick(t)
+                                    >{l}</button>
+                                }
+                            }).collect_view()}
+                        </nav>
+                    }.into_any()
+                } else { view! { <span></span> }.into_any() }}
+                <div class="side-foot">
+                    <span>"rust_main · M3d"</span>
+                </div>
+            </aside>
+            <main class="content">
+                <header class="content-head">
+                    // 移动端汉堡菜单按钮（桌面端 CSS 隐藏）
+                    <button class="menu-toggle" on:click=move |_| set_drawer_open.set(true) aria-label="打开菜单">"☰"</button>
+                    <h2>{move || page_title(tab.get())}</h2>
+                    <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
+                </header>
+                {move || match tab.get() {
+                    Tab::Indices => view! { <IndicesView/> }.into_any(),
+                    Tab::Scan => view! { <ScanView/> }.into_any(),
+                    Tab::Resonance => view! { <ResonanceView/> }.into_any(),
+                    Tab::Sector => view! { <SectorView/> }.into_any(),
+                    Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
+                    Tab::Watch => view! { <><WatchlistTierView/><WatchlistOpsView/><WatchView/></> }.into_any(),
+                    Tab::Stock => view! { <StockView/> }.into_any(),
+                    Tab::StockDetail => view! { <StockFullView/> }.into_any(),
+                    Tab::ScanDetail => view! { <ScanDetailView/> }.into_any(),
+                    Tab::System => view! { <SystemView/> }.into_any(),
+                    Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
+                    Tab::Yearline => view! { <YearlineView/> }.into_any(),
+                    Tab::DataOps => view! { <DataOpsView/> }.into_any(),
+                    Tab::Cron => view! { <CronView/> }.into_any(),
+                    _ => view! {
+                        <section class="card todo-card">
+                            <h3>"🚧 该页面尚未迁移"</h3>
+                            <p class="muted">
+                                {format!("「{}」在原版 Streamlit 中存在，全量迁移进行中。", page_title(tab.get()))}
+                            </p>
+                            <p class="muted">"完整功能规格见 W204 基线文档；本页将在后续迭代补齐。"</p>
+                        </section>
+                    }.into_any(),
+                }}
+                <footer>"czsc_mi rust_main branch · M3d 全功能（只读展示 + 任务编排）"</footer>
+            </main>
+        </div>
+    }
+}
+
+// ===========================================================================
+// 大盘指数（M3 原功能）
+// ===========================================================================
+#[derive(Clone, Debug)]
+struct IndexItem { code: String, name: String, date: String, close: f64 }
+
+#[component]
+fn IndicesView() -> impl IntoView {
+    let (indices, set_indices) = signal::<Vec<IndexItem>>(Vec::new());
+    let (selected, set_selected) = signal::<Option<String>>(None);
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (loading, set_loading) = signal(false);
+
+    let load_indices = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/indices").await {
+                Ok(v) => {
+                    let mut items = Vec::new();
+                    if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+                        for it in arr {
+                            items.push(IndexItem {
+                                code: jstr(it, "code"), name: jstr(it, "name"),
+                                date: jstr(it, "date"), close: jf64(it, "close"),
+                            });
+                        }
+                    }
+                    if items.is_empty() {
+                        set_err.set(Some("数据源不可用（MYSTERY_SQL_ENABLED=0？）".into()));
+                    }
+                    set_indices.set(items);
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    let on_select = move |code: String| {
+        let c = code.clone();
+        set_selected.set(Some(code));
+        set_analysis.set(None);
+        set_err.set(None);
+        set_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/analysis?code={}&bars=300", urlencode(&c));
+            match fetch_json(&url).await {
+                Ok(v) => set_analysis.set(v.get("data").cloned()),
+                Err(e) => set_err.set(Some(e)),
+            }
+            set_loading.set(false);
+        });
+    };
+
+    load_indices();
+
+    view! {
+        <section class="card">
+            <h2>"大盘指数（真实数据）"</h2>
+            <button on:click=move |_| load_indices()>"刷新指数列表"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="index-list">
+                {move || indices.get().into_iter().map(|it| {
+                    let code = it.code.clone();
+                    let code2 = code.clone();
+                    let is_sel = selected.get().as_deref() == Some(code.as_str());
+                    let label = if it.name.is_empty() { code.clone() } else { format!("{}（{}）", it.name, code) };
+                    view! {
+                        <div class="idx-row">
+                            <button class="name-link idx-name" on:click={
+                                let c = code2.clone();
+                                move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(c.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }
+                            }>{label}</button>
+                            <button class=if is_sel { "idx sel" } else { "idx" }
+                                on:click=move |_| on_select(code.clone())>
+                                <span class="close">{format!("{:.2}", it.close)}</span>
+                                <span class="date">{it.date.clone()}</span>
+                            </button>
+                        </div>
+                    }
+                }).collect::<Vec<_>>()}
+            </div>
+        </section>
+        <section class="card">
+            <h2>"实时分析"</h2>
+            {move || if loading.get() {
+                view! { <p class="muted">"计算中…"</p> }.into_any()
+            } else {
+                match analysis.get() {
+                    Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                    None => view! { <p class="muted">"点击上方指数查看实时分析。"</p> }.into_any(),
+                }
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn AnalysisView(data: Value) -> impl IntoView {
+    let s = |k: &str| data.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string();
+    let f = |k: &str| match data.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".to_string(),
+    };
+    let ind = data.get("indicators").cloned().unwrap_or(Value::Null);
+    let plat = data.get("platform").cloned().unwrap_or(Value::Null);
+    let stage = data.get("stage").cloned().unwrap_or(Value::Null);
+    let iv = |k: &str| match ind.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
+    };
+    let pv = |k: &str| match plat.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
+    };
+    let sv = |k: &str| match stage.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.4}", x), None => "—".into(),
+    };
+    let macd = ind.get("MACD").cloned().unwrap_or(Value::Null);
+    let macd_v = |k: &str| match macd.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".into(),
+    };
+    let stage_name = jstr(&stage, "阶段");
+    view! {
+        <div class="analysis">
+            <p><strong>"标的: "</strong>{s("code")}"  | 日期: " {s("date")}" | 最新价: " {f("最新价")}</p>
+            <h3>"均线 / 动量"</h3>
+            <table>
+                <tr><th>MA5</th><th>MA10</th><th>MA20</th><th>MA60</th><th>MA250</th><th>RSI</th><th>量比</th></tr>
+                <tr>
+                    <td>{iv("MA5")}</td><td>{iv("MA10")}</td><td>{iv("MA20")}</td>
+                    <td>{iv("MA60")}</td><td>{iv("MA250")}</td><td>{iv("RSI")}</td><td>{iv("量比")}</td>
+                </tr>
+            </table>
+            <h3>"MACD"</h3>
+            <p>"DIF=" {macd_v("dif")}"  DEA=" {macd_v("dea")}"  柱=" {macd_v("hist")}</p>
+            <h3>"VAP-ATR 平台 / 阶段"</h3>
+            <p>"POC=" {pv("POC")}"  上轨=" {pv("上轨")}"  下轨=" {pv("下轨")}"  ATR=" {pv("ATR")}</p>
+            <p>"阶段=" {stage_name}"  置信度=" {sv("置信度")}</p>
+        </div>
+    }
+}
+
+// ===========================================================================
+// 扫描结果（M3b → P0-2：全 ~66 列 + 名字链接 + 冻结 + 筛选 + 排序）
+// ===========================================================================
+#[derive(Clone, Copy)]
+struct AppCtx {
+    goto_stock: RwSignal<String>,
+    goto_sector: RwSignal<String>,
+    scan_job_id: RwSignal<i64>,
+    set_tab: WriteSignal<Tab>,
+}
+
+// W188 表头筛选的 8 个列索引（对应后端 COLUMNS 顺序）
+const FILTER_COLS: [usize; 8] = [3, 4, 6, 7, 8, 9, 20, 22];
+// W189 排序字段：(显示名, 列索引)
+const SORT_COLS: [(&str, usize); 13] = [
+    ("评分", 5), ("序号", 0), ("回撤%", 24), ("★主升浪8项", 10),
+    ("★三浪铁律", 11), ("★250六要素", 12), ("★PB", 13), ("★PE", 14),
+    ("★股息率%", 15), ("换手分档", 22), ("所属板块", 4), ("名称", 1), ("代码", 2),
+];
+const NAME_COL: usize = 1;
+const CODE_COL: usize = 2;
+const DETAIL_COL: usize = 50;
+
+fn cell_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => v.to_string(),
+    }
+}
+
+fn cell_num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| cell_text(v).parse::<f64>().ok())
+}
+
+#[component]
+fn ScanView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (job_id, set_job_id) = signal::<i64>(0);
+    let (sig_filter, set_sig_filter) = signal::<String>(String::new());
+    let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
+    let (raw, set_raw) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (keyword, set_keyword) = signal::<String>(String::new());
+    let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
+    let (sort_idx, set_sort_idx) = signal::<usize>(0);   // 默认按评分
+    let (sort_desc, set_sort_desc) = signal::<bool>(true);
+    // Web原则：长表格分页（每页 50 行）
+    let (page, set_page) = signal::<usize>(0);
+    let page_size: usize = 50;
+    // P0-3：可用 Excel 报告列表
+    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
+
+    // 派生：筛选 + 排序（对全部原始行，跨页生效）
+    let recompute = move || {
+        let cols = columns.get();
+        let kw = keyword.get().trim().to_lowercase();
+        let selections = sels.get();
+        let data = raw.get();
+        let mut out: Vec<Vec<Value>> = data.into_iter().filter(|row| {
+            if !kw.is_empty() {
+                let hay = format!("{} {} {}",
+                    row.get(NAME_COL).map(cell_text).unwrap_or_default(),
+                    row.get(CODE_COL).map(cell_text).unwrap_or_default(),
+                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                if !hay.contains(&kw) { return false; }
+            }
+            for (k, &ci) in FILTER_COLS.iter().enumerate() {
+                if let Some(s) = selections.get(k).and_then(|x| x.as_ref()) {
+                    if s != "全部" && row.get(ci).map(cell_text).unwrap_or_default() != *s {
+                        return false;
+                    }
+                }
+            }
+            true
+        }).collect();
+        let si = SORT_COLS[sort_idx.get()].1;
+        let desc = sort_desc.get();
+        // 空值恒末尾；数值列(0,5,10,13,14,15,24)按 float 比，其余按文本
+        let numeric = matches!(si, 0 | 5 | 10 | 13 | 14 | 15 | 24);
+        out.sort_by(|a, b| {
+            let va = a.get(si).cloned().unwrap_or(Value::Null);
+            let vb = b.get(si).cloned().unwrap_or(Value::Null);
+            let ka = if numeric { cell_num(&va) } else { None };
+            let kb = if numeric { cell_num(&vb) } else { None };
+            let ord = if numeric {
+                match (ka, kb) {
+                    (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                }
+            } else {
+                let sa = cell_text(&va); let sb = cell_text(&vb);
+                let ea = sa.is_empty() || sa == "-";
+                let eb = sb.is_empty() || sb == "-";
+                match (ea, eb) {
+                    (true, true) => std::cmp::Ordering::Equal,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => sa.cmp(&sb),
+                }
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+        let _ = cols; // 保留列元数据的响应式依赖
+        set_shown.set(out);
+        set_page.set(0);
+    };
+
+    // P0-3：加载可用报告列表
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/scan/reports").await {
+            set_reports.set(arr_of(&v, "items"));
+        }
+    });
+
+    let load_jobs = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/scan/jobs?n=20").await {
+                Ok(v) => {
+                    let items = arr_of(&v, "items");
+                    if let Some(first) = items.first() {
+                        let id = first.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                        set_job_id.set(id);
+                        load_table(id, String::new(), set_columns, set_raw, set_err);
+                    }
+                    set_jobs.set(items);
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    let on_job = move |id: i64| {
+        set_job_id.set(id);
+        load_table(id, sig_filter.get(), set_columns, set_raw, set_err);
+    };
+    let on_sig = move |s: String| {
+        set_sig_filter.set(s.clone());
+        load_table(job_id.get(), s, set_columns, set_raw, set_err);
+    };
+    // raw 变化时自动重算展示
+    {
+        let r = recompute.clone();
+        create_effect(move |_| { let _ = raw.get(); r(); });
+    }
+    let on_keyword = move |ev: leptos::ev::Event| {
+        set_keyword.set(event_target_value(&ev));
+        recompute();
+    };
+    let on_sort = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if let Some(i) = SORT_COLS.iter().position(|(n, _)| *n == v) { set_sort_idx.set(i); }
+        recompute();
+    };
+    let toggle_desc = move |_| { set_sort_desc.set(!sort_desc.get()); recompute(); };
+    let clear_filters = move |_| {
+        set_keyword.set(String::new());
+        set_sels.set(vec![None; FILTER_COLS.len()]);
+        recompute();
+    };
+    // Web原则：表头点击排序（列索引 → SORT_COLS 映射，重复点同列切换升降序）
+    let on_header_sort = move |col: usize| {
+        if let Some(i) = SORT_COLS.iter().position(|(_, ci)| *ci == col) {
+            if sort_idx.get() == i {
+                set_sort_desc.set(!sort_desc.get());
+            } else {
+                set_sort_idx.set(i);
+                set_sort_desc.set(true);
+            }
+            recompute();
+        }
+    };
+
+    load_jobs();
+
+    view! {
+        <section class="card">
+            <h2>"扫描任务"</h2>
+            <button on:click=move |_| load_jobs()>"刷新任务"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="chip-list">
+                {move || jobs.get().into_iter().map(|j| {
+                    let id = j.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                    let sel = job_id.get() == id;
+                    let date = j.get("trade_date").and_then(|x| x.as_str()).unwrap_or("");
+                    let nok = j.get("n_ok").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                    let nfail = j.get("n_fail").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                    let label = format!("job#{} · {} · {} ok/{} fail", id, date, nok, nfail);
+                    view! { <button class=if sel { "chip sel" } else { "chip" }
+                        on:click=move |_| on_job(id)>{label}</button> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <div class="chip-list">
+                {move || {
+                    let opts = [("全部", ""), ("真三振", "true_resonance"),
+                        ("VAP-ATR突破", "vap_atr"), ("筹码低位", "chip_low"),
+                        ("除大盘外全满足", "all_but_market"), ("仅大盘不匹配", "market_mismatch")];
+                    opts.into_iter().map(|(lab, key)| {
+                        let sel = sig_filter.get() == key;
+                        let k = key.to_string();
+                        view! { <button class=if sel { "chip sel" } else { "chip" }
+                            on:click=move |_| on_sig(k.clone())>{lab}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+            </div>
+            // P0-3：Excel 报告下载（4 sheet / 65+ 列 / MACD 明细，点击直链下载）
+            <div class="report-bar">
+                <strong>"📥 Excel 报告下载"</strong>
+                <span class="muted">"（4 sheet：汇总/指数/板块/三振诊断，含 MACD 明细）"</span>
+                <div class="chip-list">
+                    {move || {
+                        let rpts = reports.get();
+                        if rpts.is_empty() {
+                            view! { <span class="muted">"暂无已生成报告（扫描完成后自动生成）"</span> }.into_any()
+                        } else {
+                            view! { <span class="chip-list">
+                                {rpts.into_iter().take(12).map(|r| {
+                                    let url = r.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let jid = r.get("job_id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                                    let date = r.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let kb = r.get("size_kb").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                                    let label = format!("job#{} {} ({}KB) ↗", jid, date, kb);
+                                    let active = job_id.get() == jid;
+                                    view! { <a class=if active { "chip sel report-link" } else { "chip report-link" }
+                                        href=url download>{label}</a> }
+                                }).collect::<Vec<_>>()}
+                            </span> }.into_any()
+                        }
+                    }}
+                </div>
+            </div>
+            // W188 筛选条 + W189 排序控件
+            <div class="filter-bar">
+                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <label>"排序"</label>
+                <select on:change=on_sort>
+                    {SORT_COLS.iter().map(|(n, _)| {
+                        let name = n.to_string();
+                        let val = name.clone();
+                        view! { <option value=val>{name}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <button on:click=toggle_desc>{move || if sort_desc.get() { "降序↓".to_string() } else { "升序↑".to_string() }}</button>
+                <button on:click=clear_filters>"清除筛选"</button>
+            </div>
+            // W188 8 列下拉筛选
+            <div class="filter-bar col-filters">
+                {move || FILTER_COLS.iter().enumerate().map(|(k, &ci)| {
+                    let col_name = columns.get().get(ci).and_then(|c| c.get("name")).and_then(|v| v.as_str())
+                        .unwrap_or("列").to_string();
+                    // 从 raw 取该列去重值
+                    let mut opts: Vec<String> = raw.get().iter().filter_map(|r| r.get(ci))
+                        .map(cell_text).filter(|s| !s.is_empty() && s != "-").collect();
+                    opts.sort(); opts.dedup();
+                    let cur = sels.get().get(k).cloned().flatten().unwrap_or_else(|| "全部".to_string());
+                    view! { <label class="col-filter">
+                        <span>{col_name}</span>
+                        <select prop:value=cur on:change={
+                            let k = k;
+                            move |ev: leptos::ev::Event| {
+                                let v = event_target_value(&ev);
+                                let mut s = sels.get();
+                                if s.len() != FILTER_COLS.len() { s = vec![None; FILTER_COLS.len()]; }
+                                s[k] = if v == "全部" { None } else { Some(v) };
+                                set_sels.set(s);
+                                recompute();
+                            }
+                        }>
+                            <option value="全部">"全部"</option>
+                            {opts.into_iter().map(|o| {
+                                let o2 = o.clone();
+                                view! { <option value=o>{o2}</option> }
+                            }).collect::<Vec<_>>()}
+                        </select>
+                    </label> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <p class="muted">"共 " {move || shown.get().len()} " 条 / 原始 " {move || raw.get().len()}
+               " 条（全量筛选排序，名称可点进详情，横向滚动冻结前两列）"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>
+                    {move || columns.get().iter().enumerate().map(|(i, c)| {
+                        let name = c.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else { "" };
+                        let sortable = SORT_COLS.iter().any(|(_, ci)| *ci == i);
+                        let marker = if sortable && sort_idx.get() == i {
+                            if sort_desc.get() { " ↓" } else { " ↑" }
+                        } else { "" };
+                        view! { <th class=cls>
+                            {if sortable {
+                                view! { <button class="th-sort" on:click=move |_| on_header_sort(i)>{name}{marker}</button> }.into_any()
+                            } else {
+                                view! { <span>{name}</span> }.into_any()
+                            }}
+                        </th> }
+                    }).collect::<Vec<_>>()}
+                </tr>
+                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    let ctx2 = ctx;
+                    view! { <tr>
+                        {row.into_iter().enumerate().map(|(i, v)| {
+                            let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else if i == DETAIL_COL { "detail-col" } else { "" };
+                            if i == NAME_COL || i == DETAIL_COL {
+                                let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
+                                let c = code.clone();
+                                let is_detail = i == DETAIL_COL;
+                                view! { <td class=cls><button class="name-link" on:click=move |_| {
+                                    if is_detail {
+                                        // W225：详情列新开标签直达个股完整明细
+                                        if let Some(w) = web_sys::window() {
+                                            let url = format!("/?stock={}", urlencode(&c));
+                                            let _ = w.open_with_url_and_target(&url, "_blank");
+                                        }
+                                    } else if let Some(cx) = ctx2 {
+                                        cx.goto_stock.set(c.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }>{label}</button></td> }.into_any()
+                            } else {
+                                view! { <td class=cls>{cell_text(&v)}</td> }.into_any()
+                            }
+                        }).collect::<Vec<_>>()}
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            // Web原则：分页控件 + 统计摘要
+            <div class="table-pager">
+                <button on:click=move |_| set_page.set(page.get().saturating_sub(1))>"← 上一页"</button>
+                <span>"第 " {move || page.get() + 1} " / " {move || (shown.get().len() + page_size - 1) / page_size} " 页（每页 " {page_size} " 条）"</span>
+                <button on:click=move |_| {
+                    let maxp = (shown.get().len() + page_size - 1) / page_size;
+                    if page.get() + 1 < maxp { set_page.set(page.get() + 1); }
+                }>"下一页 →"</button>
+            </div>
+            <div class="table-stats">
+                {move || {
+                    let rows = shown.get();
+                    if rows.is_empty() { return view! { <span></span> }.into_any(); }
+                    let avg = |ci: usize| -> String {
+                        let vals: Vec<f64> = rows.iter().filter_map(|r| r.get(ci).and_then(cell_num)).collect();
+                        if vals.is_empty() { "—".to_string() }
+                        else { format!("{:.2}", vals.iter().sum::<f64>() / vals.len() as f64) }
+                    };
+                    view! { <p class="muted">
+                        "统计（当前筛选 " {rows.len()} " 条）："
+                        " 评分均值 " {avg(5)} "  回撤均值 " {avg(24)}
+                        "  PB均值 " {avg(13)} "  PE均值 " {avg(14)} "  股息率均值 " {avg(15)}
+                    </p> }.into_any()
+                }}
+            </div>
+        </section>
+        <TaskPanel/>
+    }
+}
+
+// W231：报告分析 sheet 通用只读表格（{columns,rows} → 冻结表头 grid）。
+// 用于扫描报告详情的「各大指数研判/行业板块研判/六门闩诊断」三个区块，
+// 数据来自生产 Excel 报告同源 sheet，口径与用户下载的 xlsx 完全一致。
+#[component]
+fn AnalysisSheetTable(columns: Vec<String>, rows: Vec<Vec<Value>>) -> impl IntoView {
+    view! {
+        <div class="table-wrap">
+        <table class="grid">
+            <tr>{columns.iter().map(|c| view! { <th>{c.clone()}</th> }).collect::<Vec<_>>()}</tr>
+            {rows.into_iter().map(|row| view! { <tr>
+                {row.into_iter().map(|v| view! { <td>{vstr(&v)}</td> }).collect::<Vec<_>>()}
+            </tr> }.into_any()).collect::<Vec<_>>()}
+        </table>
+        </div>
+    }
+}
+
+/// W231：把 API 返回的 {columns,rows}（值为任意 JSON）转成组件入参。
+fn sheet_parts(t: Option<&Value>) -> (Vec<String>, Vec<Vec<Value>>) {
+    let cols = t.and_then(|x| x.get("columns")).and_then(|v| v.as_array())
+        .map(|a| a.iter().map(vstr).collect()).unwrap_or_default();
+    let rows = t.and_then(|x| x.get("rows")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|r| r.as_array().cloned()).collect()).unwrap_or_default();
+    (cols, rows)
+}
+
+// W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）。
+// 从 URL ?scan_job=ID 直达；展示该 job 的完整结果表（名称可跳个股明细）+ Excel 下载。
+#[component]
+fn ScanDetailView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (job_id, set_job_id) = signal::<i64>(0);
+    let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
+    let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    // W222：详情页同样支持全量筛选 / 排序 / 统计（与主扫描表口径一致）
+    let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (keyword, set_keyword) = signal::<String>(String::new());
+    let (sels, set_sels) = signal::<Vec<Option<String>>>(vec![None; FILTER_COLS.len()]);
+    let (sort_idx, set_sort_idx) = signal::<usize>(0);
+    let (sort_desc, set_sort_desc) = signal::<bool>(true);
+    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
+    // W231：报告分析 sheet（各大指数/行业板块/强相关个股/六门闩诊断）
+    let (rctx, set_rctx) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (loading, set_loading) = signal(false);
+    let (page, set_page) = signal::<usize>(0);
+    let page_size: usize = 100;
+
+    let load_job = move |jid: i64| {
+        if jid <= 0 { return; }
+        set_loading.set(true);
+        set_err.set(None);
+        set_rctx.set(None);
+        // W231：并行拉取报告分析 sheet（板块分析页）
+        {
+            let url = format!("/api/scan/report-context?job_id={}", jid);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = fetch_json(&url).await {
+                    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_rctx.set(Some(v));
+                    }
+                }
+            });
+        }
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/scan/table?job_id={}&n=3000", jid);
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    set_columns.set(arr_of(&v, "columns"));
+                    set_rows.set(arr_of(&v, "rows").into_iter()
+                        .filter_map(|r| r.as_array().cloned()).collect());
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+            set_loading.set(false);
+        });
+    };
+    let load_job_btn = { let f = load_job; move |_| f(job_id.get()) };
+
+    // 全量筛选 + 排序（跨页生效，空值恒末尾）
+    let recompute = move || {
+        let kw = keyword.get().trim().to_lowercase();
+        let selections = sels.get();
+        let mut out: Vec<Vec<Value>> = rows.get().into_iter().filter(|row| {
+            if !kw.is_empty() {
+                let hay = format!("{} {} {}",
+                    row.get(NAME_COL).map(cell_text).unwrap_or_default(),
+                    row.get(CODE_COL).map(cell_text).unwrap_or_default(),
+                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                if !hay.contains(&kw) { return false; }
+            }
+            for (k, &ci) in FILTER_COLS.iter().enumerate() {
+                if let Some(s) = selections.get(k).and_then(|x| x.as_ref()) {
+                    if s != "全部" && row.get(ci).map(cell_text).unwrap_or_default() != *s { return false; }
+                }
+            }
+            true
+        }).collect();
+        let si = SORT_COLS[sort_idx.get()].1;
+        let desc = sort_desc.get();
+        let numeric = matches!(si, 0 | 5 | 10 | 13 | 14 | 15 | 24);
+        out.sort_by(|a, b| {
+            let va = a.get(si).cloned().unwrap_or(Value::Null);
+            let vb = b.get(si).cloned().unwrap_or(Value::Null);
+            let ka = if numeric { cell_num(&va) } else { None };
+            let kb = if numeric { cell_num(&vb) } else { None };
+            let ord = if numeric {
+                match (ka, kb) {
+                    (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                }
+            } else {
+                let sa = cell_text(&va); let sb = cell_text(&vb);
+                let ea = sa.is_empty() || sa == "-";
+                let eb = sb.is_empty() || sb == "-";
+                match (ea, eb) {
+                    (true, true) => std::cmp::Ordering::Equal,
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    (false, false) => sa.cmp(&sb),
+                }
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+        set_shown.set(out);
+        set_page.set(0);
+    };
+    { let r = recompute.clone(); create_effect(move |_| { let _ = rows.get(); r(); }); }
+    let on_keyword = move |ev: leptos::ev::Event| {
+        set_keyword.set(event_target_value(&ev));
+        recompute();
+    };
+    let on_sort = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        if let Some(i) = SORT_COLS.iter().position(|(n, _)| *n == v) { set_sort_idx.set(i); }
+        recompute();
+    };
+    let toggle_desc = move |_| { set_sort_desc.set(!sort_desc.get()); recompute(); };
+    let clear_filters = move |_| {
+        set_keyword.set(String::new());
+        set_sels.set(vec![None; FILTER_COLS.len()]);
+        recompute();
+    };
+    let on_header_sort = move |col: usize| {
+        if let Some(i) = SORT_COLS.iter().position(|(_, ci)| *ci == col) {
+            if sort_idx.get() == i { set_sort_desc.set(!sort_desc.get()); }
+            else { set_sort_idx.set(i); set_sort_desc.set(true); }
+            recompute();
+        }
+    };
+
+    // 从 AppCtx 读 URL 传入的 job_id，自动加载
+    {
+        let jid = ctx.map(|x| x.scan_job_id).unwrap_or_else(|| RwSignal::new(0));
+        create_effect(move |_| {
+            let id = jid.get();
+            if id > 0 { set_job_id.set(id); load_job(id); }
+        });
+    }
+    // jobs + 报告列表
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/scan/jobs?limit=20").await { set_jobs.set(arr_of(&v, "items")); }
+        if let Ok(v) = fetch_json("/api/scan/reports").await { set_reports.set(arr_of(&v, "items")); }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"📄 扫描任务详情（独立页）"</h2>
+            <p class="muted">"对齐原版 ?scan_job=ID 详情页：单个任务的结果大表 + Excel 下载。分页展示，名称可点进个股完整明细。"</p>
+            <div class="filter-bar">
+                <label>"选择任务" <select on:change=move |ev: leptos::ev::Event| {
+                    let v = event_target_value(&ev);
+                    if let Ok(id) = v.parse::<i64>() { set_job_id.set(id); load_job(id); }
+                }>
+                    <option value="0">"-- 请选择 --"</option>
+                    {move || jobs.get().into_iter().map(|j| {
+                        let id = jf64(&j, "id") as i64;
+                        let label = format!("job#{} · {} · {} · 成功{}/失败{}",
+                            id, jstr(&j, "trade_date"), jstr(&j, "scan_type"),
+                            jf64(&j, "n_ok") as i64, jf64(&j, "n_fail") as i64);
+                        view! { <option value=id.to_string()>{label}</option> }
+                    }).collect::<Vec<_>>()}
+                </select></label>
+                <input type="number" placeholder="或直接输入 job_id" prop:value=job_id
+                    on:input=move |ev| set_job_id.set(event_target_value(&ev).parse().unwrap_or(0)) />
+                <button class="primary" on:click=load_job_btn>"加载结果"</button>
+            </div>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+            // Excel 下载（匹配该 job 的落盘报告）
+            {move || {
+                let jid = job_id.get();
+                let matched: Vec<Value> = reports.get().into_iter().filter(|r| jf64(r, "job_id") as i64 == jid).collect();
+                if matched.is_empty() { return view! { <span></span> }.into_any(); }
+                view! { <div class="filter-bar">
+                    <strong>"Excel 报告："</strong>
+                    {matched.into_iter().map(|r| {
+                        let url = jstr(&r, "url");
+                        let name = jstr(&r, "name");
+                        view! { <a href=url download>{name}</a> }
+                    }).collect::<Vec<_>>()}
+                </div> }.into_any()
+            }}
+            // W231：板块分析页（对齐原版 ?scan_job 结果表上方三区块，Excel 同源）
+            {move || {
+                let rc = match rctx.get() { Some(v) => v, None => return view! { <span></span> }.into_any() };
+                let rname = jstr(&rc, "report");
+                let (ic, ir) = sheet_parts(rc.get("indexes"));
+                let (sc, sr) = sheet_parts(rc.get("sectors"));
+                let (dc, dr) = sheet_parts(rc.get("diag"));
+                let (rc2, rs2) = sheet_parts(rc.get("related"));
+                let (ic2, ir2, sc2, sr2, dc2, dr2, rc3, rs3) =
+                    (ic.clone(), ir.clone(), sc.clone(), sr.clone(), dc.clone(), dr.clone(), rc2.clone(), rs2.clone());
+                view! { <div class="report-analysis">
+                    <p class="muted">{format!("板块分析（与下载报告 {} 同源；各大指数 / 行业板块 / 六门闩诊断）", rname)}</p>
+                    <details open>
+                        <summary>{format!("📊 各大指数研判（{}）", ir.len())}</summary>
+                        <AnalysisSheetTable columns=ic2 rows=ir2 />
+                    </details>
+                    <details>
+                        <summary>{format!("🏭 行业板块研判（{} 板块 · {} 强相关个股）", sr.len(), rs3.len())}</summary>
+                        <AnalysisSheetTable columns=sc2 rows=sr2 />
+                        <details><summary>{format!("展开 {} 条板块强相关个股明细", rs3.len())}</summary>
+                            <AnalysisSheetTable columns=rc3.clone() rows=rs3.clone() />
+                        </details>
+                    </details>
+                    <details>
+                        <summary>"🔍 为什么没有三振？六门闩诊断"</summary>
+                        <AnalysisSheetTable columns=dc2 rows=dr2 />
+                    </details>
+                </div> }.into_any()
+            }}
+            <div class="filter-bar">
+                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <label>"排序"</label>
+                <select on:change=on_sort>
+                    {SORT_COLS.iter().map(|(n, _)| {
+                        let name = n.to_string();
+                        let val = name.clone();
+                        view! { <option value=val>{name}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <button on:click=toggle_desc>{move || if sort_desc.get() { "降序↓".to_string() } else { "升序↑".to_string() }}</button>
+                <button on:click=clear_filters>"清除筛选"</button>
+            </div>
+            <div class="filter-bar col-filters">
+                {move || FILTER_COLS.iter().enumerate().map(|(k, &ci)| {
+                    let col_name = columns.get().get(ci).and_then(|c| c.get("name")).and_then(|v| v.as_str())
+                        .unwrap_or("列").to_string();
+                    let mut opts: Vec<String> = rows.get().iter().filter_map(|r| r.get(ci))
+                        .map(cell_text).filter(|s| !s.is_empty() && s != "-").collect();
+                    opts.sort(); opts.dedup();
+                    let cur = sels.get().get(k).cloned().flatten().unwrap_or_else(|| "全部".to_string());
+                    view! { <label class="col-filter">
+                        <span>{col_name}</span>
+                        <select prop:value=cur on:change={
+                            let k = k;
+                            move |ev: leptos::ev::Event| {
+                                let v = event_target_value(&ev);
+                                let mut s = sels.get();
+                                if s.len() != FILTER_COLS.len() { s = vec![None; FILTER_COLS.len()]; }
+                                s[k] = if v == "全部" { None } else { Some(v) };
+                                set_sels.set(s);
+                                recompute();
+                            }
+                        }>
+                            <option value="全部">"全部"</option>
+                            {opts.into_iter().map(|o| {
+                                let o2 = o.clone();
+                                view! { <option value=o>{o2}</option> }
+                            }).collect::<Vec<_>>()}
+                        </select>
+                    </label> }
+                }).collect::<Vec<_>>()}
+            </div>
+            <p class="muted">"共 " {move || shown.get().len()} " 条 / 原始 " {move || rows.get().len()} " 条结果"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>{move || columns.get().iter().enumerate().map(|(i, c)| {
+                    let name = jstr(c, "name");
+                    let sortable = SORT_COLS.iter().any(|(_, ci)| *ci == i);
+                    let marker = if sortable && sort_idx.get() == i {
+                        if sort_desc.get() { " ↓" } else { " ↑" }
+                    } else { "" };
+                    if sortable {
+                        view! { <th><button class="th-sort" on:click=move |_| on_header_sort(i)>{name}{marker}</button></th> }.into_any()
+                    } else {
+                        view! { <th>{name}</th> }.into_any()
+                    }
+                }).collect::<Vec<_>>()}</tr>
+                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    view! { <tr>{row.into_iter().enumerate().map(|(i, v)| {
+                        if i == NAME_COL || i == DETAIL_COL {
+                            let c = code.clone();
+                            let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
+                            let is_detail = i == DETAIL_COL;
+                            view! { <td><button class="name-link" on:click=move |_| {
+                                if is_detail {
+                                    if let Some(w) = web_sys::window() {
+                                        let url = format!("/?stock={}", urlencode(&c));
+                                        let _ = w.open_with_url_and_target(&url, "_blank");
+                                    }
+                                } else if let Some(cx) = ctx {
+                                    cx.goto_stock.set(c.clone());
+                                    cx.set_tab.set(Tab::StockDetail);
+                                }
+                            }>{label}</button></td> }.into_any()
+                        } else {
+                            view! { <td>{cell_text(&v)}</td> }.into_any()
+                        }
+                    }).collect::<Vec<_>>()}</tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            <div class="table-pager">
+                <button on:click=move |_| set_page.set(page.get().saturating_sub(1))>"← 上一页"</button>
+                <span>"第 " {move || page.get() + 1} " / " {move || (shown.get().len() + page_size - 1) / page_size} " 页（每页 " {page_size} " 条）"</span>
+                <button on:click=move |_| {
+                    let maxp = (shown.get().len() + page_size - 1) / page_size;
+                    if page.get() + 1 < maxp { set_page.set(page.get() + 1); }
+                }>"下一页 →"</button>
+            </div>
+            <div class="table-stats">
+                {move || {
+                    let data = shown.get();
+                    if data.is_empty() { return view! { <span></span> }.into_any(); }
+                    let avg = |ci: usize| -> String {
+                        let vals: Vec<f64> = data.iter().filter_map(|r| r.get(ci).and_then(cell_num)).collect();
+                        if vals.is_empty() { "—".to_string() }
+                        else { format!("{:.2}", vals.iter().sum::<f64>() / vals.len() as f64) }
+                    };
+                    view! { <p class="muted">
+                        "统计（当前筛选 " {data.len()} " 条）："
+                        " 评分均值 " {avg(5)} "  回撤均值 " {avg(24)}
+                        "  PB均值 " {avg(13)} "  PE均值 " {avg(14)} "  股息率均值 " {avg(15)}
+                    </p> }.into_any()
+                }}
+            </div>
+        </section>
+    }
+}
+
+#[component]
+fn TaskPanel() -> impl IntoView {
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (scan_jobs, set_scan_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (msg, set_msg) = signal::<String>(String::new());
+    let (write_on, set_write_on) = signal::<bool>(false);
+    let (busy, set_busy) = signal::<bool>(false); // 防止重复点击启动
+
+    let load_tasks = move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json("/api/task/list?limit=20").await {
+                set_tasks.set(arr_of(&v, "items"));
+            }
+            if let Ok(v) = fetch_json("/api/scan/jobs?limit=15").await {
+                set_scan_jobs.set(arr_of(&v, "items"));
+            }
+        });
+    };
+    // 探测写开关（health）
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/health").await {
+            set_write_on.set(v.get("write_enabled").and_then(|x| x.as_bool()).unwrap_or(false));
+        }
+    });
+    // 自动轮询台账（每 3 秒），实时刷新任务进度（零新增依赖：web_sys set_interval）
+    let poller = load_tasks.clone();
+    let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || poller())
+        as Box<dyn FnMut()>);
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(
+            cb.as_ref().unchecked_ref(), 3_000);
+    }
+    cb.forget();
+
+    let launch = move |kind: String| {
+        if busy.get() { return; } // 防重复点击
+        let k = kind.clone();
+        set_busy.set(true);
+        set_msg.set("启动中…".to_string());
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"kind": k});
+            match fetch_post("/api/task/start", &body).await {
+                Ok(v) => {
+                    let tid = jstr(&v, "task_id");
+                    set_msg.set(format!("已启动任务 {} —— 请勿重复点击，进度见下方台账（每 3 秒自动刷新）", tid));
+                    load_tasks();
+                }
+                Err(e) => set_msg.set(format!("启动失败: {}", e)),
+            }
+            set_busy.set(false);
+        });
+    };
+    let stop = move |tid: String| {
+        set_msg.set(format!("终止 {} …", tid));
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"task_id": tid});
+            match fetch_post("/api/task/stop", &body).await {
+                Ok(_) => { set_msg.set("已发送终止".to_string()); load_tasks(); }
+                Err(e) => set_msg.set(format!("终止失败: {}", e)),
+            }
+        });
+    };
+
+    load_tasks();
+
+    view! {
+        <section class="card">
+            <h2>"后台任务编排"</h2>
+            <p class="muted">
+                {move || if write_on.get() { "写操作已启用（MYSTERY_WRITE_ENABLED=1）" }
+                    else { "写操作未启用：启动/终止按钮将在服务端返回 403（默认只读保护）" }}
+            </p>
+            <p class="muted">
+                {move || {
+                    let n = tasks.get().iter().filter(|t| jstr(t, "status") == "running").count();
+                    if n > 0 { format!("⚠️ 有 {} 个任务正在运行（并发扫描互斥，请勿重复启动）", n) }
+                    else { "当前无运行中任务".to_string() }
+                }}
+            </p>
+            <div class="chip-list">
+                <button
+                    prop:disabled=move || busy.get() || tasks.get().iter().any(|t| jstr(t, "status") == "running")
+                    on:click=move |_| launch("market".to_string())>"🚀 后台扫描全部股票"</button>
+                <button
+                    prop:disabled=move || busy.get() || tasks.get().iter().any(|t| jstr(t, "status") == "running")
+                    on:click=move |_| launch("watchlist".to_string())>"🚀 后台扫描自选股"</button>
+                <button on:click=move |_| load_tasks()>"🔄 刷新台账"</button>
+            </div>
+            {move || if msg.get().is_empty() { None }
+                else { Some(view! { <p class="muted">{msg.get()}</p> })}}
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>任务ID</th><th>标签</th><th>状态</th><th>进度</th><th>结果数</th><th>更新</th><th>操作</th></tr>
+                {move || tasks.get().into_iter().map(|t| {
+                    let id = jstr(&t, "id");
+                    let st = jstr(&t, "status");
+                    let running = st == "running";
+                    let stop_id = id.clone();
+                    view! { <tr>
+                        <td>{id}</td>
+                        <td>{jstr(&t, "label")}</td>
+                        <td>{st.clone()}</td>
+                        <td>{format!("{}/{}", jf64(&t, "done") as i64, jf64(&t, "total") as i64)}</td>
+                        <td>{jf64(&t, "n_results") as i64}</td>
+                        <td>{jstr(&t, "updated_at")}</td>
+                        <td>{if running {
+                            view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
+                        } else {
+                            view! { <span class="muted">"—"</span> }.into_any()
+                        }}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            // W221：扫描任务台账（每次扫描一行，详情新标签独立打开）
+            <h3>"扫描任务台账（详情单独打开）"</h3>
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>任务</th><th>交易日</th><th>类型</th><th>范围</th><th>成功</th><th>失败</th><th>耗时(s)</th><th>启动</th><th>操作</th></tr>
+                {move || scan_jobs.get().into_iter().map(|j| {
+                    let id = jf64(&j, "id") as i64;
+                    let jid2 = id;
+                    view! { <tr>
+                        <td>{"job#"}{id}</td>
+                        <td>{jstr(&j, "trade_date")}</td>
+                        <td>{jstr(&j, "scan_type")}</td>
+                        <td>{jstr(&j, "scope")}</td>
+                        <td>{jf64(&j, "n_ok") as i64}</td>
+                        <td>{jf64(&j, "n_fail") as i64}</td>
+                        <td>{format!("{:.1}", jf64(&j, "duration_sec"))}</td>
+                        <td>{jstr(&j, "started_at")}</td>
+                        <td><button class="name-link" on:click=move |_| {
+                            if let Some(w) = web_sys::window() {
+                                let url = format!("/?scan_job={}", jid2);
+                                let _ = w.open_with_url_and_target(&url, "_blank");
+                            }
+                        }>"查看详情↗"</button></td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+        </section>
+    }
+}
+
+
+fn load_table(job_id: i64, sig: String,
+    set_columns: WriteSignal<Vec<Value>>, set_raw: WriteSignal<Vec<Vec<Value>>>,
+    set_err: WriteSignal<Option<String>>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let url = format!("/api/scan/table?job_id={}&signal={}&n=3000", job_id, urlencode(&sig));
+        match fetch_json(&url).await {
+            Ok(v) => {
+                set_columns.set(arr_of(&v, "columns"));
+                let rows = arr_of(&v, "rows").into_iter()
+                    .filter_map(|r| r.as_array().cloned()).collect();
+                set_raw.set(rows);
+                set_err.set(None);
+            }
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+}
+
+// ===========================================================================
+// P1-a：真三振池（对齐原版 view_true_resonance，最近一次扫描 true_resonance）
+// ===========================================================================
+#[component]
+fn ResonanceView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    let (job, set_job) = signal::<i64>(0);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let jid = match fetch_json("/api/scan/jobs?n=1").await {
+            Ok(v) => arr_of(&v, "items").first()
+                .and_then(|x| x.get("id")).and_then(|x| x.as_f64()).unwrap_or(0.0) as i64,
+            Err(e) => { set_err.set(Some(e)); 0 }
+        };
+        if jid <= 0 { return; }
+        set_job.set(jid);
+        let url = format!("/api/scan/table?job_id={}&signal=true_resonance&n=3000", jid);
+        match fetch_json(&url).await {
+            Ok(v) => set_rows.set(arr_of(&v, "rows").into_iter().filter_map(|r| r.as_array().cloned()).collect()),
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"真三振池（最近一次全市场扫描）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"来自 scan job #" {job} " · 共 " {move || rows.get().len()} " 只真三振（六门闩全过；点名称进详情）"</p>
+            <p class="muted">"快捷筛选见「全市场扫描」页：除大盘外全满足(W193) / 仅大盘不匹配(W99)"</p>
+            <div class="table-wrap scan-table-wrap">
+            <table class="grid scan-grid">
+                <tr>
+                    <th class="pin pin-0">"序号"</th><th class="pin pin-1">"名称"</th>
+                    <th>"代码"</th><th>"评分"</th><th>"建议"</th><th>"日期"</th><th>"★三浪铁律"</th><th>"真三振"</th>
+                </tr>
+                {move || rows.get().into_iter().map(|row| {
+                    let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
+                    let ctx2 = ctx;
+                    let name = row.get(NAME_COL).map(cell_text).unwrap_or_default();
+                    let score = row.get(5).map(cell_text).unwrap_or_default();
+                    let advice = row.get(6).map(cell_text).unwrap_or_default();
+                    let date = row.get(25).map(cell_text).unwrap_or_default();
+                    let hard = row.get(11).map(cell_text).unwrap_or_default();
+                    let code_cell = code.clone();
+                    view! { <tr>
+                        <td class="pin pin-0">{cell_text(row.get(0).unwrap_or(&Value::Null))}</td>
+                        <td class="pin pin-1"><button class="name-link" on:click=move |_| {
+                            if let Some(cx) = ctx2 { cx.goto_stock.set(code.clone()); cx.set_tab.set(Tab::StockDetail); }
+                        }>{name}</button></td>
+                        <td>{code_cell}</td><td>{score}</td><td>{advice}</td><td>{date}</td><td>{hard}</td><td>"✅"</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            {move || if rows.get().is_empty() { Some(view! { <p class="muted">"最近一次扫描无真三振标的（可调宽共振口径后重扫）。"</p> }) } else { None }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-b：板块强度表（对齐原版 view_sector_strength，真实板块指数）
+// ===========================================================================
+#[component]
+fn SectorStrengthView() -> impl IntoView {
+    let ctx = use_context::<AppCtx>();
+    let (rows, set_rows) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_json("/api/sector/strength").await {
+            Ok(v) => { set_rows.set(arr_of(&v, "items")); set_err.set(None); }
+            Err(e) => set_err.set(Some(e)),
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"板块强度表（真实指数，非成分股抽样）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"共 " {move || rows.get().len()} " 个板块，按强度分降序（强度分 = 均线乖离 + 10日涨幅 + 量能）"</p>
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>"板块"</th><th>"代码"</th><th>"强度分"</th><th>"近5日%"</th><th>"近10日%"</th><th>"近20日%"</th><th>"钻取"</th></tr>
+                {move || rows.get().into_iter().map(|r| {
+                    let name = jstr(&r, "板块");
+                    let code = jstr(&r, "代码");
+                    let code2 = code.clone();
+                    let ctx2 = ctx;
+                    view! { <tr>
+                        <td>{name}</td>
+                        <td>{code}</td>
+                        <td class="num">{format!("{:.2}", r.get("强度分").and_then(|v| v.as_f64()).unwrap_or(0.0))}</td>
+                        <td class="num">{match r.get("近5日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td class="num">{match r.get("近10日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td class="num">{match r.get("近20日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td><button class="name-link" on:click=move |_| {
+                            if let Some(cx) = ctx2 { cx.goto_sector.set(code2.clone()); cx.set_tab.set(Tab::Sector); }
+                        }>"钻取↗"</button></td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：系统状态（对齐原版 view_system 只读信息块）
+// ===========================================================================
+#[component]
+fn SystemView() -> impl IntoView {
+    let (cfg, set_cfg) = signal::<Vec<(String, String)>>(Vec::new());
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    wasm_bindgen_futures::spawn_local(async move {
+        match fetch_json("/api/system/status").await {
+            Ok(v) => {
+                let obj = v.get("config").cloned().unwrap_or(Value::Null);
+                let mut pairs = Vec::new();
+                if let Some(m) = obj.as_object() {
+                    for (k, val) in m {
+                        let s = match val {
+                            Value::String(x) => x.clone(),
+                            Value::Array(a) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
+                            _ => val.to_string(),
+                        };
+                        pairs.push((k.clone(), s));
+                    }
+                }
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                set_cfg.set(pairs);
+            }
+            Err(e) => set_err.set(Some(e)),
+        }
+        if let Ok(v) = fetch_json("/api/task/list?limit=20").await {
+            set_tasks.set(arr_of(&v, "items"));
+        }
+    });
+
+    view! {
+        <section class="card">
+            <h2>"系统状态（只读）"</h2>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <h3>"运行配置"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"配置项"</th><th>"值"</th></tr>
+                {move || cfg.get().into_iter().map(|(k, v)| view! { <tr><td>{k}</td><td>{v}</td></tr> }).collect::<Vec<_>>()}
+            </table></div>
+            <h3>"任务台账（后台扫描 / 重建）"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"任务ID"</th><th>"标签"</th><th>"状态"</th><th>"进度"</th><th>"结果数"</th><th>"更新"</th></tr>
+                {move || tasks.get().into_iter().map(|t| view! { <tr>
+                    <td>{jstr(&t,"id")}</td><td>{jstr(&t,"label")}</td><td>{jstr(&t,"status")}</td>
+                    <td>{format!("{}/{}", jf64(&t,"done") as i64, jf64(&t,"total") as i64)}</td>
+                    <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
+        </section>
+        <ConfigPanelView/>
+    }
+}
+
+// ===========================================================================
+// W218：运行时配置覆盖层（对齐原版 system.py 四组表单 + yearline_view 参数页）
+// 字段元数据/默认值/生效值由原版单一来源驱动（/api/config/overview）；
+// 保存/还原写操作受 write_guard 保护，后端复用原版原子写并留备份。
+// ===========================================================================
+#[component]
+fn ConfigPanelView() -> impl IntoView {
+    let (ov, set_ov) = signal::<Value>(serde_json::json!({}));
+    let (edits, set_edits) = signal::<Value>(serde_json::json!({}));
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (busy, set_busy) = signal(false);
+
+    // 用 display 值初始化编辑态（深拷贝 value）。
+    let load = move || {
+        let set_ov2 = set_ov;
+        let set_edits2 = set_edits;
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/config/overview").await {
+                Ok(v) => {
+                    let data = v.get("data").cloned().unwrap_or(serde_json::json!({}));
+                    let mut e = serde_json::json!({});
+                    if let Some(m) = data.as_object() {
+                        for (g, gv) in m {
+                            let d = gv.get("display").cloned().unwrap_or(serde_json::json!({}));
+                            e[g] = d;
+                        }
+                    }
+                    set_edits2.set(e);
+                    set_ov2.set(data);
+                }
+                Err(err) => set_msg.set(Some((false, format!("读取配置失败：{}", err)))),
+            }
+        });
+    };
+    load();
+
+    // 更新某组某字段的编辑值。
+    let set_field = move |group: String, key: String, val: String| {
+        set_edits.update(|e| {
+            if e.get(group.clone()).is_none() { e[group.clone()] = serde_json::json!({}); }
+            e[group][key] = serde_json::Value::String(val);
+        });
+    };
+
+    let group_names = vec![
+        ("resonance", "⚙️ 三振共振口径（W74）"),
+        ("wave3", "🌊 三浪扫描参数（W76/W75）"),
+        ("candle", "🕯️ K线形态配置（W82）"),
+        ("sector", "🏭 行业板块关注（W85）"),
+        ("yearline", "📐 250日线主升浪参数（W178）"),
+        ("chan", "🧬 缠论结构与混合分开关（W230）"),
+    ];
+
+    let post_action = move |url: &str, body: Value, tip: String| {
+        let url = url.to_string();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(&url, &body).await {
+                Ok(_) => set_msg.set(Some((true, tip))),
+                Err(e) => set_msg.set(Some((false, format!("操作失败：{}", e)))),
+            }
+            set_busy.set(false);
+            // 重新拉取配置；load 闭包已在上方定义，这里内联重读
+            match fetch_json("/api/config/overview").await {
+                Ok(v) => {
+                    let data = v.get("data").cloned().unwrap_or(serde_json::json!({}));
+                    let mut e = serde_json::json!({});
+                    if let Some(m) = data.as_object() {
+                        for (g, gv) in m {
+                            e[g] = gv.get("display").cloned().unwrap_or(serde_json::json!({}));
+                        }
+                    }
+                    set_edits.set(e);
+                    set_ov.set(data);
+                }
+                Err(_) => {}
+            }
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⚙️ 运行时配置（网页可改 + 一键还原）"</h2>
+            <p class="muted">"下列参数由原版同一套配置驱动，保存后立即热生效（下次分析/扫描即用新口径）；「一键还原」恢复生产默认。所有写操作自动备份覆盖层。"</p>
+            {move || msg.get().map(|(ok, m)| view! { <p class=if ok {"ok"} else {"bad"}>{m}</p> })}
+            {move || if busy.get() { view! { <p class="muted">"处理中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+            {move || {
+              let ov_snap = ov.get();
+              group_names.iter().map(|(gkey, gtitle)| {
+                let gkey = (*gkey).to_string();
+                let gtitle = (*gtitle).to_string();
+                let gkey_s = gkey.clone();
+                let gkey_r = gkey.clone();
+                let ov_g = ov_snap.get(gkey.clone()).cloned().unwrap_or(serde_json::json!({}));
+                let exists = ov_g.get("exists").and_then(|b| b.as_bool()).unwrap_or(false);
+                let fields = ov_g.get("fields").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+                let display = ov_g.get("display").cloned().unwrap_or(serde_json::json!({}));
+                let defaults = ov_g.get("defaults").cloned().unwrap_or(serde_json::json!({}));
+                let set_field = set_field.clone();
+                let post_action = post_action.clone();
+
+                view! {
+                    <details class="cfg-group">
+                        <summary>
+                            {gtitle} " " {if exists { "✅ 已自定义" } else { "默认" }}
+                        </summary>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>"参数"</th><th>"当前生效"</th><th>"生产默认"</th></tr>
+                            {fields.iter().map(|f| {
+                                let key = f.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let label = f.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let cur = display.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                let def = defaults.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                view! { <tr><td>{label}</td><td>{cur}</td><td>{def}</td></tr> }
+                            }).collect::<Vec<_>>()}
+                        </table></div>
+                        <div class="cfg-form">
+                            {fields.iter().map(|f| {
+                                let key = f.get(0).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let label = f.get(1).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                let kind = f.get(2).and_then(|x| x.as_str()).unwrap_or("text").to_string();
+                                let extra = f.get(3).cloned().unwrap_or(serde_json::json!([]));
+                                let cur = display.get(&key).map(|v| v.as_str().unwrap_or(&v.to_string()).to_string()).unwrap_or_default();
+                                let gk = gkey_s.clone();
+                                let kk = key.clone();
+                                let init = cur.clone();
+                                let input = match kind.as_str() {
+                                    "select" => {
+                                        let opts = extra.as_array().cloned().unwrap_or_default();
+                                        view! { <select prop:value=init.clone() on:change=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            set_field(gk.clone(), kk.clone(), v);
+                                        }>
+                                            {opts.into_iter().map(|o| {
+                                                let val = o.as_str().unwrap_or("").to_string();
+                                                view! { <option value=val.clone()>{val.clone()}</option> }
+                                            }).collect::<Vec<_>>()}
+                                        </select> }.into_any()
+                                    },
+                                    "number" => {
+                                        let mn = extra.get(0).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                                        let mx = extra.get(1).and_then(|x| x.as_f64()).unwrap_or(100000.0);
+                                        let step = extra.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0);
+                                        view! { <input type="number" prop:value=init.clone() min=mn max=mx step=step on:input=move |ev| {
+                                            let v = event_target_value(&ev);
+                                            set_field(gk.clone(), kk.clone(), v);
+                                        } /> }.into_any()
+                                    },
+                                    _ => view! { <input type="text" prop:value=init.clone() on:input=move |ev| {
+                                        let v = event_target_value(&ev);
+                                        set_field(gk.clone(), kk.clone(), v);
+                                    } /> }.into_any(),
+                                };
+                                view! { <label class="cfg-field"><span>{label}</span>{input}</label> }
+                            }).collect::<Vec<_>>()}
+                        </div>
+                        <div class="cfg-actions">
+                            <button class="primary" disabled=move || busy.get() on:click=move |_| {
+                                let body = serde_json::json!({"group": gkey_s.clone(), "opts": edits.get().get(gkey_s.clone()).cloned().unwrap_or(serde_json::json!({}))});
+                                let tip = format!("已保存「{}」并热生效", gkey_s.clone());
+                                post_action("/api/config/save", body, tip);
+                            }>"💾 保存配置"</button>
+                            <button disabled=move || busy.get() on:click=move |_| {
+                                if !web_sys::window().and_then(|w| w.confirm_with_message("确认一键还原到生产默认？（当前配置会自动备份）").ok()).unwrap_or(false) { return; }
+                                let body = serde_json::json!({"group": gkey_r.clone()});
+                                let tip = format!("「{}」已还原到生产默认", gkey_r.clone());
+                                post_action("/api/config/reset", body, tip);
+                            }>"♻ 一键还原默认"</button>
+                        </div>
+                    </details>
+                }
+              }).collect::<Vec<_>>()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：观测条件（对齐原版 view_watch_rules_page，规则 CRUD + 详情）
+// W220：补齐新增/编辑/删除（多标的 + 条件编辑 + 启用/通知开关），复用原版口径。
+// ===========================================================================
+#[component]
+fn WatchRulesView() -> impl IntoView {
+    let (rules, set_rules) = signal::<Vec<Value>>(Vec::new());
+    let (active, set_active) = signal::<i64>(0);
+    let (detail, set_detail) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (msg, set_msg) = signal::<Option<String>>(None);
+    // W221：手动触发观测检测结果
+    let (check_res, set_check_res) = signal::<Option<(usize, usize)>>(None);
+    let (checking, set_checking) = signal(false);
+
+    // 表单字段（W220）
+    let (show_form, set_show_form) = signal(false);
+    let (edit_id, set_edit_id) = signal::<i64>(0); // 0=新增，>0=编辑
+    let (f_name, set_f_name) = signal(String::new());
+    let (f_logic, set_f_logic) = signal("AND".to_string());
+    let (f_reason, set_f_reason) = signal(String::new());
+    let (f_enabled, set_f_enabled) = signal(true);
+    let (f_notify, set_f_notify) = signal(true);
+    let (f_targets, set_f_targets) = signal(String::new());
+    let (f_conds, set_f_conds) = signal("[]".to_string());
+    // W222：观测条件多标的编辑器首字母联想（对齐原版 W158）
+    let (tgt_q, set_tgt_q) = signal(String::new());
+    let (tgt_items, set_tgt_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_tgt, set_show_tgt) = signal(false);
+    // W226：动态作用域（全部自选股 / 子目录），避免展示所有自选股票
+    let (scope, set_scope) = signal("explicit".to_string()); // explicit|all|board
+    let (boards, set_boards) = signal::<Vec<Value>>(Vec::new());
+    let (board_sel, set_board_sel) = signal(String::new());
+    let (dyn_count, set_dyn_count) = signal::<Option<usize>>(None);
+
+    let reload = move || {
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/watch/rules").await {
+                Ok(v) => { set_rules.set(arr_of(&v, "items")); set_err.set(None); }
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    reload();
+
+    // W226：加载已同步子目录列表（供 board 动态作用域下拉）
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(v) = fetch_json("/api/watch/boards").await {
+            if let Some(bs) = v.get("data").and_then(|d| d.get("boards")).and_then(|x| x.as_array()) {
+                set_boards.set(bs.clone());
+            }
+        }
+    });
+
+    // W226：动态作用域实时预览覆盖只数
+    let preview_dyn = move || {
+        let sc = scope.get();
+        let url = if sc == "all" {
+            "/api/watch/resolve?kind=all".to_string()
+        } else if sc == "board" {
+            format!("/api/watch/resolve?kind=board&name={}", urlencode(&board_sel.get()))
+        } else {
+            set_dyn_count.set(None);
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json(&url).await {
+                if let Some(n) = v.get("data").and_then(|d| d.get("count")).and_then(|x| x.as_u64()) {
+                    set_dyn_count.set(Some(n as usize));
+                }
+            }
+        });
+    };
+
+    let on_row = move |rid: i64| {
+        set_active.set(rid);
+        set_detail.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/watch/detail?id={}", rid);
+            if let Ok(v) = fetch_json(&url).await { set_detail.set(Some(v)); }
+        });
+    };
+
+    // 打开新增表单（清空字段）
+    let on_new = move |_| {
+        set_edit_id.set(0);
+        set_f_name.set(String::new());
+        set_f_logic.set("AND".to_string());
+        set_f_reason.set(String::new());
+        set_f_enabled.set(true);
+        set_f_notify.set(true);
+        set_f_targets.set(String::new());
+        set_f_conds.set("[]".to_string());
+        set_scope.set("explicit".to_string());
+        set_board_sel.set(String::new());
+        set_dyn_count.set(None);
+        set_msg.set(None);
+        set_show_form.set(true);
+    };
+
+    // W222：多标的编辑器首字母联想
+    let on_tgt_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_tgt_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_tgt_items.set(Vec::new());
+            set_show_tgt.set(false);
+            return;
+        }
+        set_show_tgt.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_tgt_items.set(arr_of(&res, "items"));
+            }
+        });
+    };
+
+    // W221：手动触发观测检测（对齐原版「运行观测检测」，会发飞书通知）
+    let on_check = move |_| {
+        set_checking.set(true);
+        set_check_res.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post("/api/watch/rule/check", &serde_json::json!({"notify": true})).await {
+                Ok(v) => {
+                    let n = v.get("data").and_then(|d| d.get("n_rules")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    let notified = v.get("data").and_then(|d| d.get("notified")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    set_check_res.set(Some((n, notified)));
+                }
+                Err(e) => set_msg.set(Some(format!("检测失败: {}", e))),
+            }
+            set_checking.set(false);
+        });
+    };
+
+    // 打开编辑表单（载入当前规则详情）
+    let on_edit = move |rid: i64| {
+        let d = detail.get().unwrap_or(Value::Null);
+        set_edit_id.set(rid);
+        set_f_name.set(jstr(&d, "name"));
+        set_f_logic.set(jstr(&d, "logic"));
+        set_f_reason.set(jstr(&d, "reason"));
+        set_f_enabled.set(jbool(&d, "enabled"));
+        set_f_notify.set(jbool(&d, "notify"));
+        let tgs_all = arr_of(&d, "targets");
+        // W226：若规则含动态标记，载入对应作用域，不把动态标记当普通标的塞进文本框
+        let dyn_t = tgs_all.iter().find(|t| {
+            let s = jstr(t, "symbol"); let sec = jstr(t, "sec_type");
+            sec == "all" || s == "ALL_WATCHLIST" || sec == "board" || s.starts_with("BOARD_DIR")
+        });
+        if let Some(t) = dyn_t {
+            let sec = jstr(t, "sec_type");
+            if sec == "board" || jstr(t, "symbol").starts_with("BOARD_DIR") {
+                set_scope.set("board".to_string());
+                set_board_sel.set(jstr(t, "name"));
+            } else {
+                set_scope.set("all".to_string());
+            }
+        } else {
+            set_scope.set("explicit".to_string());
+        }
+        let tgs = tgs_all.iter().filter(|t| {
+            let s = jstr(t, "symbol"); let sec = jstr(t, "sec_type");
+            !(sec == "all" || s == "ALL_WATCHLIST" || sec == "board" || s.starts_with("BOARD_DIR"))
+        }).map(|t| {
+            format!("{}|{}|{}", jstr(t, "symbol"), jstr(t, "name"), jstr(t, "sec_type"))
+        }).collect::<Vec<_>>().join("\n");
+        set_f_targets.set(tgs);
+        let cjs = serde_json::to_string(&arr_of(&d, "conditions")).unwrap_or_else(|_| "[]".to_string());
+        set_f_conds.set(cjs);
+        set_msg.set(None);
+        set_show_form.set(true);
+    };
+
+    // 删除规则
+    let on_delete = move |rid: i64| {
+        set_msg.set(None);
+        let body = serde_json::json!({ "id": rid });
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post("/api/watch/rule/delete", &body).await {
+                Ok(_) => {
+                    set_active.set(0);
+                    set_detail.set(None);
+                    set_msg.set(Some(format!("已删除规则 #{}", rid)));
+                    let v = fetch_json("/api/watch/rules").await;
+                    if let Ok(v) = v { set_rules.set(arr_of(&v, "items")); }
+                }
+                Err(e) => set_msg.set(Some(format!("删除失败: {}", e))),
+            }
+        });
+    };
+
+    // 保存规则（新增或更新）
+    let on_save = move |_| {
+        let name = f_name.get();
+        let logic = f_logic.get();
+        let reason = f_reason.get();
+        let enabled = f_enabled.get();
+        let notify = f_notify.get();
+        let targets_txt = f_targets.get();
+        let conds_txt = f_conds.get();
+        let rid = edit_id.get();
+        if name.trim().is_empty() {
+            set_msg.set(Some("请填写规则名称".to_string()));
+            return;
+        }
+        // W226：动态作用域——全部自选股 / 子目录只存一条标记，不展开股票列表
+        let sc = scope.get();
+        let targets: Vec<Value> = if sc == "all" {
+            vec![serde_json::json!({"symbol":"ALL_WATCHLIST","name":"全部自选股","sec_type":"all"})]
+        } else if sc == "board" {
+            let bn = board_sel.get();
+            if bn.trim().is_empty() {
+                set_msg.set(Some("请选择子目录".to_string()));
+                return;
+            }
+            vec![serde_json::json!({"symbol":"BOARD_DIR","name":bn,"sec_type":"board"})]
+        } else {
+            // 显式标的：每行 "代码|名称|类型"
+            targets_txt.lines().filter_map(|ln| {
+                let ln = ln.trim();
+                if ln.is_empty() { return None; }
+                let mut p = ln.splitn(3, '|');
+                let symbol = p.next().unwrap_or("").trim();
+                if symbol.is_empty() { return None; }
+                let nm = p.next().unwrap_or("").trim();
+                let st = p.next().unwrap_or("stock").trim();
+                Some(serde_json::json!({
+                    "symbol": symbol, "name": nm,
+                    "sec_type": if matches!(st, "stock"|"index"|"sector"|"etf") { st } else { "stock" }
+                }))
+            }).collect()
+        };
+        if targets.is_empty() {
+            set_msg.set(Some("请至少填写一个标的（每行一个：代码|名称|类型）".to_string()));
+            return;
+        }
+        // 条件：JSON 数组
+        let conds: Vec<Value> = serde_json::from_str(&conds_txt).unwrap_or_else(|_| Vec::new());
+        if conds.is_empty() {
+            set_msg.set(Some("请至少填写一个条件（JSON 数组）".to_string()));
+            return;
+        }
+        let mut body = serde_json::json!({
+            "name": name, "logic": logic, "reason": reason,
+            "enabled": enabled, "notify": notify,
+            "targets": targets, "conditions": conds,
+        });
+        if rid > 0 { body["id"] = serde_json::json!(rid); }
+        let url = if rid > 0 { "/api/watch/rule/update" } else { "/api/watch/rule/add" };
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(url, &body).await {
+                Ok(_) => {
+                    set_show_form.set(false);
+                    set_msg.set(Some(if rid > 0 { "规则已更新".to_string() } else { "规则已新增".to_string() }));
+                    let v = fetch_json("/api/watch/rules").await;
+                    if let Ok(v) = v { set_rules.set(arr_of(&v, "items")); }
+                }
+                Err(e) => set_msg.set(Some(format!("保存失败: {}", e))),
+            }
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"🎯 定制观测条件（与/或 + 飞书通知）"</h2>
+            <p class="muted">"支持均线/MACD/乖离多级别条件按 AND/OR 组合；条件成立时飞书通知，每日每规则首次成立通知一次。"</p>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            {move || msg.get().map(|m| view! { <p class="ok"> {m}</p> })}
+
+            <div class="wr-actions">
+                <button on:click=on_new class="primary">"➕ 新增规则"</button>
+                <button on:click=on_check>"🧪 运行观测检测（含飞书通知）"</button>
+                {move || if checking.get() { view! { <span class="muted">"检测中…"</span> }.into_any() } else { view! { <span></span> }.into_any() }}
+            </div>
+            {move || check_res.get().map(|(n, notified)| view! {
+                <p class="ok">"检测完成：" {n} " 条规则，本次通知 " {notified} " 条"</p>
+            })}
+
+            {move || if show_form.get() {
+                let title = if edit_id.get() > 0 { format!("编辑规则 #{}", edit_id.get()) } else { "新增规则".to_string() };
+                Some(view! { <div class="wr-form">
+                    <h3>{title}</h3>
+                    <div class="wr-row">
+                        <label>"规则名称" <input type="text" prop:value=f_name on:input=move |ev| set_f_name.set(event_target_value(&ev)) /></label>
+                        <label>"条件关系" <select prop:value=f_logic on:change=move |ev| set_f_logic.set(event_target_value(&ev))>
+                            <option value="AND">"AND"</option><option value="OR">"OR"</option>
+                        </select></label>
+                    </div>
+                    <label class="wr-label">"观测理由（随通知发出）" <textarea rows="2" prop:value=f_reason on:input=move |ev| set_f_reason.set(event_target_value(&ev))></textarea></label>
+                    <div class="wr-row">
+                        <label><input type="checkbox" prop:checked=f_enabled on:change=move |ev| set_f_enabled.set(event_target_checked(&ev)) /> "启用"</label>
+                        <label><input type="checkbox" prop:checked=f_notify on:change=move |ev| set_f_notify.set(event_target_checked(&ev)) /> "成立时飞书通知"</label>
+                    </div>
+                    <div class="wr-scope">
+                        <label>"作用范围 "
+                            <select prop:value=scope on:change=move |ev| {
+                                set_scope.set(event_target_value(&ev));
+                                preview_dyn();
+                            }>
+                                <option value="explicit">"指定标的"</option>
+                                <option value="all">"全部自选股（动态）"</option>
+                                <option value="board">"自选子目录（动态）"</option>
+                            </select>
+                        </label>
+                        {move || if scope.get() == "board" {
+                            Some(view! { <label>"子目录 "
+                                <select prop:value=board_sel on:change=move |ev| {
+                                    set_board_sel.set(event_target_value(&ev));
+                                    preview_dyn();
+                                }>
+                                    <option value="">"请选择"</option>
+                                    {boards.get().into_iter().map(|b| {
+                                        let bn = jstr(&b, "name");
+                                        let n = jf64(&b, "count") as i64;
+                                        view! { <option value=bn.clone()>{format!("{}（{}只）", bn, n)}</option> }
+                                    }).collect::<Vec<_>>()}
+                                </select>
+                            </label> })
+                        } else { None }}
+                        {move || if scope.get() != "explicit" {
+                            Some(view! { <span class="dyn-preview">"将覆盖 " {move || dyn_count.get().map(|n| format!("{}", n)).unwrap_or_else(|| "…".to_string())} " 只（随自选股/板块变化自动生效）"</span> })
+                        } else { None }}
+                    </div>
+                    {move || if scope.get() == "explicit" {
+                        Some(view! { <div class="search-box">
+                            <input type="text" placeholder="标的搜索：名称 / 代码 / 首字母，如 gzmt" prop:value=tgt_q
+                                on:input=on_tgt_input />
+                            {move || if show_tgt.get() && !tgt_items.get().is_empty() {
+                                Some(view! { <div class="suggest-list">
+                                    {tgt_items.get().into_iter().map(|s| {
+                                        let nm = jstr(&s, "name");
+                                        let cd = jstr(&s, "code");
+                                        let py = jstr(&s, "initials");
+                                        let label = format!("{}（{}） · {}", nm, cd, py);
+                                        view! { <button class="suggest-item" on:click=move |_| {
+                                            let cur = f_targets.get();
+                                            let line = format!("{}|{}|stock", market_code(&cd), nm);
+                                            let next = if cur.trim().is_empty() { line } else { format!("{}\n{}", cur, line) };
+                                            set_f_targets.set(next);
+                                            set_show_tgt.set(false);
+                                        }>{label}</button> }
+                                    }).collect::<Vec<_>>()}
+                                </div> })
+                            } else { None }}
+                        </div> })
+                    } else { None }}
+                    {move || if scope.get() == "explicit" {
+                        Some(view! { <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
+                            <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
+                        </label> })
+                    } else { None }}
+                    <label class="wr-label">"条件（JSON 数组；metric=ma/macd/bias，period=daily/weekly/30m/60m，op 按指标取值）"
+                        <textarea rows="5" prop:value=f_conds on:input=move |ev| set_f_conds.set(event_target_value(&ev))></textarea>
+                    </label>
+                    <p class="muted">"示例：" [{"metric":"macd","period":"daily","op":"golden","n":12,"n2":26,"signal":9,"note":"日线金叉"}]</p>
+                    <div class="wr-actions">
+                        <button on:click=on_save class="primary">"💾 保存规则"</button>
+                        <button on:click=move |_| set_show_form.set(false)>"取消"</button>
+                    </div>
+                </div> })
+            } else { None }}
+
+            <p class="muted">"共 " {move || rules.get().len()} " 条规则（点行查看详情）"</p>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"ID"</th><th>"名称"</th><th>"标的"</th><th>"逻辑"</th><th>"启用"</th><th>"通知"</th><th>"命中次数"</th><th>"最后命中"</th><th>"条件数"</th><th>"标的数"</th></tr>
+                {move || rules.get().into_iter().map(|r| {
+                    let rid = r.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                    let rid2 = rid;
+                    let scopes = arr_of(&r, "dynamic_scopes");
+                    let tgt_disp = if scopes.is_empty() {
+                        jstr(&r, "symbol")
+                    } else {
+                        scopes.iter().map(|s| {
+                            let label = jstr(s, "label");
+                            let n = jf64(s, "resolved") as i64;
+                            format!("{}（动态 {} 只）", label, n)
+                        }).collect::<Vec<_>>().join("、")
+                    };
+                    view! { <tr on:click=move |_| on_row(rid2)>
+                        <td>{rid}</td><td>{jstr(&r,"name")}</td><td>{tgt_disp}</td>
+                        <td>{jstr(&r,"logic")}</td>
+                        <td>{if jbool(&r,"enabled") {"✅"} else {"—"}}</td>
+                        <td>{if jbool(&r,"notify") {"✅"} else {"—"}}</td>
+                        <td>{jf64(&r,"hit_count") as i64}</td>
+                        <td>{jstr(&r,"last_hit_date")}</td>
+                        <td>{jf64(&r,"n_cond") as i64}</td><td>{jf64(&r,"n_target") as i64}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table></div>
+            {move || if active.get() > 0 {
+                let d = detail.get();
+                let conds = d.as_ref().map(|x| arr_of(x, "conditions")).unwrap_or_default();
+                let targets = d.as_ref().map(|x| arr_of(x, "targets")).unwrap_or_default();
+                let reason = d.as_ref().map(|x| jstr(x, "reason")).unwrap_or_default();
+                let scopes = d.as_ref().map(|x| arr_of(x, "dynamic_scopes")).unwrap_or_default();
+                let rid = active.get();
+                let rid_e = rid;
+                let rid_d = rid;
+                Some(view! { <div class="detail">
+                    <h3>"规则 #" {rid} " 详情"</h3>
+                    <div class="wr-actions">
+                        <button on:click=move |_| on_edit(rid_e) class="primary">"✏️ 编辑此规则"</button>
+                        <button on:click=move |_| on_delete(rid_d)>"🗑 删除此规则"</button>
+                    </div>
+                    <p><strong>"观测理由："</strong>{reason}</p>
+                    <p><strong>"条件 ("</strong>{conds.len()}<strong>")"</strong></p>
+                    <div class="table-wrap"><table class="grid">
+                        <tr><th>"指标"</th><th>"周期"</th><th>"N"</th><th>"算子"</th><th>"阈值"</th><th>"备注"</th></tr>
+                        {conds.into_iter().map(|c| view! { <tr>
+                            <td>{jstr(&c,"metric")}</td><td>{jstr(&c,"period")}</td>
+                            <td>{jf64(&c,"n") as i64}</td><td>{jstr(&c,"op")}</td>
+                            <td>{jf64(&c,"threshold")}</td><td>{jstr(&c,"note")}</td>
+                        </tr> }).collect::<Vec<_>>()}
+                    </table></div>
+                    {if scopes.is_empty() {
+                        view! { <>
+                            <p><strong>"标的 ("</strong>{targets.len()}<strong>")"</strong></p>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>"代码"</th><th>"名称"</th><th>"类型"</th></tr>
+                                {targets.into_iter().take(60).map(|t| view! { <tr>
+                                    <td>{jstr(&t,"symbol")}</td><td>{jstr(&t,"name")}</td><td>{jstr(&t,"sec_type")}</td>
+                                </tr> }).collect::<Vec<_>>()}
+                            </table></div>
+                        </> }.into_any()
+                    } else {
+                        view! { <>
+                            <p><strong>"动态作用域（不逐条罗列股票）"</strong></p>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>"类型"</th><th>"范围"</th><th>"当前覆盖"</th><th>"示例标的"</th></tr>
+                                {scopes.into_iter().map(|s| {
+                                    let syms = arr_of(&s, "symbols").into_iter()
+                                        .map(|x| vstr(&x)).collect::<Vec<_>>().join("、");
+                                    view! { <tr>
+                                        <td>{jstr(&s,"kind")}</td>
+                                        <td>{jstr(&s,"label")}</td>
+                                        <td>{jf64(&s,"resolved") as i64} " 只"</td>
+                                        <td>{syms}</td>
+                                    </tr> }
+                                }).collect::<Vec<_>>()}
+                            </table></div>
+                        </> }.into_any()
+                    }}
+                </div> })
+            } else { None }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-c：250 战法参数（对齐原版 view_yearline_page 参数展示 + W178 基准）
+// ===========================================================================
+#[component]
+fn YearlineView() -> impl IntoView {
+    // W178 回测基准默认参数（对齐 core.yearline_wave.DEFAULTS / PARAM_FIELDS）
+    let params: Vec<(String, String, String)> = vec![
+        ("平·平台整理天数".into(), "platform_days".into(), "60".into()),
+        ("粘·均线粘合阈值%".into(), "ma_converge_pct".into(), "3.0".into()),
+        ("翘·MA250斜率阈值%".into(), "ma250_slope_pct".into(), "2.0".into()),
+        ("穿·突破确认天数".into(), "breakout_days".into(), "5".into()),
+        ("踩·回踩容差%".into(), "pullback_tol_pct".into(), "2.0".into()),
+        ("涨·最小涨幅%".into(), "min_gain_pct".into(), "15.0".into()),
+        ("硬门槛数".into(), "hard_min".into(), "4".into()),
+        ("止损回撤%".into(), "stop_pct".into(), "8.0".into()),
+    ];
+    view! {
+        <section class="card">
+            <h2>"📐 250 日线主升浪战法参数"</h2>
+            <p class="muted">"平·粘·翘·穿·踩·涨 六要素定性观察口诀 + 硬门槛过滤；以下为生产默认基准（W178 回测口径）。"</p>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"参数"</th><th>"键"</th><th>"默认值"</th></tr>
+                {params.into_iter().map(|(label, key, val)| view! { <tr>
+                    <td>{label}</td><td>{key}</td><td>{val}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
+            <p class="muted">"ⓘ 参数覆盖层（resonance_override.json / MYSTERY_YL_* env）由 CLI 维护；网页只读展示，修改请走 `czsc-mi yearline-wave` 或配置覆盖层。"</p>
+            <p class="muted">"回测基准见 W178_250日线主升浪_回测报告.md；生产默认口径见 W178 交付说明。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P1-d：数据维护（八类重建 + 后台任务终止 + 统一台账）
+// 对齐原版 views/dataops.py；写操作走 /api/rebuild/start 与 /api/task/stop。
+// ===========================================================================
+#[component]
+fn DataOpsView() -> impl IntoView {
+    let (targets, set_targets) = signal::<Vec<Value>>(Vec::new());
+    let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
+    let (slow_sel, set_slow_sel) = signal(String::new());
+    let (days, set_days) = signal(String::from("365"));
+    let (skip_div, set_skip_div) = signal(true);
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (busy, set_busy) = signal(false);
+
+    let reload_tasks = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = fetch_json("/api/task/list?limit=30").await {
+                    set_tasks.set(arr_of(&v, "items"));
+                }
+            });
+        }
+    };
+
+    // W227：重建任务自动轮询（每 2 秒），实时刷新进度（对齐 SystemView 3 秒轮询口径）。
+    // 重建是长任务，无轮询则页面静止看不到进度；闭包 forget 常驻，页面卸载由浏览器回收。
+    {
+        let poller = reload_tasks.clone();
+        let cb = wasm_bindgen::closure::Closure::wrap(Box::new(move || poller())
+            as Box<dyn FnMut()>);
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(), 2_000);
+        }
+        cb.forget();
+    }
+
+    {
+        let reload0 = reload_tasks.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(v) = fetch_json("/api/rebuild/targets").await {
+                let items = arr_of(&v, "items");
+                if let Some(first) = items.iter().find(|x| jbool(x, "slow")) {
+                    set_slow_sel.set(jstr(first, "target"));
+                }
+                set_targets.set(items);
+            }
+            reload0();
+        });
+    }
+
+    let do_rebuild = move |target: String, d: Option<i64>, sd: bool| {
+        let tlabel = target.clone();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut body = serde_json::json!({"target": tlabel});
+            if let Some(x) = d { body["days"] = serde_json::json!(x); }
+            if sd { body["skip_dividend"] = serde_json::json!(true); }
+            let r = fetch_post("/api/rebuild/start", &body).await;
+            set_busy.set(false);
+            match r {
+                Ok(v) => {
+                    let tid = jstr(&v, "task_id");
+                    set_msg.set(Some((true, format!("已启动重建 {}（任务 {}）", jstr(&v, "label"), tid))));
+                }
+                Err(e) => set_msg.set(Some((false, format!("启动失败：{}", e)))),
+            }
+            reload_tasks();
+        });
+    };
+
+    let on_stop = move |tid: String| {
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"task_id": tid.clone()});
+            match fetch_post("/api/task/stop", &body).await {
+                Ok(_) => set_msg.set(Some((true, format!("已终止任务 {}", tid)))),
+                Err(e) => set_msg.set(Some((false, format!("终止失败：{}", e)))),
+            }
+            reload_tasks();
+        });
+    };
+
+    // 关键：所有数据读取放闭包内，才能随 signal 更新重新渲染（P1-d E2E 曾因一次性 get 全空）。
+    let do_rebuild_quick = do_rebuild.clone();
+    let do_rebuild_slow = do_rebuild.clone();
+
+    view! {
+        <section class="card">
+            <h2>"🛠️ 数据维护（全量重建 / 任务终止）"</h2>
+            <p class="muted">"每项以独立进程执行并写入任务台账，页面刷新/重启不影响；耗时项建议收盘后运行，进度见下方任务台账。"</p>
+            {move || msg.get().map(|(ok, m)| view! {
+                <p class=if ok { "ok-tip" } else { "bad" }>{m}</p>
+            })}
+            {move || if busy.get() { view! { <p class="muted">"正在提交…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+
+            <h3>"🔁 全量重建 · 快速项"</h3>
+            <div class="rebuild-grid">
+                {move || targets.get().into_iter().filter(|t| !jbool(t, "slow")).map(|t| {
+                    let label = jstr(&t, "label");
+                    let desc = jstr(&t, "desc");
+                    let c = jstr(&t, "target");
+                    let f = do_rebuild_quick.clone();
+                    view! { <div class="rebuild-cell">
+                        <div><strong>{label}</strong></div>
+                        <div class="muted">{desc}</div>
+                        <button on:click=move |_| f(c.clone(), None, false)>"重建"</button>
+                    </div> }
+                }).collect::<Vec<_>>()}
+            </div>
+
+            <h3>"⚠️ 全量重建 · 耗时项（建议收盘后）"</h3>
+            <div class="rebuild-slow">
+                <label>"目标 "</label>
+                <select on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    set_slow_sel.set(v);
+                }>
+                    {move || targets.get().into_iter().filter(|t| jbool(t, "slow")).map(|t| {
+                        let val = jstr(&t, "target");
+                        let lab = jstr(&t, "label");
+                        let v2 = val.clone();
+                        view! { <option value=val selected=move || slow_sel.get() == v2>{lab}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <label>" 重灌天数 "</label>
+                <input type="number" min="30" max="2000" value=days
+                    on:input=move |ev| set_days.set(event_target_value(&ev)) />
+                {move || if slow_sel.get() == "financial" {
+                    view! { <label><input type="checkbox" prop:checked=skip_div.get()
+                        on:change=move |ev| set_skip_div.set(event_target_checked(&ev)) /> "跳过逐票股息（快）"</label> }.into_any()
+                } else { view! { <span></span> }.into_any() }}
+                <button class="danger" on:click=move |_| {
+                    let sel = slow_sel.get();
+                    let is_fin = sel == "financial";
+                    let dd = if sel == "daily" || sel == "weekly" || sel == "monthly" {
+                        days.get().parse::<i64>().ok().filter(|d| (30..=2000).contains(d))
+                    } else { None };
+                    do_rebuild_slow(sel, dd, is_fin && skip_div.get());
+                }>"⚠️ 开始重建"</button>
+            </div>
+
+            <h3>"⏹ 后台任务管理"</h3>
+            {move || {
+                let running: Vec<Value> = tasks.get().into_iter().filter(|t| jstr(t, "status") == "running").collect();
+                if running.is_empty() {
+                    view! { <p class="muted">"当前无运行中的后台任务。"</p> }.into_any()
+                } else {
+                    view! { <div class="table-wrap"><table class="grid">
+                        <tr><th>"任务ID"</th><th>"标签"</th><th>"进度"</th><th>"阶段"</th><th>"操作"</th></tr>
+                        {running.into_iter().map(|r| {
+                            let tid = jstr(&r, "id");
+                            let tid2 = tid.clone();
+                            let f = on_stop.clone();
+                            view! { <tr>
+                                <td>{tid}</td><td>{jstr(&r, "label")}</td>
+                                <td>{task_progress(jf64(&r,"done"), jf64(&r,"total"))}</td>
+                                <td>{jstr(&r, "stage")}</td>
+                                <td><button class="danger" on:click=move |_| f(tid2.clone())>"🛑 终止"</button></td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
+                    </table></div> }.into_any()
+                }
+            }}
+
+            <h3>"任务台账（最近 30 条）"</h3>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"任务ID"</th><th>"标签"</th><th>"状态"</th><th>"进度"</th><th>"结果数"</th><th>"更新"</th></tr>
+                {move || tasks.get().into_iter().map(|t| view! { <tr>
+                    <td>{jstr(&t,"id")}</td><td>{jstr(&t,"label")}</td><td>{jstr(&t,"status")}</td>
+                    <td>{task_progress(jf64(&t,"done"), jf64(&t,"total"))}</td>
+                    <td>{jf64(&t,"n_results") as i64}</td><td>{jstr(&t,"updated_at")}</td>
+                </tr> }).collect::<Vec<_>>()}
+            </table></div>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P2-a：定时任务管理（对齐原版 services/cron_manager.py + Web 页）
+// 只读 list + 写操作 toggle/add/remove（受 MYSTERY_WRITE_ENABLED 保护）。
+// ===========================================================================
+#[component]
+fn CronView() -> impl IntoView {
+    let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (sch, set_sch) = signal(String::from("0 9 * * 1-5"));
+    let (cmd, set_cmd) = signal(String::new());
+    let (comment, set_comment) = signal(String::new());
+    let (busy, set_busy) = signal(false);
+
+    let reload = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_json("/api/cron/list").await {
+                    Ok(v) => set_jobs.set(arr_of(&v, "items")),
+                    Err(e) => set_msg.set(Some((false, format!("读取失败：{}", e)))),
+                }
+            });
+        }
+    };
+    let reload0 = reload.clone();
+    wasm_bindgen_futures::spawn_local(async move { reload0(); });
+
+    let post_op = move |url: &str, body: Value, tip: String| {
+        let url = url.to_string();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_post(&url, &body).await {
+                Ok(_) => set_msg.set(Some((true, tip))),
+                Err(e) => set_msg.set(Some((false, format!("操作失败：{}", e)))),
+            }
+            set_busy.set(false);
+            reload();
+        });
+    };
+
+    let on_toggle = {
+        let p = post_op.clone();
+        move |jid: String, en: bool| {
+            p("/api/cron/toggle",
+              serde_json::json!({"job_id": jid, "enabled": en}),
+              format!("已{}任务", if en { "启用" } else { "停用" }));
+        }
+    };
+    let on_remove = {
+        let p = post_op.clone();
+        move |jid: String| {
+            // 删除为不可撤销操作，前端二次确认
+            if !web_sys::window().and_then(|w| w.confirm_with_message("确认删除这条定时任务？").ok())
+                    .unwrap_or(false) { return; }
+            p("/api/cron/remove", serde_json::json!({"job_id": jid}), "已删除任务".to_string());
+        }
+    };
+    let on_add = move |_| {
+        let s = sch.get();
+        let c = cmd.get();
+        let m = comment.get();
+        if s.trim().is_empty() || c.trim().is_empty() {
+            set_msg.set(Some((false, "计划表达式与命令均不能为空".into())));
+            return;
+        }
+        post_op("/api/cron/add",
+                serde_json::json!({"schedule": s, "command": c, "comment": m}),
+                "已新增任务".to_string());
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⏰ 定时任务管理（用户 crontab）"</h2>
+            <p class="muted">"对齐原版 cron_manager：job_id 为整行 SHA1 前 12 位；启停用注释/取消注释，只改目标行；env 行不暴露为任务。"</p>
+            {move || msg.get().map(|(ok, m)| view! {
+                <p class=if ok { "ok-tip" } else { "bad" }>{m}</p>
+            })}
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"job_id"</th><th>"友好名"</th><th>"分类"</th><th>"计划"</th><th>"命令"</th><th>"启用"</th><th>"操作"</th></tr>
+                {move || jobs.get().into_iter().filter(|j| jstr(j,"kind") != "env").map(|j| {
+                    let jid = jstr(&j, "job_id");
+                    let jid_t = jid.clone();
+                    let jid_r = jid.clone();
+                    let en = jbool(&j, "enabled");
+                    let en_op = !en;
+                    let t = post_op.clone();
+                    let r = post_op.clone();
+                    view! { <tr>
+                        <td>{jid}</td>
+                        <td>{jstr(&j, "label")}</td>
+                        <td>{jstr(&j, "kind")}</td>
+                        <td>{jstr(&j, "schedule")}</td>
+                        <td class="cron-cmd">{jstr(&j, "command")}</td>
+                        <td>{if en { "✅" } else { "—" }}</td>
+                        <td class="cron-ops">
+                            <button on:click=move |_| t("/api/cron/toggle",
+                                serde_json::json!({"job_id": jid_t.clone(), "enabled": en_op}),
+                                format!("已{}任务", if en_op { "启用" } else { "停用" }))>
+                                {if en { "停用" } else { "启用" }}
+                            </button>
+                            <button class="danger" on:click=move |_| {
+                                if web_sys::window().and_then(|w| w.confirm_with_message("确认删除这条定时任务？").ok()).unwrap_or(false) {
+                                    r("/api/cron/remove", serde_json::json!({"job_id": jid_r.clone()}), "已删除任务".to_string());
+                                }
+                            }>"删除"</button>
+                        </td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table></div>
+            <p class="muted">"共 " {move || jobs.get().iter().filter(|j| jstr(j,"kind") != "env").count()} " 条任务（env 行已过滤）"</p>
+
+            <h3>"➕ 新增定时任务"</h3>
+            <div class="cron-add">
+                <label>"计划表达式 "</label>
+                <input type="text" value=sch on:input=move |ev| set_sch.set(event_target_value(&ev)) placeholder="0 9 * * 1-5 或 @daily" />
+                <label>" 命令 "</label>
+                <input type="text" value=cmd on:input=move |ev| set_cmd.set(event_target_value(&ev)) placeholder="/bin/bash /path/to/script.sh" />
+                <label>" 说明(可选) "</label>
+                <input type="text" value=comment on:input=move |ev| set_comment.set(event_target_value(&ev)) />
+                <button class="danger" on:click=on_add>"新增"</button>
+            </div>
+            <p class="muted">"⚠️ 写操作会真实修改当前用户 crontab；新增/删除不可自动回滚，请谨慎。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P2-b：自选股分级（W192）——自选股列表 + 级别设置（五档：持仓/P1/P2/P3/P9）
+// 读 /api/watchlist/items；写复用 CLI /api/watchlist/priority。
+// ===========================================================================
+#[component]
+fn WatchlistTierView() -> impl IntoView {
+    let (items, set_items) = signal::<Vec<Value>>(Vec::new());
+    let (sel, set_sel) = signal::<Vec<String>>(Vec::new());
+    let (level, set_level) = signal(String::from("1"));
+    let (msg, set_msg) = signal::<Option<(bool, String)>>(None);
+    let (filter, set_filter) = signal(String::from("all"));
+    // W226：自选股子目录（board）筛选
+    let (board_filter, set_board_filter) = signal(String::from("all"));
+    let (busy, set_busy) = signal(false);
+
+    let reload = {
+        move || {
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_json("/api/watchlist/items").await {
+                    Ok(v) => set_items.set(arr_of(&v, "items")),
+                    Err(e) => set_msg.set(Some((false, format!("读取失败：{}", e)))),
+                }
+            });
+        }
+    };
+    let reload0 = reload.clone();
+    wasm_bindgen_futures::spawn_local(async move { reload0(); });
+
+    let toggle_sel = move |code: String| {
+        let mut cur = sel.get();
+        if let Some(i) = cur.iter().position(|x| x == &code) { cur.remove(i); }
+        else { cur.push(code); }
+        set_sel.set(cur);
+    };
+    let on_apply = move |_| {
+        let codes = sel.get();
+        if codes.is_empty() {
+            set_msg.set(Some((false, "请先勾选股票".into())));
+            return;
+        }
+        let lv = level.get().parse::<i64>().unwrap_or(9);
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"priority": lv, "codes": codes});
+            let r = fetch_post("/api/watchlist/priority", &body).await;
+            set_busy.set(false);
+            match r {
+                Ok(_) => { set_msg.set(Some((true, format!("已应用级别 {} 到选中股票", lv)))); set_sel.set(Vec::new()); }
+                Err(e) => set_msg.set(Some((false, format!("设置失败：{}", e)))),
+            }
+            reload();
+        });
+    };
+
+    view! {
+        <section class="card">
+            <h2>"⭐ 自选股分级（W192 五档通知）"</h2>
+            <p class="muted">"持仓恒为最高挡；优先级 1/2/3 从高到低，9 为默认。盘中 MACD 通知按五档分组推送。"</p>
+            {move || msg.get().map(|(ok, m)| view! { <p class=if ok { "ok-tip" } else { "bad" }>{m}</p> })}
+            <div class="tier-filter">
+                {move || {
+                    let all = items.get();
+                    let f = filter.get();
+                    ["held", "P1", "P2", "P3", "P9"].iter().map(|t| {
+                        let tv = t.to_string();
+                        let cnt = all.iter().filter(|x| jstr(x, "tier") == *t).count();
+                        let sel_cls = if f == *t { "chip sel" } else { "chip" };
+                        view! { <button class=sel_cls on:click=move |_| set_filter.set(tv.clone())>{format!("{} {}", t, cnt)}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+                <button class=move || if filter.get() == "all" { "chip sel" } else { "chip" }
+                    on:click=move |_| set_filter.set("all".to_string())>"全部"</button>
+            </div>
+            <div class="tier-filter board-filter">
+                <span class="muted">"子目录："</span>
+                {move || {
+                    let all = items.get();
+                    let mut names: Vec<String> = Vec::new();
+                    for it in &all {
+                        if let Some(arr) = it.get("board").and_then(|x| x.as_array()) {
+                            for b in arr {
+                                let s = vstr(b);
+                                if !s.is_empty() && !names.contains(&s) { names.push(s); }
+                            }
+                        }
+                    }
+                    // (显示文案, 筛选值)：统一渲染，避免混合闭包类型
+                    let mut entries: Vec<(String, String)> = vec![("全部目录".to_string(), "all".to_string())];
+                    for bn in names {
+                        let cnt = all.iter().filter(|x| board_text(x).split('、').any(|s| s == bn)).count();
+                        entries.push((format!("{} {}", bn, cnt), bn));
+                    }
+                    let cur = board_filter.get();
+                    entries.into_iter().map(|(label, val)| {
+                        let cls = if cur == val { "chip sel" } else { "chip" };
+                        view! { <button class=cls on:click=move |_| set_board_filter.set(val.clone())>{label}</button> }
+                    }).collect::<Vec<_>>()
+                }}
+            </div>
+            <div class="table-wrap"><table class="grid">
+                <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"子目录/板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
+                {move || {
+                    let f = filter.get();
+                    let bf = board_filter.get();
+                    items.get().into_iter()
+                        .filter(|x| f == "all" || jstr(x, "tier") == f)
+                        .filter(|x| bf == "all" || board_text(x).split('、').any(|s| s == bf))
+                        .map(|x| {
+                        let code = jstr(&x, "symbol");
+                        let code2 = code.clone();
+                        let code3 = code.clone();
+                        let tv = jstr(&x, "tier");
+                        view! { <tr>
+                            <td><input type="checkbox" prop:checked=move || sel.get().contains(&code3)
+                                on:change=move |_| toggle_sel(code2.clone()) /></td>
+                            <td>{code}</td>
+                            <td>{jstr(&x, "name")}</td>
+                            <td>{jstr(&x, "source")}</td>
+                            <td>{board_text(&x)}</td>
+                            <td>{if jbool(&x, "held") { "✅" } else { "—" }}</td>
+                            <td>{jf64(&x, "priority") as i64}</td>
+                            <td><span class="tier-badge">{tv}</span></td>
+                        </tr> }
+                    }).collect::<Vec<_>>()
+                }}
+            </table></div>
+            <p class="muted">"共 " {move || items.get().len()} " 只自选股；已选 " {move || sel.get().len()} " 只"</p>
+            <div class="cron-add">
+                <label>"应用级别到选中 "</label>
+                <select on:change=move |ev| set_level.set(event_target_value(&ev))>
+                    <option value="1" selected>"优先级1（最高）"</option>
+                    <option value="2">"优先级2"</option>
+                    <option value="3">"优先级3"</option>
+                    <option value="9">"默认9"</option>
+                </select>
+                <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
+            </div>
+            <p class="muted">"⚠️ 持仓股恒为最高挡（held），级别字段仅记录；设置经原版 CLI 执行，与原版通知分组完全一致。"</p>
+        </section>
+    }
+}
+
+// ===========================================================================
+// P3：个股页完整明细（对齐原版 views/stock.py 的 8 个 expander + 缠论结构文本）
+// 数据源：/api/stock/full（自动取该 symbol 最新 job 的 payload）。
+// 缠论图为 czsc 计算的重型图，此处以「结构文本 + 中枢列表」对齐原版文本降级展示。
+// ===========================================================================
+fn jarr(v: &Value, k: &str) -> Vec<Value> {
+    v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+fn jobject(v: &Value, k: &str) -> Value {
+    v.get(k).cloned().unwrap_or(Value::Null)
+}
+fn jfmt(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(x) => format!("{:.2}", x),
+            None => "-".into(),
+        },
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => if *b { "是" } else { "否" }.into(),
+        _ => "-".into(),
+    }
+}
+
+#[component]
+fn StockFullView() -> impl IntoView {
+    let (full, set_full) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    let (freq, set_freq) = signal(String::from("1d"));
+    let (code, set_code) = signal(String::new());
+    let (loading, set_loading) = signal(false);
+    // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
+    let (show_chart, set_show_chart) = signal(false);
+    // W227：缠论图强制刷新（重建数据后手动更新，绕过 5 分钟缓存）
+    let (chan_refresh, set_chan_refresh) = signal(false);
+    // W222：个股评论（原版个股详情页底部区块，增删改查）
+    let (comments, set_comments) = signal::<Vec<Value>>(Vec::new());
+    let (cmt_text, set_cmt_text) = signal(String::new());
+    let (cmt_edit, set_cmt_edit) = signal::<Option<(i64, String)>>(None);
+    let (cmt_msg, set_cmt_msg) = signal(String::new());
+
+    let load_comments = move || {
+        let sym = code.get();
+        if sym.trim().is_empty() { set_comments.set(Vec::new()); return; }
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/comment/list?symbol={}", urlencode(&sym));
+            if let Ok(v) = fetch_json(&url).await {
+                set_comments.set(arr_of(&v, "data"));
+            }
+        });
+    };
+    { let f = load_comments.clone(); create_effect(move |_| { let _ = code.get(); f(); }); }
+
+    // 查询逻辑（输入框按钮 + 跨页跳转共用）
+    let do_query = move |c: String| {
+        if c.trim().is_empty() { return; }
+        set_err.set(None);
+        set_full.set(None);
+        set_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/full?symbol={}", urlencode(&c));
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_full.set(Some(jobject(&v, "payload")));
+                    } else {
+                        set_err.set(Some(format!("{} 暂无扫描完整明细（未进入最近扫描结果）。可到「个股分析」页看实时研判，或先运行一次全市场扫描。", c)));
+                    }
+                }
+                Err(e) => set_err.set(Some(e)),
+            }
+            set_loading.set(false);
+        });
+    };
+    let do_query_btn = {
+        let f = do_query;
+        move |_| f(code.get())
+    };
+
+    let on_cmt_add = {
+        let reload = load_comments.clone();
+        move |_| {
+            let sym = code.get();
+            let content = cmt_text.get();
+            if sym.trim().is_empty() { set_cmt_msg.set("请先查询一只股票".into()); return; }
+            if content.trim().is_empty() { set_cmt_msg.set("评论内容不能为空".into()); return; }
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"symbol": sym, "content": content});
+                match fetch_post("/api/comment/add", &body).await {
+                    Ok(_) => { set_cmt_text.set(String::new()); set_cmt_msg.set("评论已保存".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("保存失败: {}", e)),
+                }
+            });
+        }
+    };
+    let on_cmt_save = {
+        let reload = load_comments.clone();
+        move |id: i64| {
+            let content = cmt_edit.get().map(|(_, t)| t).unwrap_or_default();
+            if content.trim().is_empty() { set_cmt_msg.set("评论内容不能为空".into()); return; }
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"id": id, "content": content});
+                match fetch_post("/api/comment/update", &body).await {
+                    Ok(_) => { set_cmt_edit.set(None); set_cmt_msg.set("评论已更新".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("更新失败: {}", e)),
+                }
+            });
+        }
+    };
+    let on_cmt_del = {
+        let reload = load_comments.clone();
+        move |id: i64| {
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"id": id});
+                match fetch_post("/api/comment/delete", &body).await {
+                    Ok(_) => { set_cmt_msg.set("评论已删除".into()); reload(); }
+                    Err(e) => set_cmt_msg.set(format!("删除失败: {}", e)),
+                }
+            });
+        }
+    };
+
+    // 跨页跳转：点任意个股名称 → 本页自动查询
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_code.set(c.clone());
+            do_query(c);
+        });
+    }
+
+    view! {
+        <section class="card">
+            <h2>"📊 个股完整明细（扫描快照 · 8 区）"</h2>
+            <p class="muted">"对齐原版个股页：缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹。数据取自该股最近一次扫描快照。"</p>
+            <div class="filter-bar">
+                <input type="text" placeholder="输入代码（如 600872.SH）" prop:value=code
+                    on:input=move |ev| set_code.set(event_target_value(&ev)) />
+                <button class="primary" on:click=do_query_btn>"🔍 查询明细"</button>
+            </div>
+            {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
+            {move || err.get().map(|e| view! { <p class="bad">"提示: " {e}</p> })}
+            {move || if full.get().is_none() && !loading.get() {
+                view! { <p class="muted">"输入股票代码查询完整明细；也可在扫描结果/自选股/板块成分中点击名称自动跳转到此页。"</p> }.into_any()
+            } else { view! { <span></span> }.into_any() }}
+            {move || match full.get() {
+                Some(p) => {
+                    let my = jobject(&p, "mystery");
+                    let ch = jobject(&p, "chan");
+                    let f = freq.get();
+                    let chan_node = jobject(&ch, &f);
+                    let bis = jarr(&chan_node, "bis");
+                    let zss = jarr(&chan_node, "zss");
+                    let c8 = jobject(&my, "checklist8");
+                    let mw = jobject(&my, "main_wave");
+                    let plat = jobject(&my, "platform");
+                    let stage = jobject(&my, "stage");
+                    let pat = jobject(&my, "patterns");
+                    let candle = jobject(&p, "candlestick");
+                    let eng = jobject(&pat, "强势反包阳");
+                    let gap = jobject(&pat, "缺口");
+                    let lowvol = jobject(&pat, "低位地量");
+                    let tech = jobject(&my, "technical");
+                    let vap = jobject(&my, "vap_atr");
+                    // W225：吸筹由后端用原版纯函数现算并挂到 payload 顶层
+                    let acc = jobject(&p, "accumulation");
+                    let acc_ev = jarr(&acc, "evidence");
+                    let cs_daily = jobject(&candle, "daily");
+                    let cs_weekly = jobject(&candle, "weekly");
+                    let cs_daily_hits = jarr(&cs_daily, "hits");
+                    let cs_weekly_hits = jarr(&cs_weekly, "hits");
+                    let reasons = jarr(&mw, "判定依据");
+                    let macd = jobject(&p, "macd");
+                    view! {
+                        <div class="detail">
+                            <h2 class="stock-detail-title">{jstr(&p, "name")}"（"{jstr(&p, "symbol")}"）  " {jstr(&p, "trade_date")}</h2>
+                            <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
+                            <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
+                            <p><strong>"一级行业板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}</p>
+
+                            <details open>
+                                <summary>"缠论结构（czsc，仅展示）"</summary>
+                                <div class="freq-tabs">
+                                    {[("1d","日线"),("1w","周线"),("1M","月线")].iter().map(|(k,lab)| {
+                                        let kk = k.to_string();
+                                        view! { <button class=if f == *k {"chip sel"} else {"chip"}
+                                            on:click=move |_| set_freq.set(kk.clone())>{*lab}</button> }
+                                    }).collect::<Vec<_>>()}
+                                </div>
+                                <div class="freq-tabs">
+                                    <button class=if show_chart.get() {"chip sel"} else {"chip"}
+                                        on:click=move |_| set_show_chart.update(|v| *v = !*v)>
+                                        {if show_chart.get() {"📈 收起交互图"} else {"📈 缠论交互图（czsc 原版同源）"}}
+                                    </button>
+                                    {move || if show_chart.get() {
+                                        Some(view! { <button class="chip"
+                                            on:click=move |_| set_chan_refresh.update(|v| *v = !*v)>"🔄 刷新图"</button> })
+                                    } else { None }}
+                                </div>
+                                {move || if show_chart.get() {
+                                    let sym = jstr(&full.get().unwrap_or(Value::Null), "symbol");
+                                    let fq = freq.get();
+                                    let refresh_on = chan_refresh.get();
+                                    let rf = if refresh_on { "&refresh=1" } else { "" };
+                                    let nonce = if refresh_on { 1 } else { 0 };
+                                    let src = format!("/api/stock/chan-image?symbol={}&freq={}{}&_t={}", urlencode(&sym), urlencode(&fq), rf, nonce);
+                                    view! { <div class="chan-chart-wrap">
+                                        <iframe class="chan-chart" src=src title="缠论交互图"></iframe>
+                                        <p class="muted">"图由原版 czsc plot_html 生成（K线/均线/分型/笔/中枢盒），与原版个股页同源；已本地化 plotly 并缓存，重复打开秒开，重建数据后点「刷新图」更新。"</p>
+                                    </div> }.into_any()
+                                } else { view! { <span></span> }.into_any() }}
+                                <p><strong>{f.clone()}</strong>{"：分型 "} {jf64(&chan_node,"n_fx") as i64}" 笔 " {bis.len()}" 中枢 " {zss.len()}" 最新笔 " {jstr(&chan_node,"last_bi_dir")}" 背驰 " {jstr(&chan_node,"divergence")}" 买卖点 " {jstr(&chan_node,"bs_flag")}</p>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"中枢起"</th><th>"中枢止"</th><th>"ZG"</th><th>"ZD"</th><th>"GG"</th><th>"DD"</th><th>"笔数"</th></tr>
+                                    {zss.into_iter().rev().take(5).map(|z| view! { <tr>
+                                        <td>{jstr(&z,"sdt")}</td><td>{jstr(&z,"edt")}</td>
+                                        <td class="num">{jfmt(&z,"zg")}</td><td class="num">{jfmt(&z,"zd")}</td>
+                                        <td class="num">{jfmt(&z,"gg")}</td><td class="num">{jfmt(&z,"dd")}</td>
+                                        <td>{jf64(&z,"n_bi") as i64}</td>
+                                    </tr> }).collect::<Vec<_>>()}
+                                </table></div>
+                                <p class="muted">"缠论图由 czsc 计算生成；此处对齐原版「图不可用时的结构文本」降级展示，笔/中枢数据来源同上。"</p>
+                            </details>
+
+                            <details>
+                                <summary>"主升浪 8 项指标"</summary>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"指标"</th><th>"满足"</th></tr>
+                                    {if let Some(obj) = c8.as_object() {
+                                        obj.iter().map(|(k,v)| view! { <tr>
+                                            <td>{k.clone()}</td>
+                                            <td>{if v.as_bool().unwrap_or(false) {"✅"} else {"—"}}</td>
+                                        </tr> }).collect::<Vec<_>>()
+                                    } else { Vec::new() }}
+                                </table></div>
+                            </details>
+
+                            <details>
+                                <summary>"判定依据 / 平台 / 阶段"</summary>
+                                <p><strong>"主升浪状态: "</strong>{jstr(&mw,"主升浪状态")}"  平台: " {jstr(&jobject(&plat,"平台范围"),"下沿")}"~"{jstr(&jobject(&plat,"平台范围"),"上沿")}</p>
+                                <ul>{reasons.into_iter().map(|r| view! { <li>{r.as_str().unwrap_or("").to_string()}</li> }).collect::<Vec<_>>()}</ul>
+                            </details>
+
+                            <details>
+                                <summary>"分析明细（均线/破五反五/量价/筹码/多周期）"</summary>
+                                <p><strong>"均线:"</strong> {jstr(&jobject(&tech,"ma"),"排列状态")}"  均线信号 " {jfmt(&jobject(&tech,"ma"),"均线信号")}</p>
+                                <p><strong>"筹码:"</strong> {jstr(&jobject(&tech,"chip"),"筹码集中度")}"  " {jstr(&jobject(&tech,"chip"),"筹码趋势")}</p>
+                                <ul>{jarr(&jobject(&tech,"chip"),"详情").into_iter().map(|x| view! { <li>{vstr(&x)}</li> }).collect::<Vec<_>>()}</ul>
+                                <p class="muted">"主要形态: " {jstr(&pat,"主要形态")}"  形态置信度 " {jfmt(&pat,"形态置信度")}</p>
+                            </details>
+
+                            <details>
+                                <summary>"高级形态（强势反包阳 / 缺口 / 低位地量）"</summary>
+                                <p><strong>"强势反包阳: "</strong>{if jbool(&eng,"hit") {"✅ 命中"} else {"仅基础吞没"}}"  " {jstr(&jobject(&eng,"detail"),"原因")}</p>
+                                <p><strong>"缺口: "</strong>{if jbool(&gap,"gap_up") {
+                                    format!("向上跳空[{}] 幅度 {}%{}", jstr(&gap,"gap_type"), jfmt(&gap,"gap_magnitude_pct"),
+                                        if jstr(&gap,"gap_type")=="衰竭" {" ⚠️卖/减仓"} else {""})
+                                } else {"无有效跳空".to_string()}}</p>
+                                <p class="muted">"  缺口位 " {jstr(&jobject(&gap,"detail"),"缺口位")}"  " {jstr(&jobject(&gap,"detail"),"原因")}</p>
+                                <p><strong>"低位地量: "</strong>{if jbool(&lowvol,"hit") {"✅ 命中"} else {"未命中"}}"  " {if jbool(&lowvol,"低位") {"低位"} else {"非低位"}}" · " {if jbool(&lowvol,"量能压缩") {"量能压缩"} else {"量能未压缩"}}</p>
+                                <p class="muted">"  回撤 " {jstr(&jobject(&lowvol,"detail"),"回撤%")}"% · 量/60日均量 " {jstr(&jobject(&lowvol,"detail"),"量/60日均量")}</p>
+                            </details>
+
+                            <details>
+                                <summary>"典型K线组合形态（日K / 周K 独立分析，仅展示）"</summary>
+                                <p class="muted">"回溯 " {jf64(&jobject(&candle,"config"),"lookback") as i64}" 根 · 启用 " {jarr(&jobject(&candle,"config"),"patterns").len()}" 个形态 · 仅展示不进综合分"</p>
+                                <p><strong>"日 K 重点观察: "</strong>{jstr(&cs_daily,"focus")}</p>
+                                <table class="grid">
+                                    <tr><th>"周期"</th><th>"形态"</th><th>"日期"</th><th>"方向"</th><th>"明细"</th></tr>
+                                    {cs_daily_hits.into_iter().map(|h| ("日K", h))
+                                        .chain(cs_weekly_hits.into_iter().map(|h| ("周K", h)))
+                                        .take(10).map(|(per, h)| {
+                                        let dir = jstr(&h,"direction");
+                                        let icon = if dir=="看涨" {"🔴"} else if dir=="看跌" {"🟢"} else {"⚪"};
+                                        let det = jobject(&h,"detail");
+                                        let det_txt = jstr(&det,"重点观察");
+                                        view! { <tr>
+                                            <td>{per}</td>
+                                            <td>{jstr(&h,"name")}</td><td>{jstr(&h,"date")}</td>
+                                            <td>{icon}" "{dir}</td>
+                                            <td class="muted">{det_txt}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table>
+                            </details>
+
+                            <details>
+                                <summary>"30 / 60 分钟 MACD 状态"</summary>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"周期"</th><th>"状态"</th><th>"DIF"</th><th>"DEA"</th><th>"柱"</th><th>"时间"</th></tr>
+                                    {["30m","60m"].iter().map(|k| {
+                                        let m = jobject(&macd, k);
+                                        view! { <tr>
+                                            <td>{*k}</td><td>{jstr(&m,"state")}</td>
+                                            <td class="num">{jfmt(&m,"dif")}</td><td class="num">{jfmt(&m,"dea")}</td>
+                                            <td class="num">{jfmt(&m,"hist")}</td><td>{jstr(&m,"ts")}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table></div>
+                            </details>
+
+                            <details open=if ["strong","medium"].contains(&jstr(&acc,"level").as_str()) { true } else { false }>
+                                <summary>"主力建仓 / 吸筹研判：" {jstr(&acc,"level_cn")}</summary>
+                                <p class="muted">"阶段 " {jstr(&acc,"stage")}" · 四层证据链（位置/量能/筹码/阶段），仅展示不进综合分"</p>
+                                <table class="grid">
+                                    <tr><th>"回撤%"</th><th>"量能"</th><th>"20日涨跌%"</th><th>"年线"</th><th>"换手20日"</th></tr>
+                                    <tr>
+                                        <td>{jfmt(&acc,"retrace_pct")}</td><td>{jstr(&acc,"vol_state")}</td>
+                                        <td>{jfmt(&acc,"chg_20d")}</td>
+                                        <td>{if jbool(&acc,"above_year") {"站上"} else if jstr(&acc,"above_year")=="false" {"跌破"} else {"未知"}}</td>
+                                        <td>{jfmt(&acc,"turnover_20")}</td>
+                                    </tr>
+                                </table>
+                                <ul>{acc_ev.into_iter().map(|e| view! { <li>{vstr(&e)}</li> }).collect::<Vec<_>>()}</ul>
+                                <p><strong>"结论: "</strong>{jstr(&acc,"conclusion")}</p>
+                                <p class="muted">"vap_atr: " {jstr(&vap,"break")}"  " {jstr(&vap,"state")}</p>
+                            </details>
+                        </div>
+                    }.into_any()
+                }
+                None => view! { <p class="muted">"输入代码或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
+            }}
+            {move || if code.get().trim().is_empty() {
+                view! { <span></span> }.into_any()
+            } else {
+                view! { <div class="cmt-section">
+                    <hr/>
+                    <h3>"📝 个股评论（" {code.get()} "）"</h3>
+                    <p class="muted">{move || cmt_msg.get()}</p>
+                    <div class="filter-bar">
+                        <textarea rows="2" placeholder="新增评论内容" prop:value=move || cmt_text.get()
+                            on:input=move |ev| set_cmt_text.set(event_target_value(&ev))></textarea>
+                        <button class="primary" on:click=on_cmt_add>"保存评论"</button>
+                    </div>
+                    <div class="table-wrap"><table class="grid">
+                        <tr><th>"ID"</th><th>"内容"</th><th>"时间"</th><th>"操作"</th></tr>
+                        {move || comments.get().into_iter().map(|c| {
+                            let id = c.get("id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                            let content = jstr(&c, "content");
+                            let created = jstr(&c, "created_at");
+                            let updated = jstr(&c, "updated_at");
+                            let ts = if updated == created { created } else { format!("{} · 更新 {}", created, updated) };
+                            let save = on_cmt_save;
+                            let del = on_cmt_del;
+                            let eid = id;
+                            let content2 = content.clone();
+                            view! { <tr>
+                                <td>{id}</td>
+                                <td>{move || match cmt_edit.get() {
+                                    Some((edit_id, ref txt)) if edit_id == eid => view! {
+                                        <input type="text" prop:value=txt.clone()
+                                            on:input=move |ev| {
+                                                let v = event_target_value(&ev);
+                                                set_cmt_edit.set(Some((eid, v)));
+                                            } />
+                                    }.into_any(),
+                                    _ => view! { <span>{content2.clone()}</span> }.into_any(),
+                                }}</td>
+                                <td>{ts}</td>
+                                <td>
+                                    <button on:click=move |_| set_cmt_edit.set(Some((eid, content.clone())))>"编辑"</button>
+                                    <button class="danger" on:click=move |_| del(eid)>"删除"</button>
+                                    {move || if cmt_edit.get().map(|(x, _)| x == eid).unwrap_or(false) {
+                                        view! { <button class="primary" on:click=move |_| save(eid)>"保存修改"</button>
+                                            <button on:click=move |_| set_cmt_edit.set(None)>"取消"</button> }.into_any()
+                                    } else { view! { <span></span> }.into_any() }}
+                                </td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
+                    </table></div>
+                </div> }.into_any()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 板块（M3b）
+// ===========================================================================
+#[component]
+fn SectorView() -> impl IntoView {
+    let (sectors, set_sectors) = signal::<Vec<Value>>(Vec::new());
+    let (selected, set_selected) = signal::<String>(String::new());
+    let (stats, set_stats) = signal::<Value>(Value::Null);
+    let (stocks, set_stocks) = signal::<Vec<Value>>(Vec::new());
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    // W222：板块首字母联想（对齐原版 selectbox 的「名称（代码） · PY」）
+    let (sec_q, set_sec_q) = signal(String::new());
+    let (sec_items, set_sec_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_sec, set_show_sec) = signal(false);
+    // W223：板块成分股扫描快捷入口（对齐原版板块页两个按钮）
+    let (scan_msg, set_scan_msg) = signal(String::new());
+    let (scan_busy, set_scan_busy) = signal(false);
+    let (top10_rows, set_top10_rows) = signal::<Vec<Value>>(Vec::new());
+    let (show_top10, set_show_top10) = signal(false);
+
+    let load_sectors = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/sectors?kind=industry").await {
+                Ok(v) => set_sectors.set(arr_of(&v, "items")),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    // P1-b：板块强度表点板块跳转过来时自动钻取
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_sector);
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_selected.set(c.clone());
+            set_analysis.set(None);
+            wasm_bindgen_futures::spawn_local(async move {
+                let sc = format!("/api/sector/stats?code={}", urlencode(&c));
+                let ss = format!("/api/sector/stocks?code={}", urlencode(&c));
+                let sa = format!("/api/sector/analysis?code={}&n=300", urlencode(&c));
+                if let Ok(v) = fetch_json(&sc).await { set_stats.set(v.get("stats").cloned().unwrap_or(Value::Null)); }
+                if let Ok(v) = fetch_json(&ss).await { set_stocks.set(arr_of(&v, "items")); }
+                match fetch_json(&sa).await {
+                    Ok(v) => set_analysis.set(v.get("data").cloned()),
+                    Err(e) => set_err.set(Some(e)),
+                }
+            });
+        });
+    }
+    let on_select = move |code: String| {
+        let c = code.clone();
+        set_selected.set(code);
+        set_analysis.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let sc = format!("/api/sector/stats?code={}", urlencode(&c));
+            let ss = format!("/api/sector/stocks?code={}", urlencode(&c));
+            let sa = format!("/api/sector/analysis?code={}&n=300", urlencode(&c));
+            if let Ok(v) = fetch_json(&sc).await { set_stats.set(v.get("stats").cloned().unwrap_or(Value::Null)); }
+            if let Ok(v) = fetch_json(&ss).await { set_stocks.set(arr_of(&v, "items")); }
+            match fetch_json(&sa).await {
+                Ok(v) => set_analysis.set(v.get("data").cloned()),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+
+    let on_sec_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_sec_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_sec_items.set(Vec::new());
+            set_show_sec.set(false);
+            return;
+        }
+        set_show_sec.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/sector/search?kind=industry&limit=12&q={}", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_sec_items.set(arr_of(&res, "items"));
+            }
+        });
+    };
+
+    // W223：Top10 同步扫描（对齐原版「分析板块成分股 Top10」）
+    let on_top10 = {
+        move |_| {
+            let code = selected.get();
+            if code.is_empty() { return; }
+            if scan_busy.get() { return; }
+            set_scan_busy.set(true);
+            set_scan_msg.set("正在扫描前 10 只成分股…".to_string());
+            // 板块名称：优先从已加载列表按 code 找，回退到 code 本身。
+            let name = sectors.get().into_iter()
+                .find(|s| jstr(s, "sector_code") == code)
+                .map(|s| jstr(&s, "sector_name"))
+                .unwrap_or_else(|| code.clone());
+            let code2 = code.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"code": code2, "name": name});
+                match fetch_post("/api/sector/scan/top10", &body).await {
+                    Ok(v) => {
+                        let n = (v.get("n").and_then(|x| x.as_f64()).unwrap_or(0.0)) as usize;
+                        if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                            set_top10_rows.set(arr_of(&v, "rows"));
+                            set_show_top10.set(true);
+                            set_scan_msg.set(format!("扫描完成：{} 只成分股", n));
+                        } else {
+                            let e = jstr(&v, "error");
+                            set_scan_msg.set(format!("扫描未出结果：{}", if e.is_empty() { "无成分股".into() } else { e }));
+                        }
+                    }
+                    Err(e) => set_scan_msg.set(format!("扫描失败: {}", e)),
+                }
+                set_scan_busy.set(false);
+            });
+        }
+    };
+    // W223：后台扫描全部成分股（对齐原版「🚀 后台扫描全部成分股」）
+    let on_bg = {
+        move |_| {
+            let code = selected.get();
+            if code.is_empty() { return; }
+            if scan_busy.get() { return; }
+            set_scan_busy.set(true);
+            set_scan_msg.set("正在启动后台扫描…".to_string());
+            let name = sectors.get().into_iter()
+                .find(|s| jstr(s, "sector_code") == code)
+                .map(|s| jstr(&s, "sector_name"))
+                .unwrap_or_else(|| code.clone());
+            let code2 = code.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let body = serde_json::json!({"code": code2, "name": name});
+                match fetch_post("/api/sector/scan/bg", &body).await {
+                    Ok(v) => {
+                        let tid = jstr(&v, "task_id");
+                        set_scan_msg.set(format!("已启动后台扫描 {}（进度见扫描页任务台账）", tid));
+                    }
+                    Err(e) => set_scan_msg.set(format!("启动失败: {}", e)),
+                }
+                set_scan_busy.set(false);
+            });
+        }
+    };
+
+    load_sectors();
+
+    view! {
+        <section class="card">
+            <h2>"行业板块清单（881/884 行业口径，对齐原版日报「行业板块」）"</h2>
+            <button on:click=move |_| load_sectors()>"刷新板块"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <p class="muted">"共 " {move || sectors.get().len()} " 个行业板块（点击查看详情；支持首字母，如 yd/bd）"</p>
+            <div class="search-box">
+                <input type="text" placeholder="板块名称 / 代码 / 首字母，如 yd、bd、881" prop:value=sec_q
+                    on:input=on_sec_input />
+                {move || if show_sec.get() && !sec_items.get().is_empty() {
+                    Some(view! { <div class="suggest-list">
+                        {sec_items.get().into_iter().map(|s| {
+                            let name = jstr(&s, "sector_name");
+                            let code = jstr(&s, "sector_code");
+                            let py = jstr(&s, "initials");
+                            let label = format!("{}（{}） · {}", name, code, py);
+                            let pick = on_select;
+                            view! { <button class="suggest-item" on:click=move |_| {
+                                set_show_sec.set(false);
+                                pick(code.clone());
+                            }>{label}</button> }
+                        }).collect::<Vec<_>>()}
+                    </div> })
+                } else { None }}
+            </div>
+            <div class="sector-list">
+                {move || sectors.get().into_iter().map(|s| {
+                    let code = jstr(&s, "sector_code");
+                    let sel = selected.get() == code;
+                    let label = format!("{} · {}", jstr(&s, "sector_name"), jstr(&s, "parent_type"));
+                    let c = code.clone();
+                    view! { <button class=if sel { "chip sel" } else { "chip" }
+                        on:click=move |_| on_select(c.clone())>{label}</button> }
+                }).collect::<Vec<_>>()}
+            </div>
+            {move || if selected.get().is_empty() {
+                view! { <p class="muted">"点击上方板块查看成分股与实时分析。"</p> }.into_any()
+            } else {
+                view! {
+                    <div>
+                        <p>"当前: " {selected.get()} "  成分股 " {jf64(&stats.get(), "n_stocks") as i64}
+                           "  最新K线 " {jstr(&stats.get(), "last_date")}</p>
+                        <div class="chip-list">
+                            <button prop:disabled=scan_busy
+                                on:click=on_top10>"📊 分析板块成分股 Top10"</button>
+                            <button prop:disabled=scan_busy
+                                on:click=on_bg>"🚀 后台扫描全部成分股"</button>
+                        </div>
+                        {move || if scan_msg.get().is_empty() { None }
+                            else { Some(view! { <p class="muted">{scan_msg.get()}</p> })}}
+                        {move || if show_top10.get() && !top10_rows.get().is_empty() {
+                            Some(view! { <div class="table-wrap">
+                                <h3>"板块成分股 Top10 扫描结果（按分降序，点名称进个股完整明细）"</h3>
+                                <table class="grid">
+                                    <tr><th>代码</th><th>名称</th><th>得分</th><th>建议</th></tr>
+                                    {top10_rows.get().into_iter().map(|r| {
+                                        let sc = market_code(&jstr(&r, "symbol"));
+                                        let sc2 = sc.clone();
+                                        let nm = jstr(&r, "name");
+                                        let score = jf64(&r, "score");
+                                        let sugg = jstr(&r, "advice");
+                                        view! { <tr>
+                                            <td>{sc}</td>
+                                            <td><button class="name-link" on:click=move |_| {
+                                                if let Some(cx) = use_context::<AppCtx>() {
+                                                    cx.goto_stock.set(sc2.clone());
+                                                    cx.set_tab.set(Tab::StockDetail);
+                                                }
+                                            }>{nm}</button></td>
+                                            <td>{format!("{:.1}", score)}</td>
+                                            <td>{sugg}</td>
+                                        </tr> }
+                                    }).collect::<Vec<_>>()}
+                                </table>
+                            </div> })
+                        } else { None }}
+                        {move || match analysis.get() {
+                            Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                            None => view! { <p class="muted">"分析中…"</p> }.into_any(),
+                        }}
+                        <h3>"成分股（" {move || stocks.get().len()} " 只，点名称进个股完整明细）"</h3>
+                        <div class="table-wrap">
+                        <table class="grid">
+                            <tr><th>代码</th><th>名称</th></tr>
+                        {move || stocks.get().into_iter().map(|s| {
+                            let sc = jstr(&s, "stock_code");
+                            let sc2 = sc.clone();
+                            let nm = jstr(&s, "code_name");
+                            view! { <tr>
+                                <td>{sc}</td>
+                                <td><button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(sc2.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }>{nm}</button></td>
+                            </tr> }
+                        }).collect::<Vec<_>>()}
+                        </table>
+                        </div>
+                    </div>
+                }.into_any()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// W219：自选股管理（导出/导入/板块同步/持仓/增删）—— 对齐原版网页 stock.py
+// 写入口 + W204 CLI watchlist 子命令。导出走 Blob 下载；导入走文本框粘贴
+// （覆盖 CLI import 全部格式，入口从文件上传改为粘贴，能力无损）。
+// ===========================================================================
+
+/// 用 Blob + <a download> 触发浏览器下载。
+fn download_text(filename: &str, text: &str, mime: &str) {
+    use wasm_bindgen::JsValue;
+    let arr = js_sys::Array::new();
+    arr.push(&JsValue::from_str(text));
+    let opts = web_sys::BlobPropertyBag::new();
+    opts.set_type(mime);
+    if let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&arr, &opts) {
+        if let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) {
+            if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+                if let Ok(a) = doc.create_element("a") {
+                    let _ = a.set_attribute("href", &url);
+                    let _ = a.set_attribute("download", filename);
+                    if let Some(el) = a.dyn_into::<web_sys::HtmlAnchorElement>().ok() {
+                        el.click();
+                    }
+                }
+            }
+            let _ = web_sys::Url::revoke_object_url(&url);
+        }
+    }
+}
+
+#[component]
+fn WatchlistOpsView() -> impl IntoView {
+    let (ov, set_ov) = signal::<Value>(Value::Null);
+    let (msg, set_msg) = signal::<String>(String::new());
+    let (busy, set_busy) = signal::<bool>(false);
+    // 导入表单
+    let (imp_fmt, set_imp_fmt) = signal::<String>("auto".to_string());
+    let (imp_mode, set_imp_mode) = signal::<String>("merge".to_string());
+    let (imp_text, set_imp_text) = signal::<String>(String::new());
+    // 新增/移除
+    let (add_code, set_add_code) = signal::<String>(String::new());
+    let (add_name, set_add_name) = signal::<String>(String::new());
+    let (del_code, set_del_code) = signal::<String>(String::new());
+    // W222：添加自选支持首字母联想（对齐原版「添加自选股」输入框）
+    let (pick_q, set_pick_q) = signal(String::new());
+    let (pick_items, set_pick_items) = signal::<Vec<Value>>(Vec::new());
+    let (show_pick, set_show_pick) = signal(false);
+    // 板块选择
+    let (sel_boards, set_sel_boards) = signal::<Vec<String>>(Vec::new());
+
+    let reload = move || {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        let o = set_ov.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            match fetch_json("/api/watchlist/overview").await {
+                Ok(v) => { o.set(v); s.set("已加载".into()); },
+                Err(e) => s.set(format!("加载失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+    reload();
+
+    let on_export = move |fmt: &'static str| {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            let url = format!("/api/watchlist/export?fmt={}", fmt);
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    let text = v.get("data").and_then(|d| d.get("text")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let ext = if fmt == "tdx" { "blk" } else if fmt == "ths" { "txt" } else { fmt };
+                    let mime = if fmt == "json" { "application/json" } else if fmt == "csv" { "text/csv" } else { "text/plain" };
+                    download_text(&format!("watchlist.{}", ext), &text, mime);
+                    s.set(format!("已导出 {}（{} 字符）", fmt, text.len()));
+                },
+                Err(e) => s.set(format!("导出失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+
+    let do_post = move |url: &'static str, body: Value, okmsg: String| {
+        let s = set_msg.clone();
+        let b = set_busy.clone();
+        let r = reload.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            b.set(true);
+            match fetch_post(url, &body).await {
+                Ok(v) => {
+                    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+                        let e = v.get("error").and_then(|x| x.as_str()).unwrap_or("业务失败");
+                        s.set(format!("失败: {}", e));
+                    } else {
+                        s.set(okmsg);
+                        r();
+                    }
+                },
+                Err(e) => s.set(format!("失败: {}", e)),
+            }
+            b.set(false);
+        });
+    };
+
+    let on_import = move |_| {
+        let fmt = imp_fmt.get(); let mode = imp_mode.get(); let text = imp_text.get();
+        if text.trim().is_empty() { set_msg.set("请先粘贴导入内容".into()); return; }
+        do_post("/api/watchlist/import",
+            serde_json::json!({"fmt": fmt, "mode": mode, "text": text}),
+            "导入完成".into());
+    };
+    let on_import_tdx = move |_| {
+        do_post("/api/watchlist/import-tdx", serde_json::json!({}), "已从通达信 zxg.blk 导入".into());
+    };
+    let on_sync = move |_| {
+        let boards = sel_boards.get();
+        let bj = if boards.is_empty() { Value::Null } else { serde_json::to_value(&boards).unwrap_or(Value::Null) };
+        do_post("/api/watchlist/sync-boards",
+            serde_json::json!({"boards": bj, "force_full": false, "dry_run": false}),
+            "板块同步完成".into());
+    };
+    let on_refresh = move |_| {
+        do_post("/api/watchlist/refresh-board-names", serde_json::json!({}), "板块名已刷新".into());
+    };
+    let on_add = move |_| {
+        let code = add_code.get(); let name = add_name.get();
+        if code.trim().is_empty() { set_msg.set("请填代码".into()); return; }
+        do_post("/api/watchlist/add",
+            serde_json::json!({"code": code, "name": name, "source": "manual"}),
+            "已加入自选".into());
+    };
+    let on_remove = move |_| {
+        let code = del_code.get();
+        if code.trim().is_empty() { set_msg.set("请填代码".into()); return; }
+        do_post("/api/watchlist/remove", serde_json::json!({"code": code}), "已移出自选".into());
+    };
+    let on_pick_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_pick_q.set(v.clone());
+        if v.trim().is_empty() {
+            set_pick_items.set(Vec::new());
+            set_show_pick.set(false);
+            return;
+        }
+        set_show_pick.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_pick_items.set(arr_of(&res, "items"));
+            }
+        });
+    };
+
+    view! {
+        <section class="card wl-ops">
+            <h2>"🗂️ 自选股管理（通达信同步 / 导入导出）"</h2>
+            <p class="muted">{move || msg.get()}</p>
+            <div class="wl-ops-grid">
+                <div class="wl-op-block">
+                    <h3>"⬇ 导出"</h3>
+                    <div class="cfg-actions">
+                        <button on:click=move |_| on_export("json")>"JSON"</button>
+                        <button on:click=move |_| on_export("csv")>"CSV"</button>
+                        <button on:click=move |_| on_export("txt")>"TXT"</button>
+                        <button on:click=move |_| on_export("ths")>"同花顺"</button>
+                        <button on:click=move |_| on_export("tdx")>"通达信"</button>
+                    </div>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"⬆ 导入（粘贴内容）"</h3>
+                    <div class="cfg-actions">
+                        <label>"格式 " <select on:change=move |ev| set_imp_fmt.set(event_target_value(&ev))>
+                            <option value="auto">"自动识别"</option>
+                            <option value="json">"JSON"</option>
+                            <option value="csv">"CSV"</option>
+                            <option value="txt">"TXT 代码"</option>
+                            <option value="ths">"同花顺"</option>
+                            <option value="tdx">"通达信"</option>
+                        </select></label>
+                        <label>"方式 " <select on:change=move |ev| set_imp_mode.set(event_target_value(&ev))>
+                            <option value="merge">"合并去重"</option>
+                            <option value="replace">"覆盖全部"</option>
+                        </select></label>
+                    </div>
+                    <textarea rows="4" placeholder="粘贴代码/JSON/CSV 内容…" prop:value=move || imp_text.get()
+                        on:input=move |ev| set_imp_text.set(event_target_value(&ev))></textarea>
+                    <div class="cfg-actions">
+                        <button class="primary" on:click=on_import>"确认导入"</button>
+                        <button on:click=on_import_tdx>"从通达信 zxg.blk 导入"</button>
+                    </div>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"🔄 通达信板块同步"</h3>
+                    <div class="cfg-actions">
+                        <button on:click=on_sync>"同步板块"</button>
+                        <button on:click=on_refresh>"刷新板块名"</button>
+                    </div>
+                    <p class="muted">
+                        {move || {
+                            let o = ov.get();
+                            let avail = arr_of(&o, "available_tdx_boards");
+                            let synced = arr_of(&o, "synced_boards");
+                            format!("可用板块 {} 个 / 已同步 {} 个 / 自选 {} 只 / 持仓 {} 只",
+                                avail.len(), synced.len(),
+                                jf64(&o, "watchlist_total") as i64, jf64(&o, "held_total") as i64)
+                        }}
+                    </p>
+                </div>
+                <div class="wl-op-block">
+                    <h3>"✏️ 增删自选"</h3>
+                    <div class="search-box">
+                        <input type="text" placeholder="代码 / 名称 / 首字母，如 gzmt" prop:value=pick_q
+                            on:input=on_pick_input />
+                        {move || if show_pick.get() && !pick_items.get().is_empty() {
+                            Some(view! { <div class="suggest-list">
+                                {pick_items.get().into_iter().map(|s| {
+                                    let nm = jstr(&s, "name");
+                                    let cd = jstr(&s, "code");
+                                    let py = jstr(&s, "initials");
+                                    let label = format!("{}（{}） · {}", nm, cd, py);
+                                    view! { <button class="suggest-item" on:click=move |_| {
+                                        set_show_pick.set(false);
+                                        set_add_code.set(market_code(&cd));
+                                        set_add_name.set(nm.clone());
+                                    }>{label}</button> }
+                                }).collect::<Vec<_>>()}
+                            </div> })
+                        } else { None }}
+                    </div>
+                    <div class="cfg-actions">
+                        <input type="text" placeholder="代码 如 600519.SH" prop:value=move || add_code.get()
+                            on:input=move |ev| set_add_code.set(event_target_value(&ev)) />
+                        <input type="text" placeholder="名称(可选)" prop:value=move || add_name.get()
+                            on:input=move |ev| set_add_name.set(event_target_value(&ev)) />
+                        <button on:click=on_add>"加入"</button>
+                    </div>
+                    <div class="cfg-actions">
+                        <input type="text" placeholder="移出的代码" prop:value=move || del_code.get()
+                            on:input=move |ev| set_del_code.set(event_target_value(&ev)) />
+                        <button class="danger" on:click=on_remove>"移出"</button>
+                    </div>
+                </div>
+            </div>
+            <button on:click=move |_| reload()>"🔄 刷新概览"</button>
+        </section>
+    }
+}
+
+// ===========================================================================
+// 自选（M3b）
+// ===========================================================================
+#[component]
+fn WatchView() -> impl IntoView {
+    let (rules, set_rules) = signal::<Vec<Value>>(Vec::new());
+    let (detail, set_detail) = signal::<Value>(Value::Null);
+    let (active, set_active) = signal::<i64>(0);
+    let (err, set_err) = signal::<Option<String>>(None);
+
+    let load_rules = move || {
+        set_err.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json("/api/watch/rules").await {
+                Ok(v) => set_rules.set(arr_of(&v, "items")),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    let on_rule = move |id: i64| {
+        set_active.set(id);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/watch/detail?id={}", id);
+            match fetch_json(&url).await {
+                Ok(v) => set_detail.set(v),
+                Err(e) => set_err.set(Some(e)),
+            }
+        });
+    };
+    load_rules();
+
+    view! {
+        <section class="card">
+            <h2>"自选规则"</h2>
+            <button on:click=move |_| load_rules()>"刷新规则"</button>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            <div class="table-wrap">
+            <table class="grid">
+                <tr><th>ID</th><th>标的</th><th>名称</th><th>逻辑</th><th>理由</th><th>命中</th><th>条件</th><th>目标</th></tr>
+                {move || rules.get().into_iter().map(|r| {
+                    let id = jf64(&r, "id") as i64;
+                    view! { <tr on:click=move |_| on_rule(id)>
+                        <td>{id.to_string()}</td>
+                        <td>{jstr(&r, "symbol")}</td>
+                        <td>{jstr(&r, "name")}</td>
+                        <td>{jstr(&r, "logic")}</td>
+                        <td>{jstr(&r, "reason")}</td>
+                        <td>{jf64(&r, "hit_count") as i64}</td>
+                        <td>{jf64(&r, "n_cond") as i64}</td>
+                        <td>{jf64(&r, "n_target") as i64}</td>
+                    </tr> }
+                }).collect::<Vec<_>>()}
+            </table>
+            </div>
+            {move || if active.get() > 0 {
+                let d = detail.get();
+                let conds = arr_of(&d, "conditions");
+                let targets = arr_of(&d, "targets");
+                view! {
+                    <div class="detail">
+                        <h3>"规则 #" {active.get()} " 详情"</h3>
+                        <p><strong>"条件 (" {conds.len()} "):"</strong></p>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>指标</th><th>周期</th><th>N</th><th>算子</th><th>阈值</th><th>备注</th></tr>
+                            {conds.into_iter().map(|c| view! { <tr>
+                                <td>{jstr(&c, "metric")}</td><td>{jstr(&c, "period")}</td>
+                                <td>{jf64(&c, "n") as i64}</td><td>{jstr(&c, "op")}</td>
+                                <td>{jf64(&c, "threshold")}</td><td>{jstr(&c, "note")}</td>
+                            </tr> }).collect::<Vec<_>>()}
+                        </table></div>
+                        <p><strong>"标的 (" {targets.len()} "):"</strong></p>
+                        <div class="table-wrap"><table class="grid">
+                            <tr><th>代码</th><th>名称</th><th>类型</th></tr>
+                            {targets.into_iter().take(60).map(|t| {
+                                let sym = jstr(&t, "symbol");
+                                let sym2 = sym.clone();
+                                view! { <tr>
+                                <td>{sym}</td>
+                                <td><button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_stock.set(sym2.clone());
+                                        cx.set_tab.set(Tab::StockDetail);
+                                    }
+                                }>{jstr(&t, "name")}</button></td>
+                                <td>{jstr(&t, "sec_type")}</td>
+                            </tr> } }).collect::<Vec<_>>()}
+                        </table></div>
+                    </div>
+                }.into_any()
+            } else {
+                view! { <p class="muted">"点击表格中的规则查看详情。"</p> }.into_any()
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 个股详情（M3b）
+// ===========================================================================
+#[component]
+fn StockView() -> impl IntoView {
+    let (code, set_code) = signal::<String>(String::new());
+    let (detail, set_detail) = signal::<Option<Value>>(None);
+    let (err, set_err) = signal::<Option<String>>(None);
+    // P0-1 首字母联想：输入即搜，下拉候选，点选填入并查询
+    let (suggests, set_suggests) = signal::<Vec<Value>>(Vec::new());
+    let (show_suggest, set_show_suggest) = signal(false);
+    // W227：标的类型 + 实时技术分析（个股/指数/板块统一分析入口）
+    let (kind, set_kind) = signal(String::from("stock"));
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (ana_loading, set_ana_loading) = signal(false);
+
+    // W227：代码类型识别。板块=6位数字(可带.TI后缀)；指数=sh./sz. + 0/3/9 开头指数段；
+    // 其余按个股。与后端 indices/sectors 口径对齐。
+    fn detect_kind(c: &str) -> &'static str {
+        let base = c.trim().split('.').next().unwrap_or("");
+        let lower = c.trim().to_ascii_lowercase();
+        // 板块：纯 6 位数字（881155 / 881155.TI）
+        if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) { return "sector"; }
+        // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
+        if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
+            return "index";
+        }
+        "stock"
+    }
+
+    // W227：统一查询——按类型抓技术分析（板块走 /api/sector/analysis，其余走 /api/analysis）
+    let fetch_analysis = move |c: String, k: String| {
+        set_analysis.set(None);
+        set_ana_loading.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = if k == "sector" {
+                format!("/api/sector/analysis?code={}&n=300", urlencode(&c))
+            } else {
+                format!("/api/analysis?code={}&bars=300", urlencode(&c))
+            };
+            match fetch_json(&url).await {
+                Ok(v) => set_analysis.set(v.get("data").cloned()),
+                Err(_) => set_analysis.set(None),
+            }
+            set_ana_loading.set(false);
+        });
+    };
+
+    let do_query = move |c: String| {
+        if c.is_empty() { return; }
+        set_err.set(None);
+        set_detail.set(None);
+        set_code.set(c.clone());
+        set_show_suggest.set(false);
+        let k = detect_kind(&c).to_string();
+        set_kind.set(k.clone());
+        let fa = fetch_analysis.clone();
+        fa(c.clone(), k.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            // 个股走财务详情；指数/板块无财务表，仅技术分析
+            if k == "stock" {
+                let url = format!("/api/stock/detail?code={}", urlencode(&c));
+                match fetch_json(&url).await {
+                    Ok(v) => set_detail.set(Some(v)),
+                    Err(e) => set_err.set(Some(e)),
+                }
+            }
+        });
+    };
+    // P0-2：从扫描表点名称跳转过来时，goto_stock 变化 → 自动查询
+    let on_query = {
+        let f = do_query;
+        move |_| f(code.get())
+    };
+    {
+        let goto = use_context::<AppCtx>().map(|x| x.goto_stock);
+        let fa = fetch_analysis.clone();
+        create_effect(move |_| {
+            let c = goto.map(|g| g.get()).unwrap_or_default();
+            if c.is_empty() { return; }
+            set_err.set(None);
+            set_detail.set(None);
+            set_code.set(c.clone());
+            set_show_suggest.set(false);
+            let k = detect_kind(&c).to_string();
+            set_kind.set(k.clone());
+            fa(c.clone(), k.clone());
+            let cc = c.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if k == "stock" {
+                    let url = format!("/api/stock/detail?code={}", urlencode(&cc));
+                    match fetch_json(&url).await {
+                        Ok(v) => set_detail.set(Some(v)),
+                        Err(e) => set_err.set(Some(e)),
+                    }
+                }
+            });
+        });
+    }
+    let on_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_code.set(v.clone());
+        if v.trim().is_empty() {
+            set_suggests.set(Vec::new());
+            set_show_suggest.set(false);
+            return;
+        }
+        set_show_suggest.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            // W227：统一搜索（个股+指数+板块），对齐原版全标的联想
+            let url = format!("/api/search/all?q={}&limit=10", urlencode(v.trim()));
+            if let Ok(res) = fetch_json(&url).await {
+                set_suggests.set(arr_of(&res, "items"));
+            }
+        });
+    };
+    view! {
+        <section class="card">
+            <h2>"标的分析（个股 / 大盘指数 / 板块）"</h2>
+            <p class="muted">"支持个股、大盘指数、行业板块统一分析；拼音首字母联想：gzmt 找贵州茅台、hs300 找沪深300、yx 找银行板块"</p>
+            <div class="search-box">
+                <input type="text" placeholder="代码 / 名称 / 首字母，如 600519、sh.000001、881155.TI、gzmt"
+                    prop:value=code on:input=on_input />
+                <button on:click=on_query>"查询"</button>
+                {move || if show_suggest.get() && !suggests.get().is_empty() {
+                    let pick = do_query;
+                    Some(view! { <div class="suggest-list">
+                        {suggests.get().into_iter().map(|s| {
+                            let nm = jstr(&s, "name");
+                            let cd = jstr(&s, "code");
+                            let kd = jstr(&s, "kind");
+                            let tag = match kd.as_str() {
+                                "index" => "指数", "sector" => "板块", _ => "股票",
+                            };
+                            let label = format!("[{}] {}（{}） · {}", tag, nm, cd, jstr(&s, "initials"));
+                            let f = pick;
+                            view! { <button class="suggest-item" on:click=move |_| f(cd.clone())>{label}</button> }
+                        }).collect_view()}
+                    </div> })
+                } else { None }}
+            </div>
+            {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
+            // W227：三类标的统一技术分析展示（个股/指数/板块同源 analyze_daily 口径）
+            {move || if !code.get().is_empty() {
+                let kd = kind.get();
+                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
+                Some(view! { <div class="analysis-box">
+                    <h3>{format!("实时技术分析（{}）", tag)}</h3>
+                    {move || if ana_loading.get() {
+                        view! { <p class="muted">"计算中…"</p> }.into_any()
+                    } else {
+                        match analysis.get() {
+                            Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                            None => view! { <p class="muted">"该标的暂无技术分析数据（K 线不足或代码未识别）。"</p> }.into_any(),
+                        }
+                    }}
+                </div> })
+            } else { None }}
+            {move || match detail.get() {
+                Some(v) => {
+                    let fin = v.get("financial").cloned().unwrap_or(Value::Null);
+                    let ind = v.get("industry").cloned().unwrap_or(Value::Null);
+                    let secs = arr_of(&v, "sectors");
+                    // W225：主行业取 is_primary=1 的板块（一级行业板块），不用 industry.industry（地域/概念口径）
+                    let primary_sector = secs.iter().find(|s| jf64(s, "is_primary") >= 1.0).cloned().unwrap_or(Value::Null);
+                    let primary_name = if jstr(&primary_sector, "sector_name").is_empty() {
+                        jstr(&ind, "industry")  // 兜底：无板块关系时沿用原行业字段
+                    } else { jstr(&primary_sector, "sector_name") };
+                    let macds = arr_of(&v, "macd");
+                    view! {
+                        <div class="detail">
+                            <p><strong>"代码: "</strong>{jstr(&v, "code")}"  库内: " {jstr(&v, "db_code")}</p>
+                            <h3>"行业与财务"</h3>
+                            <table class="grid">
+                                <tr><th>名称</th><th>一级行业板块</th><th>PE</th><th>PB</th><th>ROE</th><th>净利率</th><th>毛利率</th><th>报告期</th></tr>
+                                <tr>
+                                    <td>{jstr(&ind, "code_name")}</td><td><strong>{primary_name.clone()}</strong></td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "PE"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "PB"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "roe"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "np_margin"))}</td>
+                                    <td class="num">{format!("{:.2}", jf64(&fin, "gp_margin"))}</td>
+                                    <td>{jstr(&fin, "report_date")}</td>
+                                </tr>
+                            </table>
+                            <h3>"所属板块（一级行业优先）"</h3>
+                            <p>
+                              {if !jstr(&primary_sector,"sector_name").is_empty() {
+                                let sc = jstr(&primary_sector,"sector_code");
+                                let nm = jstr(&primary_sector,"sector_name");
+                                let sc2 = sc.clone();
+                                view! { <button class="name-link" on:click=move |_| {
+                                    if let Some(cx) = use_context::<AppCtx>() {
+                                        cx.goto_sector.set(sc2.clone());
+                                        cx.set_tab.set(Tab::Sector);
+                                    }
+                                }>{format!("{}（一级行业）", nm)}</button> }.into_any()
+                              } else { view! { <span>"—"</span> }.into_any() }}
+                              {secs.iter().filter(|s| jf64(s,"is_primary") < 1.0)
+                                .map(|s| jstr(s,"sector_name")).collect::<Vec<_>>().join(" · ")}
+                            </p>
+                            <h3>"分钟 MACD 状态"</h3>
+                            <div class="table-wrap"><table class="grid">
+                                <tr><th>周期</th><th>状态</th><th>交叉</th><th>DIF</th><th>DEA</th><th>柱</th><th>时间</th></tr>
+                                {macds.into_iter().map(|m| view! { <tr>
+                                    <td>{jstr(&m, "freq")}</td><td>{jstr(&m, "state")}</td>
+                                    <td>{jstr(&m, "cross")}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "dif"))}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "dea"))}</td>
+                                    <td class="num">{format!("{:.4}", jf64(&m, "hist"))}</td>
+                                    <td>{jstr(&m, "ts")}</td>
+                                </tr> }).collect::<Vec<_>>()}
+                            </table></div>
+                        </div>
+                    }.into_any()
+                }
+                None => view! { <p class="muted">"输入代码查询；个股额外展示财务 / 行业 / 分钟MACD，指数与板块展示实时技术分析。"</p> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+// ===========================================================================
+// 工具函数
+// ===========================================================================
+fn jstr(v: &Value, k: &str) -> String {
+    v.get(k).and_then(|x| x.as_str()).unwrap_or("—").to_string()
+}
+/// W227：任务进度条（done/total → 百分比 + 可视化条）。
+/// total<=0 时显示等待态（启动初期 total 可能为 0）。
+fn task_progress(done: f64, total: f64) -> impl IntoView {
+    let d = done.max(0.0) as i64;
+    let t = total.max(0.0) as i64;
+    if t <= 0 {
+        view! { <span class="task-prog"><span class="task-prog-txt">"等待中…"</span></span> }.into_any()
+    } else {
+        let pct = ((done / total) * 100.0).clamp(0.0, 100.0);
+        view! { <span class="task-prog">
+            <span class="task-prog-bar"><span class="task-prog-fill" style=format!("width:{:.1}%", pct)></span></span>
+            <span class="task-prog-txt">{format!("{}/{} ({:.0}%)", d, t, pct)}</span>
+        </span> }.into_any()
+    }
+}
+
+/// W225：字符串数组元素直接取值（jstr 读空 key 会返回「—」）。
+fn vstr(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+fn jf64(v: &Value, k: &str) -> f64 {
+    v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)
+}
+fn jbool(v: &Value, k: &str) -> bool {
+    match v.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0) != 0.0,
+        _ => false,
+    }
+}
+fn arr_of(v: &Value, k: &str) -> Vec<Value> {
+    v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+// W226：board 字段（数组或字符串）统一为逗号分隔文本，用于子目录展示与筛选。
+fn board_text(v: &Value) -> String {
+    if let Some(arr) = v.get("board").and_then(|x| x.as_array()) {
+        arr.iter().map(|x| vstr(x)).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("、")
+    } else {
+        jstr(v, "board")
+    }
+}
+fn yn(b: bool) -> String { if b { "✅".to_string() } else { "—".to_string() } }
+
+async fn fetch_json(url: &str) -> Result<Value, String> {
+    let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let opts = web_sys::RequestInit::new();
+    opts.set_method("GET");
+    let request = web_sys::Request::new_with_str_and_init(url, &opts)
+        .map_err(|_| "build request failed".to_string())?;
+    let resp_value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|_| "fetch failed".to_string())?;
+    let resp: web_sys::Response = resp_value.dyn_into().map_err(|_| "cast response failed".to_string())?;
+    if !resp.ok() {
+        return Err(format!("http status {}", resp.status()));
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "read text failed".to_string())?)
+        .await
+        .map_err(|_| "await text failed".to_string())?
+        .as_string()
+        .ok_or_else(|| "text to string failed".to_string())?;
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+async fn fetch_post(url: &str, body: &Value) -> Result<Value, String> {
+    let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+    let headers = web_sys::Headers::new().map_err(|_| "headers failed".to_string())?;
+    headers.set("Content-Type", "application/json").map_err(|_| "header set failed".to_string())?;
+    let opts = web_sys::RequestInit::new();
+    opts.set_method("POST");
+    opts.set_headers(&headers);
+    opts.set_body(&wasm_bindgen::JsValue::from_str(&body.to_string()));
+    let request = web_sys::Request::new_with_str_and_init(url, &opts)
+        .map_err(|_| "build request failed".to_string())?;
+    let resp_value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
+        .await.map_err(|_| "fetch failed".to_string())?;
+    let resp: web_sys::Response = resp_value.dyn_into().map_err(|_| "cast response failed".to_string())?;
+    let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "read text failed".to_string())?)
+        .await.map_err(|_| "await text failed".to_string())?
+        .as_string().ok_or_else(|| "text to string failed".to_string())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if !resp.ok() {
+        let detail = parsed.get("error").and_then(|x| x.as_str())
+            .or_else(|| parsed.get("message").and_then(|x| x.as_str()))
+            .unwrap_or("");
+        return Err(format!("http {}: {}", resp.status(), detail));
+    }
+    Ok(parsed)
+}
+
+/// 把库内代码 sh.600519 转成展示/业务常用代码 600519.SH。
+fn market_code(s: &str) -> String {
+    if let Some((ex, code)) = s.split_once('.') {
+        let e = ex.to_ascii_lowercase();
+        if matches!(e.as_str(), "sh" | "sz" | "bj") && !code.is_empty() {
+            return format!("{}.{}", code, e.to_ascii_uppercase());
+        }
+    }
+    s.to_string()
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}

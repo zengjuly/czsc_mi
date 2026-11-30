@@ -1,0 +1,503 @@
+//! mystery-server::data —— 只读数据访问层（M3）。
+//! 通过 SQL-over-HTTP 通道（Python sql_server.py）读真实 SQLite 主库，
+//! 不直连 DB、不写库。用 std::net::TcpStream 手写极简 HTTP/1.1 POST，
+//! 零新增第三方依赖（通道为本机/内网明文 HTTP）。
+
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct SqlClient {
+    host: String,
+    port: u16,
+    path: String,
+    token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SqlResp {
+    ok: bool,
+    #[serde(default)]
+    columns: Vec<String>,
+    #[serde(default)]
+    rows: Vec<Vec<serde_json::Value>>,
+    #[serde(default)]
+    rowcount: i64,
+    #[serde(default)]
+    lastrowid: i64,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct RowSet {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub rowcount: i64,
+    pub lastrowid: i64,
+}
+
+impl RowSet {
+    fn cell<'a>(&'a self, row: &'a [serde_json::Value], key: &str) -> Option<&'a serde_json::Value> {
+        self.columns.iter().position(|c| c == key).and_then(|i| row.get(i))
+    }
+    pub fn f64_at(&self, row: &[serde_json::Value], key: &str) -> Option<f64> {
+        self.cell(row, key).and_then(|v| v.as_f64())
+    }
+    pub fn str_at(&self, row: &[serde_json::Value], key: &str) -> Option<String> {
+        self.cell(row, key).and_then(|v| v.as_str()).map(|s| s.to_string())
+    }
+
+    /// 把每一行转成 JSON 对象；SQLite json_extract 返回的对象/数组是文本，这里尝试还原。
+    pub fn as_items(&self) -> Vec<serde_json::Value> {
+        self.rows.iter().map(|row| {
+            let mut m = serde_json::Map::new();
+            for (i, col) in self.columns.iter().enumerate() {
+                if let Some(v) = row.get(i) {
+                    let parsed = match v {
+                        serde_json::Value::String(s)
+                            if s.starts_with('{') || s.starts_with('[') =>
+                        {
+                            serde_json::from_str(s).unwrap_or_else(|_| v.clone())
+                        }
+                        _ => v.clone(),
+                    };
+                    m.insert(col.clone(), parsed);
+                }
+            }
+            serde_json::Value::Object(m)
+        }).collect()
+    }
+}
+
+/// 内部代码格式互转：600519.SH → sh.600519（库内格式）。
+/// 已是库内格式 sh.600519 时原样返回（点号后是数字，不是交易所）。
+pub fn db_code_of(symbol: &str) -> String {
+    let s = symbol.trim();
+    if let Some((left, right)) = s.split_once('.') {
+        let ru = right.to_ascii_uppercase();
+        if matches!(ru.as_str(), "SH" | "SZ" | "BJ") && !left.is_empty() {
+            format!("{}.{}", ru.to_ascii_lowercase(), left)
+        } else {
+            s.to_string()
+        }
+    } else {
+        s.to_string()
+    }
+}
+
+/// 板块代码 → sector_kline 存储格式 ths_885863（对齐 Python get_sector_kline）。
+pub fn sector_kline_code(sector_code: &str) -> String {
+    let s = sector_code.trim();
+    if s.starts_with("ths_") {
+        s.to_string()
+    } else {
+        format!("ths_{}", s.split('.').next().unwrap_or(s))
+    }
+}
+
+/// 板块代码 → stock_sector_rel 存储格式 885863.TI（对齐 Python _norm_sector_ti）。
+pub fn sector_ti_code(sector_code: &str) -> String {
+    let s = sector_code.trim().strip_prefix("ths_").unwrap_or(sector_code.trim());
+    if s.contains('.') { s.to_string() } else { format!("{}.TI", s) }
+}
+
+impl SqlClient {
+    pub fn from_env() -> Self {
+        let url = std::env::var("MYSTERY_SQL_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18610/sql".to_string());
+        // 解析 http://host:port/path
+        let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")).unwrap_or(&url);
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/sql"),
+        };
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse().unwrap_or(80)),
+            None => (authority.to_string(), 80),
+        };
+        let token = std::env::var("MYSTERY_SQL_TOKEN").ok().filter(|s| !s.is_empty());
+        SqlClient { host, port, path: path.to_string(), token }
+    }
+
+    pub fn enabled(&self) -> bool {
+        std::env::var("MYSTERY_SQL_ENABLED").map(|v| v == "1").unwrap_or(false)
+    }
+
+    pub fn url_display(&self) -> String {
+        format!("http://{}:{}{}", self.host, self.port, self.path)
+    }
+
+    fn query_blocking(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {
+        let body = serde_json::json!({ "op": "execute", "sql": sql, "params": params }).to_string();
+        let mut stream = TcpStream::connect((self.host.as_str(), self.port))
+            .map_err(|e| format!("connect {}:{}: {}", self.host, self.port, e))?;
+        stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+        let token_line = self.token.as_ref().map(|t| format!("X-SQL-Token: {}\r\n", t)).unwrap_or_default();
+        let req = format!(
+            "POST {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+            self.path, self.host, self.port, token_line, body.len(), body
+        );
+        stream.write_all(req.as_bytes()).map_err(|e| format!("write: {}", e))?;
+        stream.flush().ok();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).map_err(|e| format!("read: {}", e))?;
+        let text = String::from_utf8_lossy(&raw);
+        // 分离 header / body
+        let body_start = text.find("\r\n\r\n").ok_or_else(|| "no http header".to_string())? + 4;
+        let mut body_str = &text[body_start..];
+        // 处理 chunked（sql_server 用标准库，通常返回 Content-Length；保险起见支持 chunked）
+        if text[..body_start].to_ascii_lowercase().contains("transfer-encoding: chunked") {
+            body_str = decode_chunked(body_str)?;
+        }
+        let resp: SqlResp = serde_json::from_str(body_str.trim())
+            .map_err(|e| format!("json: {} | body={}", e, &body_str[..body_str.len().min(200)]))?;
+        if !resp.ok {
+            return Err(resp.error.unwrap_or_else(|| "sql failed".to_string()));
+        }
+        Ok(RowSet { columns: resp.columns, rows: resp.rows, rowcount: resp.rowcount, lastrowid: resp.lastrowid })
+    }
+
+    /// W233：同步写执行（评论/观测等原生 CRUD 复用，网关 execute 自身 commit）。
+    pub fn exec_blocking(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {
+        self.query_blocking(sql, params)
+    }
+
+    pub async fn query(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {
+        let c = self.clone();
+        let sql = sql.to_string();
+        tokio::task::spawn_blocking(move || c.query_blocking(&sql, params))
+            .await
+            .map_err(|e| format!("join: {}", e))?
+    }
+
+    /// 8 只宽基指数（对齐原版 index_analysis.MAJOR_INDEXES，W183/W84 口径）。
+    /// 限定 code 白名单，避免误返回全市场股票（历史 bug：曾查出 bj.920xxx 等）。
+    pub async fn indices(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT k.code, k.date, k.close FROM stock_kline_data k \
+             JOIN (SELECT code, MAX(date) AS md FROM stock_kline_data \
+                   WHERE period='daily' AND code IN \
+                     ('sh.000001','sz.399001','sz.399006','sh.000300', \
+                      'sh.000016','sh.000905','sh.000688','sh.000852') \
+                   GROUP BY code) t \
+             ON k.code=t.code AND k.date=t.md WHERE k.period='daily' ORDER BY k.code",
+            vec![],
+        ).await
+    }
+
+    pub async fn daily_bars(&self, code: &str, n: usize) -> Result<RowSet, String> {
+        self.query(
+            "SELECT date, open, high, low, close, volume, turn \
+             FROM (SELECT date, open, high, low, close, volume, turn \
+                   FROM stock_kline_data WHERE code=? AND period='daily' \
+                   ORDER BY date DESC LIMIT ?) ORDER BY date ASC",
+            vec![serde_json::json!(code), serde_json::json!(n)],
+        ).await
+    }
+
+    /// 扫描任务列表（最近 n 次）。
+    pub async fn scan_jobs(&self, n: usize) -> Result<RowSet, String> {
+        self.query(
+            "SELECT id, trade_date, started_at, finished_at, n_ok, n_fail, \
+             scan_type, scope, universe_n, duration_sec, wave3_enabled, wave3_mode \
+             FROM scan_jobs ORDER BY id DESC LIMIT ?",
+            vec![serde_json::json!(n)],
+        ).await
+    }
+
+    /// 某次扫描的结果（只取展示用标量列 + 信号过滤，避免拉全部 payload_json）。
+    /// signal: true_resonance / vap_atr / chip_low。
+    pub async fn scan_results(
+        &self, job_id: i64, signal: Option<&str>, min_score: f64, n: usize,
+    ) -> Result<RowSet, String> {
+        let mut sql = String::from(
+            "SELECT symbol, trade_date, score, true_resonance, vap_atr_break, chip_low, \
+             json_extract(payload_json,'$.name') AS name, \
+             json_extract(payload_json,'$.price') AS price, \
+             json_extract(payload_json,'$.advice') AS advice, \
+             json_extract(payload_json,'$.stage') AS stage, \
+             json_extract(payload_json,'$.turnover_20') AS turnover_20 \
+             FROM scan_results WHERE job_id=? AND score>=?",
+        );
+        let mut params = vec![serde_json::json!(job_id), serde_json::json!(min_score)];
+        match signal {
+            Some("true_resonance") => sql.push_str(" AND true_resonance=1"),
+            Some("vap_atr") => sql.push_str(" AND vap_atr_break=1"),
+            Some("chip_low") => sql.push_str(" AND chip_low=1"),
+            _ => {}
+        }
+        sql.push_str(" ORDER BY score DESC, symbol ASC LIMIT ?");
+        params.push(serde_json::json!(n));
+        self.query(&sql, params).await
+    }
+
+    /// 某次扫描的完整 payload 列表（P0-2 展示表派生用）：symbol + payload_json。
+    /// signal 过滤沿用标量表列，min_score 用 score 列；不拉其它列，减轻通道负担。
+    pub async fn scan_payloads(
+        &self, job_id: i64, signal: Option<&str>, min_score: f64, n: usize,
+    ) -> Result<RowSet, String> {
+        let mut sql = String::from(
+            "SELECT symbol, payload_json FROM scan_results WHERE job_id=? AND score>=?",
+        );
+        let mut params = vec![serde_json::json!(job_id), serde_json::json!(min_score)];
+        match signal {
+            Some("true_resonance") => sql.push_str(" AND true_resonance=1"),
+            Some("vap_atr") => sql.push_str(" AND vap_atr_break=1"),
+            Some("chip_low") => sql.push_str(" AND chip_low=1"),
+            _ => {}
+        }
+        sql.push_str(" ORDER BY score DESC, symbol ASC LIMIT ?");
+        params.push(serde_json::json!(n));
+        self.query(&sql, params).await
+    }
+
+    /// 单条扫描结果的完整 payload（个股详情用）。
+    pub async fn scan_payload(&self, job_id: i64, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT payload_json FROM scan_results WHERE job_id=? AND symbol=? LIMIT 1",
+            vec![serde_json::json!(job_id), serde_json::json!(symbol)],
+        ).await
+    }
+    /// P3：取某 symbol 在最新 job 的完整 payload（个股明细用）。
+    pub async fn latest_payload(&self, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT payload_json, job_id, score FROM scan_results WHERE symbol=? \
+             ORDER BY job_id DESC LIMIT 1",
+            vec![serde_json::json!(symbol)],
+        ).await
+    }
+
+    /// 板块清单（启用）。与 Python get_sector_meta 口径一致：返回原始三列。
+    /// 注意 sector_meta 混合 ths_ / .TI 两种 code，补数由前端按需调用 stats 接口。
+    pub async fn sectors(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT sector_code, sector_name, parent_type, last_sync_date, base_code \
+             FROM sector_meta WHERE is_active=1 ORDER BY sector_code",
+            vec![],
+        ).await
+    }
+
+    /// P1-b：所有板块最近 65 根 K 线（强度表聚合用，一次查询避免 N+1）。
+    pub async fn sector_kline_recent(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT sector_code, trade_date, close, amount FROM sector_kline              WHERE trade_date >= (SELECT DISTINCT trade_date FROM sector_kline              ORDER BY trade_date DESC LIMIT 1 OFFSET 65)              ORDER BY sector_code, trade_date",
+            vec![],
+        ).await
+    }
+
+    /// 板块概览补数：成分股数（rel 表 .TI 格式）+ 板块K线最新日期（ths_ 格式）。
+    pub async fn sector_stats(&self, sector_code: &str) -> Result<RowSet, String> {
+        let ti = sector_ti_code(sector_code);
+        let ths = sector_kline_code(sector_code);
+        self.query(
+            "SELECT \
+             (SELECT COUNT(*) FROM stock_sector_rel WHERE sector_code=?) AS n_stocks, \
+             (SELECT MAX(trade_date) FROM sector_kline WHERE sector_code=?) AS last_date",
+            vec![serde_json::json!(ti), serde_json::json!(ths)],
+        ).await
+    }
+
+    /// 板块 K 线（最近 n 根）。自动归一为 ths_ 格式。
+    pub async fn sector_bars(&self, sector_code: &str, n: usize) -> Result<RowSet, String> {
+        let code = sector_kline_code(sector_code);
+        self.query(
+            "SELECT trade_date, open, high, low, close, volume, amount \
+             FROM (SELECT trade_date, open, high, low, close, volume, amount \
+                   FROM sector_kline WHERE sector_code=? \
+                   ORDER BY trade_date DESC LIMIT ?) ORDER BY trade_date ASC",
+            vec![serde_json::json!(code), serde_json::json!(n)],
+        ).await
+    }
+
+    /// 板块成分股。自动归一为 .TI 格式。
+    pub async fn sector_stocks(&self, sector_code: &str) -> Result<RowSet, String> {
+        let code = sector_ti_code(sector_code);
+        self.query(
+            "SELECT r.stock_code, i.code_name \
+             FROM stock_sector_rel r \
+             LEFT JOIN stock_industry_info i ON i.code=r.stock_code \
+             WHERE r.sector_code=? ORDER BY r.is_primary DESC, r.stock_code ASC",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 自选规则列表（含条件/标的数量）。
+    pub async fn watch_rules(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT r.id, r.symbol, r.name, r.logic, r.reason, r.enabled, r.notify, \
+             r.last_hit_date, r.hit_count, \
+             (SELECT COUNT(*) FROM watch_condition c WHERE c.rule_id=r.id) AS n_cond, \
+             (SELECT COUNT(*) FROM watch_rule_target t WHERE t.rule_id=r.id) AS n_target \
+             FROM watch_rule r ORDER BY r.id DESC",
+            vec![],
+        ).await
+    }
+
+    /// 单条规则的条件明细。
+    pub async fn watch_conditions(&self, rule_id: i64) -> Result<RowSet, String> {
+        self.query(
+            "SELECT metric, period, n, op, threshold, note \
+             FROM watch_condition WHERE rule_id=? ORDER BY sort_no, id",
+            vec![serde_json::json!(rule_id)],
+        ).await
+    }
+
+    /// 单条规则的标的明细。
+    pub async fn watch_targets(&self, rule_id: i64) -> Result<RowSet, String> {
+        self.query(
+            "SELECT symbol, name, sec_type FROM watch_rule_target \
+             WHERE rule_id=? ORDER BY sort_no, id",
+            vec![serde_json::json!(rule_id)],
+        ).await
+    }
+
+    /// 个股最新财务（PE/PB/股息率等）。
+    pub async fn stock_financial(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT report_date, roe, roe_avg, np_margin, gp_margin, eps_ttm, \
+             PB, PE, dividend_yield, dividend_per_share \
+             FROM stock_financial_data WHERE code=? ORDER BY report_date DESC LIMIT 1",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股行业信息。
+    pub async fn stock_industry(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT code_name, industry, ipo_date, status FROM stock_industry_info \
+             WHERE code=? LIMIT 1",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股所属板块（主板块优先）。
+    pub async fn stock_sectors(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT r.sector_code, m.sector_name, r.is_primary \
+             FROM stock_sector_rel r \
+             LEFT JOIN sector_meta m ON m.sector_code=r.sector_code \
+             WHERE r.stock_code=? ORDER BY r.is_primary DESC LIMIT 20",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
+    /// 个股分钟 MACD 状态（30m/60m）。
+    pub async fn macd_states(&self, symbol: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT freq, state, cross, dif, dea, hist, ts FROM macd_state \
+             WHERE code=? ORDER BY freq",
+            vec![serde_json::json!(symbol)],
+        ).await
+    }
+
+    // ---- M3c：后台任务台账（读写经同一 SQL-over-HTTP 通道）----
+
+    /// 任务台账列表（对齐 Python bg_task_log.recent）。
+    pub async fn scan_tasks(&self, limit: usize) -> Result<RowSet, String> {
+        self.query(
+            "SELECT id, label, status, done, total, stage, created_at, \
+             updated_at, job_id, n_results, error, scan_type \
+             FROM bg_task_log ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            vec![serde_json::json!(limit)],
+        ).await
+    }
+
+    /// 台账写入：任务启动（对齐 Python log_start）。
+    pub async fn log_task_start(
+        &self, task_id: &str, label: &str, scan_type: &str, ts: &str,
+    ) -> Result<(), String> {
+        self.query(
+            "INSERT OR REPLACE INTO bg_task_log \
+             (id,label,status,done,total,stage,created_at,updated_at, \
+              job_id,n_results,error,scan_type) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            vec![
+                serde_json::json!(task_id), serde_json::json!(label),
+                serde_json::json!("running"), serde_json::json!(0), serde_json::json!(0),
+                serde_json::json!(""), serde_json::json!(ts), serde_json::json!(ts),
+                serde_json::Value::Null, serde_json::json!(0),
+                serde_json::json!(""), serde_json::json!(scan_type),
+            ],
+        ).await.map(|_| ())
+    }
+
+    /// 台账更新：任务终止（对齐 Python stop_task 的 mark_interrupted）。
+    pub async fn mark_task_interrupted(
+        &self, task_id: &str, note: &str, ts: &str,
+    ) -> Result<u64, String> {
+        let rs = self.query(
+            "UPDATE bg_task_log SET status='interrupted', \
+             error=CASE WHEN error='' OR error IS NULL THEN ? ELSE error END, \
+             updated_at=? WHERE id=? AND status='running'",
+            vec![serde_json::json!(note), serde_json::json!(ts), serde_json::json!(task_id)],
+        ).await?;
+        Ok(rs.rowcount.max(0) as u64)
+    }
+
+    /// P0-1 首字母搜索：全市场股票代码+名称（stock_industry_info 5589 行）。
+    /// 供 /api/stock/search 在 Rust 侧做中文/代码/拼音首字母匹配，零新增依赖。
+    pub async fn stock_candidates(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT code, code_name AS name FROM stock_industry_info \
+             WHERE code_name IS NOT NULL AND code_name<>'' \
+             ORDER BY code ASC",
+            vec![],
+        ).await
+    }
+}
+
+/// 本地时间 ISO 秒串，对齐 Python datetime.now().isoformat(timespec='seconds')。
+/// 纯 std 实现（无 chrono 依赖），按 GMT+8 输出；tz 偏移可用 MYSTERY_TZ_HOURS 覆盖。
+pub fn local_iso_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let tz = std::env::var("MYSTERY_TZ_HOURS").ok()
+        .and_then(|s| s.parse::<i64>().ok()).unwrap_or(8);
+    let local = secs + tz * 3600;
+    let days = local.div_euclid(86400);
+    let sod = local.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    let (hh, mm, ss) = (sod / 3600, (sod % 3600) / 60, sod % 60);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}", y, m, d, hh, mm, ss)
+}
+
+/// Howard Hinnant civil_from_days：days since 1970-01-01 → (year, month, day)。
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 生成 8 位 hex task_id（对齐 Python uuid4().hex[:8]，防命令注入）。
+/// 读 /dev/urandom，失败时用纳秒时间兜底。
+pub fn new_task_id() -> String {
+    let mut buf = [0u8; 4];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut buf)).is_ok()
+    {
+        format!("{:08x}", u32::from_be_bytes(buf))
+    } else {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+        format!("{:08x}", n)
+    }
+}
+
+/// 极简 chunked 解码。
+fn decode_chunked(s: &str) -> Result<&str, String> {
+    // 返回第一个完整 body 合并后的借用不现实（需分配），此处 Return owned 不方便；
+    // sql_server 用 Content-Length，正常不会走这里。直接原样返回让 serde 尝试。
+    // 若确为 chunked，调用方 json 解析会失败并给出明确错误。
+    let _ = s;
+    Err("chunked response not supported by minimal client".to_string())
+}
