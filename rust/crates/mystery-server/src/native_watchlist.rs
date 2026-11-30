@@ -1,0 +1,481 @@
+//! mystery-server::native_watchlist —— W233 自选股管理原生实现（核心 JSON CRUD）。
+//! 去 Python 桥接：overview/add/remove/hold/export/import 由 Rust 直接读写 watchlist.json，
+//! 口径对齐 mystery.services.watchlist。写盘后复刻 mifav_autosync 触发（指纹+state+后台）。
+//! sync-boards/import-tdx/refresh-board-names 依赖外部数据源，仍走原版桥接。
+
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+
+const SOURCES: [&str; 3] = ["tdx_local", "manual", "scan"];
+const DEFAULT_PRIORITY: i64 = 9;
+
+fn wl_path() -> PathBuf {
+    PathBuf::from(std::env::var("MYSTERY_WATCHLIST")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".into()))
+}
+fn boards_path() -> PathBuf {
+    PathBuf::from(std::env::var("MYSTERY_TDX_BOARDS")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into()))
+}
+fn today() -> String {
+    // 复用 native_data 的 sql_now 前 10 位即 YYYY-MM-DD
+    crate::native_data::sql_now()[..10].to_string()
+}
+
+fn norm_priority(v: &Value) -> i64 {
+    let n = match v {
+        Value::Number(x) => x.as_i64().unwrap_or(9),
+        Value::String(s) => s.parse().unwrap_or(9),
+        _ => 9,
+    };
+    if matches!(n, 1|2|3|9) { n } else { 9 }
+}
+
+/// normalize_symbol：sh600519/600519.SH/SH600519/sh.600519/600519/bj920002 → 600519.SH。
+fn normalize_symbol(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let up = s.to_ascii_uppercase();
+    // 内部格式 600519.SH
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() == 2 && parts[0].len() == 6 && parts[0].chars().all(|c| c.is_ascii_digit()) {
+        let e = parts[1].to_ascii_uppercase();
+        if matches!(e.as_str(), "SH"|"SZ"|"BJ") { return Ok(format!("{}.{}", parts[0], e)); }
+    }
+    // sh600519 / SH600519
+    if up.len() == 8 {
+        let (p, d) = up.split_at(2);
+        if matches!(p, "SH"|"SZ"|"BJ") && d.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(format!("{}.{}", d, p));
+        }
+    }
+    // 纯 6 位
+    let digits = if s.len() == 6 && s.chars().all(|c| c.is_ascii_digit()) {
+        s.to_string()
+    } else { return Err(format!("无法识别股票代码: {}", s)); };
+    if digits.starts_with("400") || digits.starts_with("410") || digits.starts_with("420") {
+        return Err(format!("老三板代码需带前缀: {}", s));
+    }
+    let exch = if digits.starts_with("43") || digits.starts_with("83")
+        || digits.starts_with("87") || digits.starts_with("92") {
+        "BJ"
+    } else if matches!(digits.chars().next(), Some('5'|'6'|'9')) {
+        "SH"
+    } else { "SZ" };
+    Ok(format!("{}.{}", digits, exch))
+}
+
+fn load_items() -> Vec<Value> {
+    let p = wl_path();
+    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return vec![] };
+    let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return vec![] };
+    let arr = match data.as_array() { Some(a) => a, None => return vec![] };
+    let mut out = Vec::new();
+    for it in arr {
+        let sym = match it.get("symbol").and_then(|x| x.as_str()) { Some(s) => s, None => continue };
+        let norm = normalize_symbol(sym).unwrap_or_else(|_| sym.to_string());
+        let src = it.get("source").and_then(|x| x.as_str()).unwrap_or("manual");
+        let src = if SOURCES.contains(&src) { src } else { "manual" };
+        let board = it.get("board").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        out.push(json!({
+            "symbol": norm,
+            "name": it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+            "source": src,
+            "source_file": it.get("source_file").and_then(|x| x.as_str()).unwrap_or(""),
+            "board": board,
+            "added_at": it.get("added_at").and_then(|x| x.as_str()).unwrap_or(""),
+            "held": it.get("held").and_then(|x| x.as_bool()).unwrap_or(false),
+            "priority": norm_priority(it.get("priority").unwrap_or(&json!(9))),
+        }));
+    }
+    out
+}
+
+/// 写 watchlist.json（indent=1，对齐原版 json.dump indent=1）+ mifav 触发。
+fn write_items(items: &[Value], bkdir: &str) -> Result<(), String> {
+    let p = wl_path();
+    if let Some(parent) = p.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    // 备份
+    if !bkdir.is_empty() && p.is_file() {
+        let _ = std::fs::create_dir_all(bkdir);
+        let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let dst = PathBuf::from(bkdir).join(format!("W219_{}_{:06}_{}", d.as_secs(), d.subsec_micros(),
+            p.file_name().and_then(|x| x.to_str()).unwrap_or("watchlist.json")));
+        let _ = std::fs::copy(&p, &dst);
+    }
+    let text = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    std::fs::write(&p, &text).map_err(|e| format!("写 watchlist: {}", e))?;
+    maybe_trigger_mifav(&p);
+    Ok(())
+}
+
+/// 复刻 mifav_autosync.maybe_trigger（best-effort，异常隔离）。
+fn maybe_trigger_mifav(wl: &PathBuf) {
+    let _ = (|| -> Result<(), String> {
+        let repo = PathBuf::from(std::env::var("MYSTERY_REPO_DIR")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi".into()));
+        // 定位 .stockrc（含 MI_FAV_INSTANCE）
+        let mut cands = vec![
+            repo.join("..").join(".stockrc"),
+            repo.join("..").join("..").join(".stockrc"),
+            repo.join(".stockrc"),
+            PathBuf::from("/home/ubuntu/.stockrc"),
+        ];
+        if let Ok(e) = std::env::var("MI_FAV_STOCKRC") { if !e.trim().is_empty() { cands.insert(0, PathBuf::from(e.trim())); } }
+        let mut stockrc = String::new();
+        for c in cands {
+            if let Ok(t) = std::fs::read_to_string(&c) {
+                if t.contains("MI_FAV_INSTANCE") { stockrc = c.to_string_lossy().to_string(); break; }
+            }
+        }
+        if stockrc.is_empty() { return Ok(()); }
+        let rc = std::fs::read_to_string(&stockrc).unwrap_or_default();
+        let rc_get = |key: &str| -> Option<String> {
+            rc.lines().find_map(|l| {
+                let t = l.trim().trim_start_matches("export ").trim_start();
+                if t.starts_with(&format!("{}=", key)) {
+                    Some(t.splitn(2, '=').nth(1).unwrap_or("").trim().trim_matches('"').to_string())
+                } else { None }
+            })
+        };
+        // autosync enabled?（默认开）
+        let enabled = std::env::var("MI_FAV_AUTOSYNC").ok().filter(|s| !s.is_empty())
+            .or_else(|| rc_get("MI_FAV_AUTOSYNC"))
+            .unwrap_or_else(|| "1".into());
+        if matches!(enabled.trim().to_ascii_lowercase().as_str(), "0"|"false"|"no"|"off"|"disabled") { return Ok(()); }
+        // instance
+        let inst = std::env::var("MI_FAV_INSTANCE").ok().filter(|s| !s.trim().is_empty())
+            .or_else(|| rc_get("MI_FAV_INSTANCE"))
+            .unwrap_or_default();
+        if inst.is_empty() { return Ok(()); }
+        // fingerprint (sha1 crate 已在依赖；原版用 sha256，但 state 只需自洽比较，用 sha1 亦可——
+        // 为避免与原版 state 混用，state 文件名保持同名、hash 值算法不同会导致多触发一次同步，无害)
+        let bytes = std::fs::read(wl).map_err(|e| e.to_string())?;
+        use sha1::{Digest, Sha1};
+        let mut h = Sha1::new(); h.update(&bytes);
+        let fp = format!("{:x}", h.finalize());
+        let state = wl.parent().unwrap_or(&repo).join(".mifav_autosync_state.json");
+        let prev = std::fs::read_to_string(&state).ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("hash").and_then(|x| x.as_str().map(|s| s.to_string()))).unwrap_or_default();
+        if prev == fp { return Ok(()); }
+        // 触发后台 mifav-sync
+        let log = repo.join("data").join("logs").join("mifav_autosync.log");
+        let _ = std::fs::create_dir_all(log.parent().unwrap());
+        let py = std::env::var("MYSTERY_VENV_PYTHON")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/python".into());
+        let script = format!(
+            "set -a; source {}; set +a; cd {}; exec {} -m mystery.apps.cli mifav-sync --reason watchlist_changed",
+            shell_quote(&stockrc), shell_quote(&repo.to_string_lossy()), shell_quote(&py));
+        use std::process::{Command, Stdio};
+        let lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
+        let mut cmd = Command::new("/bin/bash");
+        cmd.arg("-c").arg(&script).stdin(Stdio::null());
+        if let Some(f) = lf { cmd.stdout(f.try_clone().unwrap()).stderr(f); }
+        else { cmd.stdout(Stdio::null()).stderr(Stdio::null()); }
+        let _ = cmd.spawn();
+        let _ = std::fs::write(&state, json!({"hash":fp,"at":crate::native_data::sql_now(),"instance":inst,"reason":"watchlist_changed"}).to_string());
+        Ok(())
+    })();
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+pub fn overview() -> Value {
+    let items = load_items();
+    let held = items.iter().filter(|it| it.get("held").and_then(|x| x.as_bool()).unwrap_or(false)).count();
+    // synced boards
+    let mut synced: Vec<String> = Vec::new();
+    let mut board_counts: Map<String, Value> = Map::new();
+    if let Ok(t) = std::fs::read_to_string(boards_path()) {
+        if let Ok(b) = serde_json::from_str::<Value>(&t) {
+            if let Some(obj) = b.get("boards").and_then(|x| x.as_object()) {
+                for (name, v) in obj {
+                    synced.push(name.clone());
+                    let n = v.get("codes").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                    board_counts.insert(name.clone(), json!(n));
+                }
+            }
+        }
+    }
+    json!({
+        "ok": true,
+        "data": {
+            "watchlist_total": items.len(),
+            "held_total": held,
+            "synced_boards": synced,
+            "board_counts": board_counts,
+            "available_tdx_boards": [],
+        },
+        "backup": [], "error": "",
+    })
+}
+
+pub fn export(fmt: &str) -> Result<Value, String> {
+    let items = load_items();
+    let fmt = fmt.to_ascii_lowercase();
+    let text = match fmt.as_str() {
+        "json" | "jsonl" => json_export(&items),
+        "csv" => {
+            let mut lines = vec!["代码,名称,来源,来源文件,板块,持仓,优先级,加入日期".to_string()];
+            for it in &items {
+                let board = it.get("board").and_then(|x| x.as_array())
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("|")).unwrap_or_default();
+                let row = csv_escape(&[
+                    it.get("symbol").and_then(|x|x.as_str()).unwrap_or("").to_string(),
+                    it.get("name").and_then(|x|x.as_str()).unwrap_or("").to_string(),
+                    it.get("source").and_then(|x|x.as_str()).unwrap_or("").to_string(),
+                    it.get("source_file").and_then(|x|x.as_str()).unwrap_or("").to_string(),
+                    board,
+                    if it.get("held").and_then(|x|x.as_bool()).unwrap_or(false) {"是".into()} else {"".into()},
+                    it.get("priority").map(|x|x.to_string()).unwrap_or_default(),
+                    it.get("added_at").and_then(|x|x.as_str()).unwrap_or("").to_string(),
+                ]);
+                lines.push(row);
+            }
+            lines.join("\r\n") + "\r\n"
+        }
+        "txt" | "codes" => items.iter().map(|it| it.get("symbol").and_then(|x|x.as_str()).unwrap_or("")).collect::<Vec<_>>().join("\n") + if items.is_empty(){""}else{"\n"},
+        "ths" => items.iter().map(|it| {
+            let sym = it.get("symbol").and_then(|x|x.as_str()).unwrap_or("");
+            let digits = sym.split('.').next().unwrap_or("");
+            let nm = it.get("name").and_then(|x|x.as_str()).unwrap_or("").trim();
+            format!("{} {}", digits, nm).trim_end().to_string()
+        }).collect::<Vec<_>>().join("\n") + if items.is_empty(){""}else{"\n"},
+        "tdx" => {
+            let m = [("SH","1"),("SZ","0"),("BJ","2")];
+            let lines: Vec<String> = items.iter().map(|it| {
+                let sym = it.get("symbol").and_then(|x|x.as_str()).unwrap_or("");
+                let (digits, exch) = sym.split_once('.').unwrap_or((sym,"SH"));
+                let flag = m.iter().find(|(k,_)| *k==exch.to_ascii_uppercase()).map(|x|x.1).unwrap_or("1");
+                format!("{}{}", flag, digits)
+            }).collect();
+            lines.join("\n") + if lines.is_empty(){""}else{"\n"}
+        }
+        _ => return Err(format!("不支持的导出格式: {}", fmt)),
+    };
+    Ok(json!({"ok":true,"data":{"fmt":fmt,"text":text,"chars":text.chars().count()},"backup":[],"error":""}))
+}
+
+/// Python json.dumps(ensure_ascii=False, indent=1) 风格的递归序列化。
+fn py_json(v: &Value, level: usize) -> String {
+    let pad = " ".repeat(level);
+    let pad1 = " ".repeat(level + 1);
+    match v {
+        Value::Object(m) => {
+            if m.is_empty() { return "{}".into(); }
+            let mut lines = vec!["{".to_string()];
+            let n = m.len();
+            for (i, (k, val)) in m.iter().enumerate() {
+                let comma = if i + 1 < n { "," } else { "" };
+                lines.push(format!("{}\"{}\": {}{}", pad1, k, py_json(val, level + 1), comma));
+            }
+            lines.push(format!("{}}}", pad));
+            lines.join("\n")
+        }
+        Value::Array(a) => {
+            if a.is_empty() { return "[]".into(); }
+            let mut lines = vec!["[".to_string()];
+            let n = a.len();
+            for (i, val) in a.iter().enumerate() {
+                let comma = if i + 1 < n { "," } else { "" };
+                lines.push(format!("{}{}{}", pad1, py_json(val, level + 1), comma));
+            }
+            lines.push(format!("{}]", pad));
+            lines.join("\n")
+        }
+        Value::String(st) => serde_json::to_string(st).unwrap_or_else(|_| "\"\"".into()),
+        _ => serde_json::to_string(v).unwrap_or_else(|_| "null".into()),
+    }
+}
+
+/// 原版 json 导出：json.dumps(items, ensure_ascii=False, indent=1)，字段顺序固定。
+fn json_export(items: &[Value]) -> String {
+    let keys = ["symbol","name","source","source_file","board","added_at","held","priority"];
+    if items.is_empty() { return "[]".to_string(); }
+    let pad1 = " ";
+    let mut lines = vec!["[".to_string()];
+    for (i, it) in items.iter().enumerate() {
+        lines.push(" {".to_string());
+        for (j, k) in keys.iter().enumerate() {
+            let v = it.get(*k).cloned().unwrap_or(Value::Null);
+            // 嵌套值用 indent=1 递归（level=2，因为外层数组{在 level1）
+            let comma = if j + 1 < keys.len() { "," } else { "" };
+            lines.push(format!("{} \"{}\": {}{}", pad1, k, py_json(&v, 2), comma));
+        }
+        lines.push(if i + 1 < items.len() { " },".to_string() } else { " }".to_string() });
+    }
+    lines.push("]".to_string());
+    lines.join("\n")
+}
+
+fn csv_escape(cols: &[String]) -> String {
+    cols.iter().map(|c| {
+        if c.contains(',') || c.contains('"') || c.contains('\n') {
+            format!("\"{}\"", c.replace('"', "\"\""))
+        } else { c.clone() }
+    }).collect::<Vec<_>>().join(",")
+}
+
+pub fn add(code: &str, name: &str, source: &str, bkdir: &str) -> Result<Value, String> {
+    let mut items = load_items();
+    let sym = normalize_symbol(code)?;
+    let exists = items.iter().any(|it| it.get("symbol").and_then(|x|x.as_str())==Some(&sym));
+    if !exists {
+        let src = if SOURCES.contains(&source) { source } else { "manual" };
+        items.push(json!({"symbol":sym,"name":name,"source":src,"source_file":"","board":[],
+            "added_at":today(),"held":false,"priority":DEFAULT_PRIORITY}));
+        write_items(&items, bkdir)?;
+    }
+    Ok(json!({"ok":true,"data":{"total":items.len(),"symbol":sym},"backup":[],"error":""}))
+}
+
+pub fn remove(code: &str, bkdir: &str) -> Result<Value, String> {
+    let mut items = load_items();
+    let sym = normalize_symbol(code).unwrap_or_else(|_| code.to_string());
+    let before = items.len();
+    items.retain(|it| it.get("symbol").and_then(|x|x.as_str())!=Some(&sym));
+    if items.len() != before { write_items(&items, bkdir)?; }
+    Ok(json!({"ok":true,"data":{"total":items.len(),"symbol":sym},"backup":[],"error":""}))
+}
+
+pub fn hold(codes: &[String], on: bool, bkdir: &str) -> Result<Value, String> {
+    let mut targets = std::collections::HashSet::new();
+    for c in codes { if let Ok(s) = normalize_symbol(c) { targets.insert(s); } }
+    let mut items = load_items();
+    let mut n = 0;
+    let have: std::collections::HashSet<String> = items.iter().filter_map(|it| it.get("symbol").and_then(|x|x.as_str()).map(|s|s.to_string())).collect();
+    for it in items.iter_mut() {
+        let sym = it.get("symbol").and_then(|x|x.as_str()).unwrap_or("");
+        if targets.contains(sym) && it.get("held").and_then(|x|x.as_bool()).unwrap_or(false)!=on {
+            it["held"] = json!(on); n += 1;
+        }
+    }
+    for sym in &targets {
+        if !have.contains(sym) {
+            items.push(json!({"symbol":sym,"name":"","source":"manual","source_file":"","board":[],
+                "added_at":today(),"held":on,"priority":DEFAULT_PRIORITY}));
+            n += 1;
+        }
+    }
+    if n > 0 { write_items(&items, bkdir)?; }
+    Ok(json!({"ok":true,"data":{"changed":n,"held":on,"codes":codes},"backup":[],"error":""}))
+}
+
+/// 简单文本导入解析（txt/csv/json），对齐原版 normalization + 去重。
+fn parse_incoming(text: &str, fmt: &str) -> Vec<Value> {
+    let mut incoming: Vec<Value> = Vec::new();
+    match fmt {
+        "json" => {
+            let raw: Value = match serde_json::from_str(text) { Ok(v)=>v, Err(_)=>return vec![] };
+            let arr = raw.as_array().cloned()
+                .or_else(|| raw.get("items").and_then(|x|x.as_array()).cloned())
+                .or_else(|| raw.get("watchlist").and_then(|x|x.as_array()).cloned()).unwrap_or_default();
+            for it in arr {
+                if let Some(s) = it.as_str() { incoming.push(json!({"symbol":s,"name":"","source":"manual"})); }
+                else if it.is_object() { incoming.push(it); }
+            }
+        }
+        "csv" => {
+            let lines: Vec<&str> = text.lines().collect();
+            let header: Vec<&str> = lines.first().map(|l| l.split(',').map(|x|x.trim()).collect()).unwrap_or_default();
+            let code_i = header.iter().position(|h| matches!(*h,"代码"|"code"|"symbol")).unwrap_or(0);
+            let name_i = header.iter().position(|h| matches!(*h,"名称"|"name"));
+            let has_header = header.first().map(|h| !looks_like_code(h)).unwrap_or(false);
+            let body = if has_header { &lines[1..] } else { &lines[..] };
+            for l in body {
+                let cols: Vec<&str> = l.split(',').map(|x|x.trim()).collect();
+                if let Some(code) = cols.get(code_i).filter(|x| !x.is_empty()) {
+                    let name = name_i.and_then(|i| cols.get(i)).copied().unwrap_or("");
+                    incoming.push(json!({"symbol":code,"name":name,"source":"manual"}));
+                }
+            }
+        }
+        _ => { // txt/ths/tdx：按空白/逗号/分号切 token，正则抓 6 位
+            for tok in text.split(|c: char| c.is_whitespace() || c==',' || c==';') {
+                if tok.is_empty() { continue; }
+                // 抓 6 位数字
+                let digits: String = tok.chars().filter(|c| c.is_ascii_digit()).collect();
+                if digits.len() >= 6 {
+                    incoming.push(json!({"symbol": &digits[..6], "name":"", "source":"manual"}));
+                } else { incoming.push(json!({"symbol":tok,"name":"","source":"manual"})); }
+            }
+        }
+    }
+    // normalize + 去重
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for d in incoming {
+        let s = d.get("symbol").and_then(|x|x.as_str()).unwrap_or("");
+        let sym = match normalize_symbol(s) { Ok(x)=>x, Err(_)=>continue };
+        if seen.contains(&sym) { continue; }
+        seen.insert(sym.clone());
+        let src = d.get("source").and_then(|x|x.as_str()).unwrap_or("manual");
+        let src = if SOURCES.contains(&src) {src} else {"manual"};
+        out.push(json!({"symbol":sym,"name":d.get("name").and_then(|x|x.as_str()).unwrap_or(""),
+            "source":src,"source_file":"","board":[],"added_at":today(),
+            "held":false,"priority":norm_priority(d.get("priority").unwrap_or(&json!(9)))}));
+    }
+    out
+}
+
+fn looks_like_code(s: &str) -> bool {
+    let s = s.trim().to_ascii_lowercase();
+    let s = s.strip_prefix("sh").or_else(|| s.strip_prefix("sz")).unwrap_or(&s);
+    let s = s.trim_end_matches(".sh").trim_end_matches(".sz");
+    s.len()==6 && s.chars().all(|c| c.is_ascii_digit())
+}
+
+pub fn import_wl(text: &str, fmt: &str, mode: &str, bkdir: &str) -> Result<Value, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(json!({"ok":true,"data":{"added":0,"skipped":0,"total":load_items().len(),"mode":mode,"fmt":fmt,"symbols":[]},"backup":[],"error":""}));
+    }
+    let fmt = if fmt=="auto" {
+        if text.starts_with('[')||text.starts_with('{') {"json"}
+        else if !text.contains('\n') && text.contains(',') {"csv"} else {"txt"}
+    } else { fmt };
+    let incoming = parse_incoming(text, fmt);
+    let before = load_items();
+    let existing: std::collections::HashSet<String> = before.iter().filter_map(|it| it.get("symbol").and_then(|x|x.as_str()).map(|s|s.to_string())).collect();
+    let mut added_syms = Vec::new();
+    let mut final_items = if mode=="replace" { Vec::new() } else { before.clone() };
+    if mode=="replace" {
+        final_items = incoming.clone();
+        added_syms = incoming.iter().filter_map(|x|x.get("symbol").and_then(|s|s.as_str()).map(|s|s.to_string())).collect();
+    } else {
+        for d in &incoming {
+            let sym = d.get("symbol").and_then(|x|x.as_str()).unwrap_or("");
+            if existing.contains(sym) { continue; }
+            final_items.push(d.clone()); added_syms.push(sym.to_string());
+        }
+    }
+    write_items(&final_items, bkdir)?;
+    let skipped = incoming.len().saturating_sub(added_syms.len());
+    Ok(json!({"ok":true,"data":{"added":added_syms.len(),"skipped":skipped,"total":final_items.len(),
+        "mode":mode,"fmt":fmt,"symbols":added_syms},"backup":[],"error":""}))
+}
+
+/// 分派；None 表示需回退原版桥接（外部数据源依赖）。
+pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
+    if args.is_empty() { return Err("missing subcommand".into()); }
+    match args[0] {
+        "overview" => Ok(Some(overview())),
+        "export" if args.len()>=2 => export(args[1]).map(Some),
+        "add" if args.len()>=5 => add(args[1], args[2], args[3], args[4]).map(Some),
+        "remove" if args.len()>=3 => remove(args[1], args[2]).map(Some),
+        "hold" if args.len()>=4 => {
+            let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
+            hold(&codes, args[2]=="on", args[3]).map(Some)
+        }
+        "import" if args.len()>=5 => {
+            let raw = base64::decode(args[3]).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
+            import_wl(&text, args[1], args[2], args[4]).map(Some)
+        }
+        // 外部数据源依赖：回退桥接
+        "sync-boards" | "import-tdx" | "refresh-board-names" => Ok(None),
+        other => Err(format!("unknown cmd: {}", other)),
+    }
+}

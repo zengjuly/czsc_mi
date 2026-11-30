@@ -26,6 +26,8 @@ struct SqlResp {
     #[serde(default)]
     rowcount: i64,
     #[serde(default)]
+    lastrowid: i64,
+    #[serde(default)]
     error: Option<String>,
 }
 
@@ -34,6 +36,7 @@ pub struct RowSet {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
     pub rowcount: i64,
+    pub lastrowid: i64,
 }
 
 impl RowSet {
@@ -155,7 +158,12 @@ impl SqlClient {
         if !resp.ok {
             return Err(resp.error.unwrap_or_else(|| "sql failed".to_string()));
         }
-        Ok(RowSet { columns: resp.columns, rows: resp.rows, rowcount: resp.rowcount })
+        Ok(RowSet { columns: resp.columns, rows: resp.rows, rowcount: resp.rowcount, lastrowid: resp.lastrowid })
+    }
+
+    /// W233：同步写执行（评论/观测等原生 CRUD 复用，网关 execute 自身 commit）。
+    pub fn exec_blocking(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {
+        self.query_blocking(sql, params)
     }
 
     pub async fn query(&self, sql: &str, params: Vec<serde_json::Value>) -> Result<RowSet, String> {

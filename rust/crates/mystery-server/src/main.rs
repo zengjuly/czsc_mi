@@ -21,6 +21,11 @@ mod scan_table;
 mod resonance;
 mod cron;
 mod watchlist;
+mod native_data;
+mod native_config;
+mod native_watchlist;
+mod native_report;
+mod native_accum;
 
 use data::SqlClient;
 
@@ -596,25 +601,10 @@ async fn scan_report_context_handler(
 ) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     if q.job_id <= 0 { return Err(StatusCode::BAD_REQUEST); }
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.report_context_script).arg("context").arg(q.job_id.to_string())
-        .env("MYSTERY_OUTPUT_DIR", "/home/ubuntu/stock/output")
-        .output()
-        .map_err(|e| { eprintln!("[report-context spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if !out.status.success() {
-        eprintln!("[report-context python] {}", String::from_utf8_lossy(&out.stderr).trim());
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    let txt = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(txt.trim())
-        .map_err(|e| { eprintln!("[report-context json] {}", e); StatusCode::BAD_GATEWAY })?;
-    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-        Ok(Json(v))
-    } else {
-        // 报告不存在等：返回 ok:false + 空表，让前端优雅降级（不 500）
-        Ok(Json(v))
-    }
+    // W233：原生 calamine 读 xlsx（口径对齐 report_context_panel.py）。
+    let v = tokio::task::spawn_blocking(move || native_report::context(q.job_id))
+        .await.map_err(|e| { eprintln!("[report-context join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(v))
 }
 
 /// 单条扫描结果完整 payload（个股详情）。
@@ -943,7 +933,9 @@ fn launch_sector_scan(
 /// 供前端折叠展示「全部自选股（动态 N 只）」；items 契约（n_cond/n_target）由脚本补齐。
 async fn watch_rules_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["list"])
+        native_data::run_watch_rules(&st.sql, &["list"]).map_err(|e| {
+            eprintln!("[watch/rules native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[watch/rules join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     let items = v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default();
     let n = items.len();
@@ -961,7 +953,9 @@ async fn watch_detail_handler(
     // W226：走桥接脚本 detail，复用原版 list_rules + dynamic_scopes（口径零偏差）
     let id = q.id.to_string();
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["detail", &id])
+        native_data::run_watch_rules(&st.sql, &["detail", &id]).map_err(|e| {
+            eprintln!("[watch/detail native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[watch/detail join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     let d = v.get("data").cloned().unwrap_or(Value::Null);
     Ok(Json(json!({
@@ -1369,15 +1363,8 @@ async fn stock_full_handler(
     // W225：用原版纯函数现算吸筹研判挂到 payload（口径零偏差，避免前端只有文本）。
     // 增强失败不影响主 payload —— 降级返回原始 payload。
     let payload = if found {
-        let py = st.venv_python.clone();
-        let script = st.stock_detail_script.clone();
-        let repo = st.repo_dir.clone();
-        let dbp = st.db_path.clone();
-        let sym = q.symbol.clone();
-        let enhanced = tokio::task::spawn_blocking(move || {
-            run_stock_detail_script(&py, &script, &repo, &dbp, &sym)
-        }).await.ok().flatten();
-        enhanced.unwrap_or(payload)
+        // W233：原生移植 accumulation_from_result，免 fork Python（口径零偏差）。
+        native_accum::enrich(&payload)
     } else { payload };
     Ok(Json(json!({
         "ok": true, "symbol": q.symbol, "found": found,
@@ -1812,7 +1799,12 @@ fn run_config_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> 
 
 /// 只读：聚合 5 组配置的 fields/display/defaults/exists。
 async fn config_overview_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
-    let v = tokio::task::spawn_blocking(move || run_config_script(&st, &["overview"]))
+    let v = tokio::task::spawn_blocking(move || {
+        let meta = native_config::load_meta().map_err(|e| {
+            eprintln!("[config/meta] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        Ok::<Value, StatusCode>(native_config::overview(&meta))
+    })
         .await.map_err(|e| { eprintln!("[config/overview join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -1836,7 +1828,12 @@ async fn config_save_handler(
     let group = req.group.clone();
     let st2 = st.clone();
     let v = tokio::task::spawn_blocking(move || {
-        run_config_script(&st2, &["save", &group, &opts_str, &backup_dir])
+        let meta = native_config::load_meta().map_err(|e| {
+            eprintln!("[config/meta] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        native_config::save(&meta, &group, &req.opts, &backup_dir).map_err(|e| {
+            eprintln!("[config/save native] {}", e); StatusCode::BAD_REQUEST
+        })
     }).await.map_err(|e| { eprintln!("[config/save join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -1854,7 +1851,12 @@ async fn config_reset_handler(
     let group = req.group.clone();
     let st2 = st.clone();
     let v = tokio::task::spawn_blocking(move || {
-        run_config_script(&st2, &["reset", &group, &backup_dir])
+        let meta = native_config::load_meta().map_err(|e| {
+            eprintln!("[config/meta] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+        native_config::reset(&meta, &group, &backup_dir).map_err(|e| {
+            eprintln!("[config/reset native] {}", e); StatusCode::BAD_REQUEST
+        })
     }).await.map_err(|e| { eprintln!("[config/reset join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -1869,6 +1871,16 @@ async fn config_reset_handler(
 /// 调用 watchlist_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
 /// cwd = 原版项目根（import mystery 可用）；HOME=/tmp 绕开 czsc 缓存权限。
 fn run_watchlist_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
+    // W233：核心 JSON CRUD 走 Rust 原生（口径对齐原版 watchlist.py）；
+    // 外部数据源依赖的子命令（sync-boards/import-tdx/refresh-board-names）回退原版桥接。
+    match native_watchlist::run_watchlist(args) {
+        Ok(Some(v)) => return Ok(v),
+        Ok(None) => { /* 回退桥接 */ }
+        Err(e) => {
+            eprintln!("[wl-native] {} args={:?}", e, args);
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    }
     use std::process::Command;
     let out = Command::new(&st.venv_python)
         .arg(&st.watchlist_script)
@@ -2225,7 +2237,9 @@ async fn wr_add_handler(
     let b64 = wr_encode_payload(&req)?;
     let bk = wr_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["add", &b64, &bk])
+        native_data::run_watch_rules(&st.sql, &["add", &b64, &bk]).map_err(|e| {
+            eprintln!("[wr/add native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/add join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2240,7 +2254,9 @@ async fn wr_update_handler(
     let id = req.id.to_string();
     let bk = wr_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["update", &id, &b64, &bk])
+        native_data::run_watch_rules(&st.sql, &["update", &id, &b64, &bk]).map_err(|e| {
+            eprintln!("[wr/update native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/update join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2254,7 +2270,9 @@ async fn wr_delete_handler(
     let id = req.id.to_string();
     let bk = wr_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["delete", &id, &bk])
+        native_data::run_watch_rules(&st.sql, &["delete", &id, &bk]).map_err(|e| {
+            eprintln!("[wr/delete native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/delete join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2335,7 +2353,9 @@ async fn wr_resolve_handler(
     // 子目录名白名单：截断防超长注入（中文目录名允许）
     let name = q.name.chars().take(80).collect::<String>();
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["resolve", &kind, &name])
+        native_data::run_watch_rules(&st.sql, &["resolve", &kind, &name]).map_err(|e| {
+            eprintln!("[wr/resolve native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/resolve join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2343,7 +2363,9 @@ async fn wr_resolve_handler(
 // W226：列出所有已同步子目录及成分数（供前端下拉选择 board 动态作用域）。
 async fn wr_boards_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["resolve", "boards"])
+        native_data::run_watch_rules(&st.sql, &["resolve", "boards"]).map_err(|e| {
+            eprintln!("[wr/boards native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/boards join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2472,7 +2494,9 @@ async fn comment_list_handler(
     if !valid_comment_symbol(&q.symbol) { return Err(StatusCode::BAD_REQUEST); }
     let sym = q.symbol.clone();
     let v = tokio::task::spawn_blocking(move || {
-        run_comment_script(&st, &["list", &sym])
+        native_data::run_comment(&st.sql, &["list", &sym]).map_err(|e| {
+            eprintln!("[cmt/list native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[cmt/list join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2488,7 +2512,9 @@ async fn comment_add_handler(
     let content = comment_b64(&req.content);
     let bk = comment_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_comment_script(&st, &["add", &sym, &content, &bk])
+        native_data::run_comment(&st.sql, &["add", &sym, &content, &bk]).map_err(|e| {
+            eprintln!("[cmt/add native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[cmt/add join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2502,7 +2528,9 @@ async fn comment_update_handler(
     let content = comment_b64(&req.content);
     let bk = comment_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_comment_script(&st, &["update", &id, &content, &bk])
+        native_data::run_comment(&st.sql, &["update", &id, &content, &bk]).map_err(|e| {
+            eprintln!("[cmt/update native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[cmt/update join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -2515,7 +2543,9 @@ async fn comment_delete_handler(
     let id = req.id.to_string();
     let bk = comment_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || {
-        run_comment_script(&st, &["delete", &id, &bk])
+        native_data::run_comment(&st.sql, &["delete", &id, &bk]).map_err(|e| {
+            eprintln!("[cmt/delete native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[cmt/delete join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
