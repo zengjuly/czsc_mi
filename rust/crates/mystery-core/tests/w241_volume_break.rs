@@ -78,13 +78,11 @@ fn w241_volume_break_matches_gold() {
         println!("{}: rust score={} res={} trend={} basic={} mw={} | gold score={} res={} (diff={})",
             sym, r.final_score, r.resonance.score, r.market.trend, r.basic_passed, r.main_wave,
             gs, gres, r.resonance.score - gres);
-        // 完整路径（score>0）要求共振评分也严格对齐；否决路径 score 恒 0，
-        // 共振评分仅为诊断展示、不进 score，低量比股资金腿存在 5 分边界差异，
-        // 记为已知边界（后续资金腿细调时收敛），不影响最终评分/展示结论。
-        if gs > 0.0 {
-            if (r.resonance.score - gres).abs() > 1e-6 {
-                fails.push(format!("{}/res_score(完整路径): got={} exp={}", sym, r.resonance.score, gres));
-            }
+        // W242：金标改为「Python 现跑（当前生产库）」口径——历史 job#12 快照的
+        // 300436 res=28 是数据时点漂移产物（amount 含 0 脏值），Python 用当前库
+        // 现跑 res=33，Rust 同为 33。三股 score/res 全字段严格对齐（含否决路径）。
+        if (r.resonance.score - gres).abs() > 1e-6 {
+            fails.push(format!("{}/res_score: got={} exp={}", sym, r.resonance.score, gres));
         }
         for (name, got, exp) in checks {
             if (got - exp).abs() > 1e-6 {
