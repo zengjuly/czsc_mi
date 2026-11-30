@@ -24,7 +24,7 @@ from ..core.mystery_rules import MysteryLogic
 from ..core.patterns import PatternRecognition
 from ..core import scorer as _scorer
 # W76：覆盖层路径统一走共享模块（修 W74 Path("") 恒真导致路径退化成 "." 的缺陷）。
-from .runtime_settings import RUNTIME_OVERRIDE_DIR, resolve_override_path
+from .runtime_settings import RUNTIME_OVERRIDE_DIR, resolve_override_path, chan_options_effective
 
 logger = logging.getLogger(__name__)
 
@@ -87,18 +87,26 @@ def _env_flag(name: str) -> Optional[bool]:
 
 
 def chan_enabled() -> bool:
-    """缠论结构展示开关：env MYSTERY_CHAN_ENABLED → config chan.enabled（默认开）。"""
+    """缠论结构展示开关：env > override文件 > config chan.enabled（默认开）。"""
+    # W230：env 显式优先（保留运维应急能力）；否则读网页覆盖层文件。
     flag = _env_flag('MYSTERY_CHAN_ENABLED')
     if flag is not None:
         return flag
+    ov = chan_options_effective().get('MYSTERY_CHAN_ENABLED')
+    if ov is not None:
+        return str(ov).strip().lower() in ('1', 'true', 'on', 'yes')
     return bool((load_config().get('chan') or {}).get('enabled', True))
 
 
 def chan_score_enabled() -> bool:
-    """混合分开关：env MYSTERY_CHAN_SCORE → config chan.score（默认关）。"""
+    """混合分开关：env > override文件 > config chan.score（默认关）。"""
+    # W230：env 显式优先；否则读网页覆盖层文件（网页可开/关）。
     v = os.environ.get('MYSTERY_CHAN_SCORE')
     if v is not None:
         return v.strip().lower() in ('1', 'true', 'on', 'yes')
+    ov = chan_options_effective().get('MYSTERY_CHAN_SCORE')
+    if ov is not None:
+        return str(ov).strip().lower() in ('1', 'true', 'on', 'yes')
     return bool((load_config().get('chan') or {}).get('score', False))
 
 

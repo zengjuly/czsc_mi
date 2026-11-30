@@ -471,6 +471,66 @@ def yearline_options_params() -> Dict[str, Any]:
     return out
 
 
+
+# ============================================================================
+# W230：缠论结构开关 / 混合分开关 的网页覆盖层（env > override > config.yaml）
+# 与 candle 同构：稀疏 dict、原子写、一键还原=删文件。
+# ============================================================================
+CHAN_ENV_KEYS: tuple = (
+    "MYSTERY_CHAN_ENABLED",   # 缠论结构展示 1/0
+    "MYSTERY_CHAN_SCORE",     # 混合分 1/0
+)
+CHAN_DEFAULTS: Dict[str, str] = {
+    "MYSTERY_CHAN_ENABLED": "1",
+    "MYSTERY_CHAN_SCORE": "0",
+}
+CHAN_OVERRIDE_PATH: Path = resolve_override_path(
+    "MYSTERY_CHAN_OVERRIDE", "chan_override.json")
+
+
+def load_chan_override() -> Dict[str, str]:
+    return load_override(CHAN_OVERRIDE_PATH, CHAN_ENV_KEYS)
+
+
+def save_chan_override(opts: Dict[str, Any]) -> None:
+    clean: Dict[str, str] = {}
+    for k, v in (opts or {}).items():
+        if k not in CHAN_ENV_KEYS or v is None:
+            continue
+        sv = str(v).strip().lower()
+        if sv in ("1", "true", "on", "yes"):
+            sv = "1"
+        elif sv in ("0", "false", "off", "no"):
+            sv = "0"
+        if sv:
+            clean[k] = sv
+    save_override(CHAN_OVERRIDE_PATH, clean)
+
+
+def clear_chan_override() -> None:
+    clear_override(CHAN_OVERRIDE_PATH)
+
+
+def chan_override_exists() -> bool:
+    return CHAN_OVERRIDE_PATH.is_file()
+
+
+def chan_options_effective() -> Dict[str, str]:
+    """实际生效的稀疏口径 = 覆盖层文件 + 显式 env（env 优先级更高）。"""
+    out: Dict[str, str] = dict(load_chan_override())
+    for k in CHAN_ENV_KEYS:
+        if k in os.environ and os.environ[k] != "":
+            out[k] = str(os.environ[k]).strip()
+    return out
+
+
+def chan_options_display() -> Dict[str, str]:
+    """面板展示用完整生效值 = 默认 + 覆盖层 + env。"""
+    out: Dict[str, str] = dict(CHAN_DEFAULTS)
+    out.update(chan_options_effective())
+    return out
+
+
 __all__ = [
     "RUNTIME_OVERRIDE_DIR", "resolve_override_path",
     "load_override", "save_override", "clear_override",
@@ -484,6 +544,9 @@ __all__ = [
     "load_candle_override", "save_candle_override", "clear_candle_override",
     "candle_override_exists", "candle_options_effective",
     "candle_options_display", "candle_options_normalized", "candle_cache_tag",
+    "CHAN_ENV_KEYS", "CHAN_DEFAULTS", "CHAN_OVERRIDE_PATH",
+    "load_chan_override", "save_chan_override", "clear_chan_override",
+    "chan_override_exists", "chan_options_effective", "chan_options_display",
     "SECTOR_ENV_KEYS", "SECTOR_DEFAULTS", "SECTOR_OVERRIDE_PATH",
     "load_sector_override", "save_sector_override", "clear_sector_override",
     "sector_override_exists", "sector_options_effective",

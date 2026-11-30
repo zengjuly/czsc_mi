@@ -628,8 +628,19 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W229）（21 份）
+## 十三、全栈 Rust 重构（W195–W230）（22 份）
 
+#### W230 · 形态分析总开关/混合分开关无法打开（env 钉死 + 网页无入口）修复
+- 产物：`/workspace/W230_形态与混合分开关无法打开_修复自测交付.md`
+- 根因：① O3 Rust 进程 env 钉死 `MYSTERY_CANDLE_ENABLED=0`/`MYSTERY_CHAN_ENABLED=0`/`MYSTERY_CHAN_SCORE=0`，而原版 `candle_options_effective()` 等明确「env 优先级 > 覆盖层文件」，网页保存 override 后仍被 env 覆盖 → 开关打不开；② 混合分开关在配置面板 5 组里根本没有入口，只在系统状态页只读展示；③ `~/.stockrc` 也 export 了 CHAN_ENABLED=1/CHAN_SCORE=0，`config.py` 导入时 setdefault 注入 os.environ，进一步压制覆盖层。
+- 修复：
+  - 原版 `runtime_settings.py` 新增 chan 覆盖层 helper（`CHAN_ENV_KEYS`/`CHAN_DEFAULTS`/`CHAN_OVERRIDE_PATH`/`chan_options_effective/display` 等），`analyze.py` 的 `chan_enabled()/chan_score_enabled()` 优先级改为 env > override 文件 > config.yaml。
+  - `config_panel.py` 桥接脚本新增 `chan` 组（缠论结构展示开关 + 混合分开关），overview/save/reset 全链路支持。
+  - Rust `mystery-server`：`valid_config_group` 放行 `chan`；系统状态页三处开关展示改为 `flag_effective()` 读 override+env 真实生效值（不再只看 env）。`mystery-web`：配置面板新增 chan 组。
+  - O3 `.stockrc` 与 `mi_fav/o3/stockrc.env`：注释掉两行 CHAN env 固定（改由网页覆盖层控制）。
+  - 干净 env 重启 mystery-server（不再 export 三个开关 env）。
+  - `test_w38_stockrc.py` 断言从「env CHAN_ENABLED==1」改为「chan_enabled() 默认 true」，适配新设计。
+- 自测：网页设 SCORE=0/1 → display=0/1、Python 实读 false/true、状态页「关（默认）」/「开」三处一致；形态开关键 0/1 → display 与 Python 实读一致；一键还原后回默认（chan开/混合分关/形态开）；32 个相关测试通过；公网 200。
 #### W229 · 修复扫描报告详情跳转进首页 + Excel 下载入口不可见
 - 产物：`/workspace/W229_扫描报告详情跳转与Excel下载修复_自测交付.md`
 - 背景：用户反馈「扫描报告点击详情进的是首页不是详情页，也找不到 Excel 下载入口」。

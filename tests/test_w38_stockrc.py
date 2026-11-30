@@ -9,14 +9,19 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def test_stockrc_injected_on_import():
-    """裸环境（env -i）import mystery.config 后关键变量必须到位。"""
+    """裸环境（env -i）import mystery.config 后关键变量必须到位。
+
+    W230: chan 开关不再由 ~/.stockrc 固定，改由网页覆盖层 + config.yaml 控制；
+    本测试只断言 stockrc 注入 DB 路径 + chan 结构默认开（config.yaml=true）。
+    """
     if not os.path.isfile(os.path.expanduser("~/.stockrc")):
         pytest.skip("需要本机 ~/.stockrc（CI runner 无此文件）")
     code = (
         "import sys, os; sys.path.insert(0, %r);"
         "import mystery.config;"
+        "from mystery.services.analyze import chan_enabled;"
         "print(os.environ.get('MYSTERY_DB_PATH',''));"
-        "print(os.environ.get('MYSTERY_CHAN_ENABLED',''))" % REPO
+        "print(str(chan_enabled()).lower())" % REPO
     )
     r = subprocess.run(
         [sys.executable, "-c", code],
@@ -26,7 +31,7 @@ def test_stockrc_injected_on_import():
     assert r.returncode == 0, r.stderr
     db, chan = r.stdout.split()
     assert db.endswith("mystery_cache.db"), db
-    assert chan == "1", chan
+    assert chan == "true", chan
 
 
 def test_existing_env_wins(tmp_path):
