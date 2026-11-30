@@ -1649,8 +1649,12 @@ async fn chan_image_handler(
             }
         }
     }
+    // W239 修复：前端 payload.symbol 是内部标准格式 000001.SZ，而数据库 code 是
+    // sz.000001（小写前缀）。必须经 db_code_of 转换，否则查库 0 行 → 404。
+    // 与 stock/detail handler 的 db_code 口径一致。
+    let db_code = data::db_code_of(&sym);
     // 取全量日 K（1200 根，保证 MA610/周月重采样有暖机），降采样到 400 尾窗在绘图内完成。
-    let rs = st.sql.daily_bars(&sym, 1200).await.map_err(|e| {
+    let rs = st.sql.daily_bars(&db_code, 1200).await.map_err(|e| {
         eprintln!("[chan-image daily_bars] {}", e); StatusCode::BAD_GATEWAY
     })?;
     let daily = chan_plot::bars_from_rows(&rs.columns, &rs.rows);
@@ -2567,5 +2571,17 @@ mod sector_scan_tests {
         assert_eq!(shell_quote("881155"), "881155");
         assert_eq!(shell_quote("银行"), "'银行'");
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
+    }
+
+    /// W239：缠论图 symbol（内部 000001.SZ 格式）→ 数据库 code（sz.000001）转换。
+    /// 前端 /api/stock/full 的 payload.symbol 是内部格式，查 daily_bars 必须先转换。
+    #[test]
+    fn chan_symbol_to_db_code() {
+        assert_eq!(data::db_code_of("000001.SZ"), "sz.000001");
+        assert_eq!(data::db_code_of("600519.SH"), "sh.600519");
+        assert_eq!(data::db_code_of("920002.BJ"), "bj.920002");
+        // 已是库内格式时原样返回
+        assert_eq!(data::db_code_of("sz.000001"), "sz.000001");
+        assert_eq!(data::db_code_of("sh.600519"), "sh.600519");
     }
 }

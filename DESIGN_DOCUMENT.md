@@ -628,7 +628,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W238）（28 份）
+## 十三、全栈 Rust 重构（W195–W239）（29 份）
+
+> **W239（2026-11-30）· CI 全绿 + O3 升级到纯 Rust 全原生 + 缠论图 symbol 格式修复**：
+> - **CI 全绿验证**：W238 修复的 taiki-e/install-action@trunk 生效——run `46387940857` 13 步骤全 success，trunk 安装从 10+min 源码编译降为数秒；artifact `czsc-mi-rust` 产出（x86_64，O3 aarch64 不复用）。
+> - **O3 升级部署**：从 `rust_main@7e5b3b7`（W233）升到 `main@bb5778c`（W236+W237+W238）。O3 无 PATH cargo 但有隐藏 aarch64 工具链 `/home/ubuntu/.cargo/bin`（1.100.1）+ trunk；备份旧 binary/dist 后本地编译 server（11m48s）+ web wasm，原 30 项 env 重启（PID 332468→344834）。
+> - **发现并修复真实 bug**：缠论图 `chan_image_handler` 用内部格式 `000001.SZ` 查库，但 O3 生产库 code 是 `sz.000001` 小写前缀 → 404（W236 切原生丢失格式转换，本地合成数据单测未暴露）。加 `data::db_code_of(&sym)` 转换（与 stock/detail 口径一致），新增单测 `chan_symbol_to_db_code`（000001.SZ→sz.000001 等 5 断言），O3 实机单测 1/1 + 重编译通过后重启。
+> - **验证**：缠论图 `000001.SZ` 200/239KB（11 类 trace 齐全）、周线 600519.SH 200、观测 check 508 规则原生求值 200、health/根路径 200；公网端到端全 200（0.5s）；无头浏览器 WASM 挂载、13 项侧边导航、JS 错误 0。
+> - 产物：`/workspace/W239_CI全绿与O3升级部署_缠论图symbol格式修复_自测交付.md`、截图 `W239_O3纯Rust升级后首页.png`。
 
 > **W238（2026-11-30）· CI 构建 trunk 安装提速**：
 > - 诊断：W236/W237 两次 CI run（`46384486014`/`46386141926`）均卡在 `Install trunk`；jobs API 确认 core test、server build 已过，其余 pending。根因 `cargo install trunk` 源码编译 trunk 全依赖树，冷缓存 10+ 分钟逼近超时。
