@@ -111,10 +111,14 @@ def _sync_one(repo: "Min30Repo", code: str) -> tuple:
     written += repo.upsert_bars(code, tail30, "30m")
     got_any = True
     # 60m：由完整 30m（未裁剪）聚合，保证 ~100 根 > MACD 所需 ~80 根
+    # W232：全量覆盖（不再只写 tail16）。aggregate_60min 每2根配对的相位取决于
+    # 30m 起点奇偶；历史残留的旧相位 bar 位于 tail 之外时不会被覆盖，导致多机
+    # 60m 序列错位、MACD 金叉/死叉判定不一致（O2/O3 报告不一致根因）。upsert 为
+    # INSERT OR REPLACE 幂等，全量覆盖用当前统一相位纠正所有 60m bar，成本约
+    # 250 行/票/轮，可接受（rebuild-60m 全量 249 票仅 46s）。
     bars60 = ms.aggregate_60min(bars30)
     if bars60:
-        tail60 = bars60[-_REWRITE_TAIL:]
-        written += repo.upsert_bars(code, tail60, "60m")
+        written += repo.upsert_bars(code, bars60, "60m")
     return got_any, written
 
 
