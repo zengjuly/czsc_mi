@@ -41,9 +41,7 @@ jobs:
         run: cargo build -p mystery-server --locked --release
 
       - name: Install trunk
-        uses: jetli/trunk-action@v0.5
-        with:
-          version: latest
+        run: cargo install trunk
 
       - name: Build web (wasm32)
         working-directory: rust/crates/mystery-web
