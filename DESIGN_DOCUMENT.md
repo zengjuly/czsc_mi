@@ -635,6 +635,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 根因定位（三次验证收敛）：可行性验证发现完整路径 600312 score 差 15（46 vs 61）→ 排除数据源假设（Python 现跑 fetch_index 与 Rust 读同源）→ 锁定真实差异：金标 `共振口径.market_mode=volume_break`（W100 生产默认，放量倍增1.2/阈值80/高位off），而 Rust `analyze_market_trend` 只实现旧 MA 口径、硬编码 85/hard。
 > - 修复：`scoring.rs` 新增 `analyze_market_trend_volume_break`（三条件：收盘涨+量≥前5均量×ratio+量>前5均量）+ `ScoreOptions`/`evaluate_with_options`（口径选项）；原 `evaluate` 保留，W197 零回归。
 > - 对拍：`tests/w241_volume_break.rs` 三股——完整路径 600312 score **46→61 精确复现**（res=75/trend=向上），920839 score=0/res=42 对齐，300436 score=0（res 差5 为否决路径资金腿边界、不进 score）；W197 1/1 仍绿。
+> - CI/O3：提交 `43f303a`（未 skip ci）经 O3 deploy key 推送，CI run `46429639633` 全绿；O3 aarch64 编译 EXIT=0 + 对拍测试通过，原 30 项 env 重启（PID 347452→353000），本地/公网 health 200 + 根路径 200。本轮改动仅 core 新增函数未接 handler，部署不改变运行时行为。
 > - 产物：`/workspace/W241_scan_market内核原生化_阶段1放量突破大盘腿_自测交付.md`、金标 `/workspace/w241_gold_*.json`（3 股日K+带量指数+财务+payload）。后续阶段 2~6（规则移植/payload 编排/scan 编排/去 fork）按已拍板"彻底原生"继续。
 
 > **W240（2026-11-30）· 自选股 3 子命令原生化（去 Python 桥接）+ 逐字段对拍**：

@@ -57,6 +57,18 @@ test score_chain_matches_python_gold ... ok   # W197 零回归
 - 金标：`/workspace/w241_gold_payloads.json`、`w241_gold_bars.json`（3 股 × 2000 根）、`w241_gold_index_vol.json`（带量指数）、`w241_gold_fin.json`、`w241_gold_index.json`。
 - 本文 + 设计文档第十三章 W241 登记。
 
+## 四点五、CI 与 O3 部署验证（提交后）
+
+| 项 | 结果 |
+|---|---|
+| 提交 | `43f303a`（main，未 skip ci）；经 O3 deploy key 推送 `de54dc0..43f303a` |
+| CI | run `46429639633` 全绿（`build-and-test` → success，main@43f303a） |
+| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0（8m04s）；W241 对拍测试在 O3 真实工具链下同样通过（600312 score=61） |
+| 部署 | 备份旧 binary（`.bak-W240-*`）→ `git reset --hard` 到 43f303a → 原 30 项 env 重启（PID 347452→353000） |
+| 验证 | 本地 health 200（sql_enabled=true/write_enabled=true）、日志 "listening on 0.0.0.0:18620"；公网 health 200 + 根路径 200 |
+
+> 注：本轮改动仅在 `mystery-core::scoring` 新增函数与测试，尚未被任何 server handler 调用，故部署不改变现有运行时行为——部署验证目的是确认 aarch64 编译/部署链路完整、服务健康。
+
 ## 五、后续阶段（全量内核路线，按已拍板"彻底原生"执行）
 
 | 阶段 | 内容 | 状态 |
