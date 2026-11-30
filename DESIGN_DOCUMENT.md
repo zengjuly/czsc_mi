@@ -628,7 +628,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W237）（27 份）
+## 十三、全栈 Rust 重构（W195–W238）（28 份）
+
+> **W238（2026-11-30）· CI 构建 trunk 安装提速**：
+> - 诊断：W236/W237 两次 CI run（`46384486014`/`46386141926`）均卡在 `Install trunk`；jobs API 确认 core test、server build 已过，其余 pending。根因 `cargo install trunk` 源码编译 trunk 全依赖树，冷缓存 10+ 分钟逼近超时。
+> - 修复：`.github/workflows/rust-build.yml` 改用 `uses: taiki-e/install-action@trunk`（ref 已验证 sha `8851a7cb`，拉官方预编译二进制 v0.22.2，数秒完成、零编译），其余步骤不变。
+> - 验证：ref/资产元信息经 GitHub API 确认；本地下载受沙箱网络所限超时（非 URL 问题），CI 端到端待本次 push 触发新 run 验证。产物：`/workspace/W238_CI构建trunk安装提速_自测交付.md`。
 
 > **W237（2026-11-30）· 观测条件手动检测原生化（去 Python fork）**：
 > - 新增 `mystery-core/src/watch_eval.rs`：移植 `watch_engine.py`（179 行纯函数）ma/macd/bias + AND/OR 求值，口径对齐（MACD 复用 mystery_core::macd 同源、ma 金叉/死叉 n2 缺省 233、bias 阈值）。单测 3/3。

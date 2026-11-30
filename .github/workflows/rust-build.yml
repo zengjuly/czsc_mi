@@ -40,8 +40,10 @@ jobs:
       - name: Build server (native, x86_64)
         run: cargo build -p mystery-server --locked --release
 
-      - name: Install trunk
-        run: cargo install trunk
+      # W238: 用 taiki-e/install-action 直接拉预编译二进制，替代 cargo install trunk
+      # （源码编译需 10+ 分钟且易在 CI 排队；预编译数秒完成）。
+      - name: Install trunk (prebuilt)
+        uses: taiki-e/install-action@trunk
 
       - name: Build web (wasm32)
         working-directory: rust/crates/mystery-web
