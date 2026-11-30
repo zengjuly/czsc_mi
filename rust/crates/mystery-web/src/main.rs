@@ -638,7 +638,7 @@ fn ScanView() -> impl IntoView {
                                     if is_detail {
                                         // W225：详情列新开标签直达个股完整明细
                                         if let Some(w) = web_sys::window() {
-                                            let url = format!("/rust/?stock={}", urlencode(&c));
+                                            let url = format!("/?stock={}", urlencode(&c));
                                             let _ = w.open_with_url_and_target(&url, "_blank");
                                         }
                                     } else if let Some(cx) = ctx2 {
@@ -918,7 +918,7 @@ fn ScanDetailView() -> impl IntoView {
                             view! { <td><button class="name-link" on:click=move |_| {
                                 if is_detail {
                                     if let Some(w) = web_sys::window() {
-                                        let url = format!("/rust/?stock={}", urlencode(&c));
+                                        let url = format!("/?stock={}", urlencode(&c));
                                         let _ = w.open_with_url_and_target(&url, "_blank");
                                     }
                                 } else if let Some(cx) = ctx {
@@ -1094,7 +1094,7 @@ fn TaskPanel() -> impl IntoView {
                         <td>{jstr(&j, "started_at")}</td>
                         <td><button class="name-link" on:click=move |_| {
                             if let Some(w) = web_sys::window() {
-                                let url = format!("/rust/?scan_job={}", jid2);
+                                let url = format!("/?scan_job={}", jid2);
                                 let _ = w.open_with_url_and_target(&url, "_blank");
                             }
                         }>"查看详情↗"</button></td>
