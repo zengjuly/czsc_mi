@@ -13,6 +13,9 @@ fn wl_path() -> PathBuf {
     PathBuf::from(std::env::var("MYSTERY_WATCHLIST")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".into()))
 }
+
+/// W240：暴露给 native_tdx 做写前备份。
+pub fn watchlist_path_for_backup() -> PathBuf { wl_path() }
 fn boards_path() -> PathBuf {
     PathBuf::from(std::env::var("MYSTERY_TDX_BOARDS")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into()))
@@ -64,7 +67,7 @@ fn normalize_symbol(s: &str) -> Result<String, String> {
     Ok(format!("{}.{}", digits, exch))
 }
 
-fn load_items() -> Vec<Value> {
+pub fn load_items() -> Vec<Value> {
     let p = wl_path();
     let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return vec![] };
     let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return vec![] };
@@ -91,7 +94,7 @@ fn load_items() -> Vec<Value> {
 }
 
 /// 写 watchlist.json（indent=1，对齐原版 json.dump indent=1）+ mifav 触发。
-fn write_items(items: &[Value], bkdir: &str) -> Result<(), String> {
+pub fn write_items(items: &[Value], bkdir: &str) -> Result<(), String> {
     let p = wl_path();
     if let Some(parent) = p.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
     // 备份
@@ -474,8 +477,13 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
             let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
             import_wl(&text, args[1], args[2], args[4]).map(Some)
         }
-        // 外部数据源依赖：回退桥接
-        "sync-boards" | "import-tdx" | "refresh-board-names" => Ok(None),
+        // W240：通达信 .blk 3 子命令原生化（去 Python 桥接）。
+        "sync-boards" | "import-tdx" | "refresh-board-names" => {
+            match crate::native_tdx::run_tdx(args) {
+                Some(r) => r.map(Some),
+                None => Ok(None),
+            }
+        }
         other => Err(format!("unknown cmd: {}", other)),
     }
 }

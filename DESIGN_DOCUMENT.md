@@ -628,7 +628,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W239）（29 份）
+## 十三、全栈 Rust 重构（W195–W240）（30 份）
+
+> **W240（2026-11-30）· 自选股 3 子命令原生化（去 Python 桥接）+ 逐字段对拍**：
+> - 新增 `mystery-server/src/native_tdx.rs`（~560 行）：.blk 解析（GBK/UTF-8/latin-1 回退、7位/6位代码、去重保序）+ 板块名映射（blocknew.cfg NUL 对/blockname.txt/board_display_overrides.json/zxg特例）+ `sync-boards`/`import-tdx`/`refresh-board-names` 原生实现。依赖 `encoding_rs`（lock 仅 +1 行）；股票名走已有 SqlClient::exec_blocking best-effort。
+> - 接法：仅改 `native_watchlist::run_watchlist` 分派 + main.rs 注册 `mod native_tdx`；所有 handler 零改动，`run_watchlist_script` 自动走原生。至此 7 个 Python 桥接脚本全部无 server 调用方。
+> - 对拍中发现并修复 2 处口径 bug：① 快照误用返回值 `{file,n}` 应为 `{file,codes}`（否则 refresh 读不到）；② W233 遗留空文件差异——tdx 三命令入口加 `ensure_watchlist()` 初始化默认 6 只，dry-run added 与原版一致。
+> - 自测：server 全套 35/35（新增 4 个 tdx 测试），并发 3 次稳定；与原版 Python 逐字段对拍——sync-boards 的 watchlist.json 逐字段一致 + tdx_boards.json 逻辑一致、import-tdx 的 watchlist 逐字段一致（imported=1/skipped=2）。
+> - 产物：`/workspace/W240_自选股3子命令原生化_自测交付.md`。
 
 > **W239（2026-11-30）· CI 全绿 + O3 升级到纯 Rust 全原生 + 缠论图 symbol 格式修复**：
 > - **CI 全绿验证**：W238 修复的 taiki-e/install-action@trunk 生效——run `46387940857` 13 步骤全 success，trunk 安装从 10+min 源码编译降为数秒；artifact `czsc-mi-rust` 产出（x86_64，O3 aarch64 不复用）。

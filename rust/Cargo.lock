@@ -2069,6 +2069,7 @@ dependencies = [
  "base64 0.22.1",
  "calamine",
  "chrono",
+ "encoding_rs",
  "mystery-core",
  "serde",
  "serde_json",

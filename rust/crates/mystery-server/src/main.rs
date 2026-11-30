@@ -25,6 +25,7 @@ mod watchlist;
 mod native_data;
 mod native_config;
 mod native_watchlist;
+mod native_tdx;
 mod native_watch_check;
 mod native_report;
 mod native_accum;

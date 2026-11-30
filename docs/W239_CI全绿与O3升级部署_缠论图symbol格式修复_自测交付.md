@@ -27,6 +27,8 @@ W238 把 `cargo install trunk`（源码编译 10+ 分钟）改为 `uses: taiki-e
 
 artifact `czsc-mi-rust` 产出（2.9MB，sha256 `6e8924d8...`），但为 **x86_64**（ubuntu-latest），而 O3 是 aarch64，故不直接用 CI artifact——沿用 O3 本地 aarch64 工具链编译。
 
+W239 提交（`ed1dea2`，含缠论图 bug 修复）推送后再次触发 CI run `46398008808` **同样全绿**（13 步骤全 success），确认修复代码在 CI 上也通过。
+
 ## 三、O3 部署过程
 
 ### 3.1 环境事实（关键）
