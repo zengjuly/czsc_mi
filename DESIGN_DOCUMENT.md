@@ -634,7 +634,9 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 口径澄清（推翻 W241 已知边界）：W241 记的 300436 res 差5（Rust33 vs 历史金标28）实为**数据时点漂移**非算法问题。三次验证：① Python `analyze_capital_flow` 资金分档 12/8/5/3 与 Rust 逐档一致；② O3 现跑三股资金分 20/8/17 = Rust；③ Python `analyze_one_stock` 现跑 res=75/33/42，300436=33=Rust，历史金标 28 是 job#12 时点 amount 含 0 脏值的快照。
 > - 基线修正：`w241_gold.json` 的 300436 res 28→33（现跑口径）；W241 测试取消否决路径 res 豁免，三股 score/res/year/mw 全严格断言 diff=0。
 > - 生产入口：新增 `mystery-core/src/native_analyze.rs`（`DailyBar`/`IndexSeries`/`AnalyzeInput` + `production_score_options()` + `resample_weekly_last()` + `analyze_bars()`），把散落测试的"裸K线→评分结果"编排固化为可复用纯函数 API（评分层骨架，零 I/O）；`lib.rs` 注册。新增 `tests/w242_native_analyze.rs` 验证入口三股全对齐。
-> - 自测：新模块单测 2/2、W241 全严格对拍 diff=0、生产入口对拍 diff=0、W197 1/1、全套 workspace **55 项全绿**。CI/O3 验证见交付文档。
+> - 自测：新模块单测 2/2、W241 全严格对拍 diff=0、生产入口对拍 diff=0、W197 1/1、全套 workspace **55 项全绿**。
+> - CI/O3：提交 `70422cc`（未 skip ci）经 O3 deploy key 推送，CI run `46533607910` 全绿；O3 aarch64 编译 EXIT=0 + 两套对拍 EXIT=0（三股全 diff=0）；本轮仅 core 新增模块未接 handler，binary 行为不变、服务 PID 353000 未重启、本地/公网 health 200。
+> - 已识别数据层缺口（阶段5接入时须解决）：`data.rs::daily_bars` 不含 amount（资金腿额比+5 依赖），需新增含 amount 的读取方法且不动现有端点列结构。
 > - 产物：`/workspace/W243_scan_market阶段2_资金腿口径澄清与评分编排入口_自测交付.md`。
 
 > **W242（2026-11-30）· 全市场扫描 UI 精简：Excel 下载入口下沉台账 + 两表合并 + 不自动加载详情**：

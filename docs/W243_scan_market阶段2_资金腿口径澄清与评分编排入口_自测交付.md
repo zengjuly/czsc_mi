@@ -49,7 +49,14 @@ W241 阶段1 曾记录：完整路径 600312 score 46→61 精确复现，但否
 
 ## 四、CI / O3 部署验证
 
-（提交推送后补充：CI run 编号与结果、O3 编译验证。本轮仅改 mystery-core 纯计算库新增模块 + 测试基线，未接入 handler，不改变运行时行为。）
+| 项 | 结果 |
+| --- | --- |
+| 提交/推送 | `70422cc`（main，未 skip ci），经 O3 deploy key 推送 `310f197..70422cc → main` |
+| CI | run `46533607910` **completed success**（main / 70422cc） |
+| O3 代码同步 | O3 reset 到 `70422cc`；本轮仅改 mystery-core 纯计算库（新增模块 + 测试基线），未接入 handler，不改变运行时行为 |
+| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0（1m53s） |
+| O3 对拍 | `w241_volume_break` + `w242_native_analyze` 两套测试 EXIT=0，三股 score/res 全 diff=0 |
+| 服务健康 | PID 353000 未重启（binary 行为不变），本地 `/api/health` status=ok、公网首页 200 |
 
 ## 五、剩余工作（全量内核路线）
 
@@ -58,3 +65,5 @@ W241 阶段1 曾记录：完整路径 600312 score 46→61 精确复现，但否
 - **阶段4**：40+ 字段 payload 编排（在 `analyze_bars` 之上补全展示字段）；
 - **阶段5**：scan_market 并发/写库/进度编排；
 - **阶段6**：sector_scan 去 Python fork，全链路切换。
+
+**已识别的数据层缺口（阶段5接入时须解决）**：`mystery-server/src/data.rs::daily_bars` 当前 SQL 只 SELECT `date/open/high/low/close/volume/turn`，**不含 `amount`（成交额）**；而资金腿额比+5 依赖 amount。接入 `analyze_bars` 时需新增一个含 amount 的数据读取方法（避免改动 `daily_bars` 影响现有 `/api/series`、`/api/analysis` 等端点的列结构）。指数序列同理需含 volume（W100 大盘腿已依赖）。
