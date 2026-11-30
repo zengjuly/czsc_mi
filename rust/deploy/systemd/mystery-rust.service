@@ -18,6 +18,8 @@ Environment=MYSTERY_SQL_ENABLED=1
 Environment=MYSTERY_SQL_URL=http://127.0.0.1:18610/sql
 # token 与 czsc-sql.service 同源，避免明文；必须 source 同一份 env
 EnvironmentFile=/home/ubuntu/.config/czsc_mi/sql_server.env
+# W230: 缠论/混合分/形态三个开关禁止在此设为 env（env 优先级高于网页覆盖层，会锁死开关）。
+# 这三个开关统一由网页「数据维护」配置覆盖层管理：candle_override.json / chan_override.json。
 # 写操作总开关：灰度期默认 0（只读），确认后再置 1
 Environment=MYSTERY_WRITE_ENABLED=0
 # 写开启时拉起扫描 CLI 的路径与运行时目录（M3c）

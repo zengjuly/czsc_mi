@@ -1340,6 +1340,7 @@ fn ConfigPanelView() -> impl IntoView {
         ("candle", "🕯️ K线形态配置（W82）"),
         ("sector", "🏭 行业板块关注（W85）"),
         ("yearline", "📐 250日线主升浪参数（W178）"),
+        ("chan", "🧬 缠论结构与混合分开关（W230）"),
     ];
 
     let post_action = move |url: &str, body: Value, tip: String| {

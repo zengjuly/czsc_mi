@@ -22,7 +22,7 @@ from datetime import datetime
 from mystery.services import runtime_settings as rts
 from mystery.services import analyze as A
 
-GROUPS = ("resonance", "wave3", "candle", "sector", "yearline")
+GROUPS = ("resonance", "wave3", "candle", "sector", "yearline", "chan")
 
 
 def _clean(d):
@@ -107,6 +107,15 @@ def do_overview():
             "exists": rts.yearline_override_exists(),
             "fields": _yearline_fields(),
         },
+        "chan": {
+            "display": _clean(rts.chan_options_display()),
+            "defaults": _clean(rts.CHAN_DEFAULTS),
+            "exists": rts.chan_override_exists(),
+            "fields": [
+                ["MYSTERY_CHAN_ENABLED", "缠论结构展示开关", "select", ["1", "0"]],
+                ["MYSTERY_CHAN_SCORE", "混合分开关", "select", ["1", "0"]],
+            ],
+        },
     }
     return {"ok": True, "data": data, "error": ""}
 
@@ -117,6 +126,7 @@ OVERRIDE_PATHS = {
     "candle": lambda: rts.CANDLE_OVERRIDE_PATH,
     "sector": lambda: rts.SECTOR_OVERRIDE_PATH,
     "yearline": lambda: rts.YEARLINE_OVERRIDE_PATH,
+    "chan": lambda: rts.CHAN_OVERRIDE_PATH,
 }
 
 SAVE_FN = {
@@ -125,6 +135,7 @@ SAVE_FN = {
     "candle": rts.save_candle_override,
     "sector": rts.save_sector_override,
     "yearline": rts.save_yearline_override,
+    "chan": rts.save_chan_override,
 }
 CLEAR_FN = {
     "resonance": A.clear_resonance_override,
@@ -132,6 +143,7 @@ CLEAR_FN = {
     "candle": rts.clear_candle_override,
     "sector": rts.clear_sector_override,
     "yearline": rts.clear_yearline_override,
+    "chan": rts.clear_chan_override,
 }
 
 

@@ -418,6 +418,28 @@ fn pct_encode(s: &str) -> String {
     out
 }
 
+/// W230：从原版覆盖层 JSON 读开关生效值（env > override 文件 > 默认）。
+/// 与 Python runtime_settings.chan_options_effective / candle_options_effective 同口径。
+fn flag_effective(repo_dir: &std::path::Path, env_key: &str, ov_file: &str, default: bool) -> bool {
+    if let Ok(v) = std::env::var(env_key) {
+        if !v.is_empty() {
+            return matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes");
+        }
+    }
+    let ov = repo_dir.join("data").join(ov_file);
+    if let Ok(txt) = std::fs::read_to_string(&ov) {
+        if let Ok(obj) = serde_json::from_str::<Value>(&txt) {
+            if let Some(val) = obj.get(env_key) {
+                let sv = val.as_str().unwrap_or("").trim().to_ascii_lowercase();
+                if !sv.is_empty() {
+                    return matches!(sv.as_str(), "1" | "true" | "on" | "yes");
+                }
+            }
+        }
+    }
+    default
+}
+
 /// P1-c：系统状态（对齐原版 view_system 只读信息块）。
 async fn system_status_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
@@ -433,9 +455,9 @@ async fn system_status_handler(State(st): State<AppState>) -> Result<Json<Value>
         "rust服务": format!("0.0.0.0:{}", env_or("MYSTERY_RUST_PORT", "18620")),
         "CLI路径": st.cli_path,
         "写操作": if st.write_enabled { "启用" } else { "只读" },
-        "chan开关": if env_or("MYSTERY_CHAN_ENABLED", "0") == "1" { "开" } else { "关" },
-        "混合分开关": if env_or("MYSTERY_CHAN_SCORE", "0") == "1" { "开" } else { "关（默认）" },
-        "K线形态开关": if env_or("MYSTERY_CANDLE_ENABLED", "0") == "1" { "开" } else { "关" },
+        "chan开关": if flag_effective(&st.repo_dir, "MYSTERY_CHAN_ENABLED", "chan_override.json", true) { "开" } else { "关" },
+        "混合分开关": if flag_effective(&st.repo_dir, "MYSTERY_CHAN_SCORE", "chan_override.json", false) { "开" } else { "关（默认）" },
+        "K线形态开关": if flag_effective(&st.repo_dir, "MYSTERY_CANDLE_ENABLED", "candlestick_override.json", true) { "开" } else { "关" },
         "rule_ver": "mystery-1.22.30-compat-patgate",
         "库内kline最新日": if kline_latest.is_empty() { "空".to_string() } else { kline_latest },
         "SQL通道": st.sql.url_display(),
@@ -1720,7 +1742,7 @@ mod chan_image_tests {
 
 /// group 白名单：仅允许原版 5 组配置覆盖层。
 fn valid_config_group(g: &str) -> bool {
-    matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline")
+    matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline" | "chan")
 }
 
 /// 调用 config_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
