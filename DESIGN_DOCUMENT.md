@@ -628,7 +628,18 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W230）（22 份）
+## 十三、全栈 Rust 重构（W195–W231）（23 份）
+
+#### W231 · 扫描报告详情「板块分析页」缺失 + 报告内容空白 修复（Rust）
+- 产物：`/workspace/W231_扫描报告详情板块分析页补齐_自测交付.md`
+- 背景：用户反馈「对比扫描结果的详细报告，缺少了板块分析页，报告里很多内容也是空白的」。
+- 根因：原版 `?scan_job=ID` 详情页在结果大表上方渲染三个只读分析区块——📊 各大指数研判 / 🏭 行业板块研判（含强相关个股）/ 🔍 六门闩诊断（W84/W85/W94），数据来自同一次扫描现算并原样落进生产 Excel 报告的三个 sheet。Rust `ScanDetailView` 只实现了结果表 + Excel 下载，三个分析区块整体缺失，用户看到的就只剩一张大片字段为空的个股表（指数研判列在个股行恒为「—」、MACD30/60 因 payload.macd={} 为空——这些原版 Excel 同样为空，属数据源缺失而非移植 bug）。
+- 修复（零口径偏差：复用生产 Excel 三个 sheet，网页所见 = 下载报告所见）：
+  - 新增 `rust/scripts/report_context_panel.py`：读该 job 最新 `扫描报告_job{id}_*.xlsx` 的「各大指数/行业板块/三振诊断」三 sheet，原样转 `{columns,rows}` JSON；行业板块 sheet 按股票代码正则拆出「强相关个股」明细区；0.3s 完成，不重算不改判。
+  - Rust server：AppState 增 `report_context_script`；新增 `GET /api/scan/report-context?job_id=`，桥接脚本输出直接透传（无报告时 ok:false 优雅降级，前端不渲染区块）。
+  - Rust web：`ScanDetailView` 在 Excel 下载与结果表之间新增「板块分析」区，三个 `<details>` 折叠区块（各大指数 / 行业板块+强相关个股 / 六门闩诊断），新增 `AnalysisSheetTable` + `sheet_parts` 只读渲染；`style.css` 加 `.report-analysis` 样式。
+- 自测：API 返回 indexes 8 / sectors 6 / related 48 / diag 32 行，与 Excel sheet 行数逐一对齐；无头浏览器 `?scan_job=6` 八个 DOM 断言全过（含三个区块、48 条强相关个股明细、同源报告名），区块全展开截图数据填充正常；回归扫描表 66 列、Excel 直链 200/5.5MB、旧路由 301 保留 query、个股详情/系统状态 ok、无报告 job ok:false 降级；三开关 env 仍为空（W230 不被破坏）。
+
 
 #### W230 · 形态分析总开关/混合分开关无法打开（env 钉死 + 网页无入口）修复
 - 产物：`/workspace/W230_形态与混合分开关无法打开_修复自测交付.md`
