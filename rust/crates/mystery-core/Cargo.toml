@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# W236：czsc 缠论核心（Rust 原生）。与生产 venv 的 czsc 1.0.2 `_native.abi3.so`
+# 同源（waditu/czsc，MIT），用于替代 chan_image / scan_market 的 Python fork 桥接。
+czsc-core = "=1.0.2"
+chrono = { version = "0.4", features = ["serde"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }

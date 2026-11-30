@@ -15,6 +15,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
 mod analysis;
+mod chan_plot;
 mod data;
 mod pinyin;
 mod scan_table;
@@ -1631,14 +1632,43 @@ async fn chan_image_handler(
     if !valid_chan_symbol(&q.symbol) || !valid_chan_freq(&q.freq) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let py = st.venv_python.clone();
-    let dbp = st.db_path.clone();
     let sym = q.symbol.clone();
     let freq = q.freq.clone();
     let refresh = q.refresh == "1";
-    let html = tokio::task::spawn_blocking(move || {
-        gen_chan_html(&py, &dbp, &sym, &freq, refresh)
-    }).await.map_err(|e| { eprintln!("[chan-image join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    // W236：原生生成（去 Python fork）。查日 K → 重采样 → czsc 缠论 → plotly HTML。
+    let key = format!("{}|{}", sym, freq);
+    let now = now_secs();
+    let cache = CHAN_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if !refresh {
+        if let Ok(c) = cache.lock() {
+            if let Some(entry) = c.iter().find(|e| e.0 == key) {
+                if now.saturating_sub(entry.1) < CHAN_TTL_SECS {
+                    return Ok(axum::response::Html(entry.2.clone()));
+                }
+            }
+        }
+    }
+    // 取全量日 K（1200 根，保证 MA610/周月重采样有暖机），降采样到 400 尾窗在绘图内完成。
+    let rs = st.sql.daily_bars(&sym, 1200).await.map_err(|e| {
+        eprintln!("[chan-image daily_bars] {}", e); StatusCode::BAD_GATEWAY
+    })?;
+    let daily = chan_plot::bars_from_rows(&rs.columns, &rs.rows);
+    let series = chan_plot::resample(&daily, &freq);
+    if series.len() < 30 { return Err(StatusCode::NOT_FOUND); }
+    let freq_label = match freq.as_str() { "1w" => "周线", "1M" => "月线", _ => "日线" };
+    let partial = if freq == "1w" || freq == "1M" { "，含未完成周/月" } else { "" };
+    let min_bi = std::env::var("CZSC_MIN_BI_LEN").ok()
+        .and_then(|v| v.parse::<usize>().ok()).unwrap_or(7);
+    let html = chan_plot::plot_html(&series, &sym, freq_label, 400, min_bi, partial)
+        .map_err(|e| { eprintln!("[chan-image plot] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if let Ok(mut c) = cache.lock() {
+        if let Some(entry) = c.iter_mut().find(|e| e.0 == key) {
+            entry.1 = now; entry.2 = html.clone();
+        } else {
+            c.push((key.clone(), now, html.clone()));
+            if c.len() > CHAN_CACHE_MAX { c.remove(0); }
+        }
+    }
     Ok(axum::response::Html(html))
 }
 
@@ -1653,69 +1683,9 @@ fn now_secs() -> u64 {
         .unwrap_or_default().as_secs()
 }
 
-/// fork 生产 venv python，调用原版 AnalysisService + CzscAdapter.plot_html。
-/// 内联脚本单行（转义已最小化），env 注入 db/HOME（HOME=/tmp 绕开 czsc 缓存目录权限）。
-/// W227：① plotly.js 本地化（替换外网 CDN，消除用户端 15s 加载）② TTL 缓存消除重复重算。
-fn gen_chan_html(py: &str, dbp: &str, symbol: &str, freq: &str, refresh: bool) -> Result<String, StatusCode> {
-    let key = format!("{}|{}", symbol, freq);
-    let now = now_secs();
-    // 1) 命中缓存（TTL 内直接返回；refresh=1 跳过）
-    let cache = CHAN_CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()));
-    if !refresh {
-        if let Ok(mut c) = cache.lock() {
-            if let Some(entry) = c.iter_mut().find(|e| e.0 == key) {
-                if now.saturating_sub(entry.1) < CHAN_TTL_SECS {
-                    return Ok(entry.2.clone());
-                }
-            }
-        }
-    }
-    // 2) 生成：fork 生产 venv python（口径同源，零偏差）
-    use std::process::Command;
-    let script = concat!(
-        "import sys,os;",
-        "os.environ['MYSTERY_DB_PATH']=sys.argv[3];",
-        "from mystery.config import load_config;",
-        "from mystery.services.analyze import AnalysisService;",
-        "from mystery.adapters.czsc_adapter import CzscAdapter;",
-        "svc=AnalysisService(load_config());",
-        "s=svc.market.fetch_bars(sys.argv[1],sys.argv[2]);",
-        "h=CzscAdapter().plot_html(s,tail_bars=400) if s is not None and len(s.bars)>0 else '';",
-        "sys.stdout.write(h or '')"
-    );
-    let out = Command::new(py)
-        .arg("-c").arg(script)
-        .arg(symbol).arg(freq).arg(dbp)
-        .env("MYSTERY_DB_PATH", dbp)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_CHAN_ENABLED", "1")
-        .output()
-        .map_err(|e| { eprintln!("[chan-image spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if !out.status.success() {
-        eprintln!("[chan-image python] {}", String::from_utf8_lossy(&out.stderr).trim());
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    let html = String::from_utf8_lossy(&out.stdout).to_string();
-    if html.is_empty() { return Err(StatusCode::NOT_FOUND); }
-    // 3) 本地化 plotly.js：把外网 CDN 换成同源本地路由（消除用户端外网 15s 卡顿）
-    let local_html = html.replace(
-        "https://cdn.plot.ly/plotly-4.1.1.min.js",
-        "/api/plotly.js",
-    ).replace(
-        "https://cdn.plot.ly/plotly-latest.min.js",
-        "/api/plotly.js",
-    );
-    // 4) 写缓存
-    if let Ok(mut c) = cache.lock() {
-        if let Some(entry) = c.iter_mut().find(|e| e.0 == key) {
-            entry.1 = now; entry.2 = local_html.clone();
-        } else {
-            c.push((key, now, local_html.clone()));
-            if c.len() > CHAN_CACHE_MAX { c.remove(0); }
-        }
-    }
-    Ok(local_html)
-}
+/// W236：缠论图已原生化（chan_plot + czsc-core Rust），原 gen_chan_html
+/// 的 Python fork 实现已移除。W227 的 plotly.js 本地化由 chan_plot::wrap_html
+/// 直接输出同源 `/api/plotly.js`，不再需要字符串替换。
 
 /// W227：本地 plotly.js（缠论交互图依赖）。随源码部署，不受 trunk 清空 dist 影响。
 async fn plotly_js_handler() -> Result<Response<Body>, StatusCode> {

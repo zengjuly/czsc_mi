@@ -628,7 +628,13 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W233）（25 份）
+## 十三、全栈 Rust 重构（W195–W236）（26 份）
+
+> **W236（2026-11-30）· 缠论图原生化 + 分支归一 + CI 构建**：
+> - **缠论图去 Python fork**：接入 czsc 1.0.2 Rust crate（`czsc-core`，MIT，与生产 venv `_native.abi3.so` 同源），新增 `mystery-core/src/chan.rs`（CZSC→FX/BI/ZS 封装）、`mystery-server/src/chan_plot.rs`（13 trace plotly Figure 原生构造 + 日/周/月重采样 + czsc MACD 口径柱×2）。`chan_image_handler` 改走原生，原 `gen_chan_html` 的 Python fork 删除。单测 3/3 通过（chan 2 + plot 1）；HTML 渲染口径对齐金标（K线/MA6/分型/笔/中枢/量/MACD），数值用普通 JSON 数组替代 plotly binary bdata（渲染等价）。
+> - **分支归一**：`rust_main` 合并入 `main`（merge commit `1554e19`），后续仅基于 `main` 开发。
+> - **CI 构建**：仓库改 public，恢复 `.github/workflows/rust-build.yml`（push main + workflow_dispatch 触发），GitHub Actions 自动 test/build/package 并上传 artifact。
+> - 产物：`/workspace/W236_缠论图原生化与CI构建_自测交付.md`。
 
 > **docs 归档登记（2026-11-30，全量）**：本设计文档第十四~十八章登记的历史产物 + 本章 Rust 重构 W195–W233（38 份）+ 规矩元文档 W205，共 **190 份**，已统一复制入库至 `docs/` 目录（与 `/workspace` 原件逐字节一致，排除无关文件 `道德经_...md`）。全文档产物索引中的 `/workspace/Wxxx.md` 均可在 `docs/Wxxx.md` 找到对应归档副本。
 
