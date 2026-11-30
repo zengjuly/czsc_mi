@@ -628,7 +628,12 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W236）（26 份）
+## 十三、全栈 Rust 重构（W195–W237）（27 份）
+
+> **W237（2026-11-30）· 观测条件手动检测原生化（去 Python fork）**：
+> - 新增 `mystery-core/src/watch_eval.rs`：移植 `watch_engine.py`（179 行纯函数）ma/macd/bias + AND/OR 求值，口径对齐（MACD 复用 mystery_core::macd 同源、ma 金叉/死叉 n2 缺省 233、bias 阈值）。单测 3/3。
+> - 新增 `mystery-server/src/native_watch_check.rs`：移植 `watch_service.evaluate_all`（285 行）读启用规则→逐标的取各周期收盘→watch_eval 求值→命中写库（mark_rule_hit 口径）→飞书 watch 渠道通知（curl 子进程零依赖）。`wr_check_handler` 切原生，删 watch_rules_panel.py check 桥接。
+> - 全量单测：core 13/13 + server 30/30 通过。产物：`/workspace/W237_观测检测原生化_自测交付.md`。
 
 > **W236（2026-11-30）· 缠论图原生化 + 分支归一 + CI 构建**：
 > - **缠论图去 Python fork**：接入 czsc 1.0.2 Rust crate（`czsc-core`，MIT，与生产 venv `_native.abi3.so` 同源），新增 `mystery-core/src/chan.rs`（CZSC→FX/BI/ZS 封装）、`mystery-server/src/chan_plot.rs`（13 trace plotly Figure 原生构造 + 日/周/月重采样 + czsc MACD 口径柱×2）。`chan_image_handler` 改走原生，原 `gen_chan_html` 的 Python fork 删除。单测 3/3 通过（chan 2 + plot 1）；HTML 渲染口径对齐金标（K线/MA6/分型/笔/中枢/量/MACD），数值用普通 JSON 数组替代 plotly binary bdata（渲染等价）。

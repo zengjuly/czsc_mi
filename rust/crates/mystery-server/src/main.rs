@@ -25,6 +25,7 @@ mod watchlist;
 mod native_data;
 mod native_config;
 mod native_watchlist;
+mod native_watch_check;
 mod native_report;
 mod native_accum;
 
@@ -2301,10 +2302,12 @@ async fn wr_check_handler(
     State(st): State<AppState>, Json(req): Json<WrCheckReq>,
 ) -> Result<Json<Value>, StatusCode> {
     st.write_guard()?;
-    let flag = if req.notify { "1" } else { "0" };
-    let bk = wr_backup_dir(&st);
+    // W237：原生求值（去 watch_rules_panel.py check 桥接）。
+    let notify = req.notify;
     let v = tokio::task::spawn_blocking(move || {
-        run_watch_rules_script(&st, &["check", flag, &bk])
+        native_watch_check::evaluate_all(&st.sql, notify).map_err(|e| {
+            eprintln!("[wr/check native] {}", e); StatusCode::INTERNAL_SERVER_ERROR
+        })
     }).await.map_err(|e| { eprintln!("[wr/check join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
