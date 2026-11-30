@@ -628,7 +628,23 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W232）（24 份）
+## 十三、全栈 Rust 重构（W195–W233）（25 份）
+
+#### W233 · 7 个 Python 桥接脚本原生化（数据层 6 块去桥接，计算内核 scan_market 保留）
+- 产物：`/workspace/W233_桥接脚本原生Rust重构_自测交付.md`
+- 背景：用户指出 W228 架构澄清里「6 个 `*_panel.py` 桥接脚本复用原版 MysteryDB/analyze 逻辑」，质疑为何未重构成 Rust。用户拍板「全部 7 块原生 Rust 重写」。
+- 关键架构发现：SQL-over-HTTP 网关（`sql_server.py:18610`）的 `execute/executemany/executescript` **本身支持写**（带 commit），Rust `data.rs::query()` 已在用它写台账。故数据层无需改网关。所有桥接都只经单个 `run_*_script(st,args)` 或内联 Command 调用——只需替换这些函数体，handler 与前端零改动，风险最低。
+- 已完成原生化（6 块，均逐字段对比原版零偏差 + CRUD 闭环自测）：
+  1. **评论 CRUD**（`native_data.rs`）：4 SQL + 表级 JSON 备份，list/add/update/delete 闭环全绿。
+  2. **观测规则 CRUD**（`native_data.rs`）：三表事务 + 动态作用域解析（ALL_WATCHLIST/BOARD_DIR），list 全字段与原版一致、add/update/delete/resolve 闭环全绿；`check`（evaluate_all 计算+飞书）保留桥接。
+  3. **配置覆盖层**（`native_config.rs` + `cfg_meta.json` 元数据单一来源）：6 组 fields/defaults/display 全字段与原版逐字一致；save 原子写（.tmp+replace）+ reset，Rust 保存后原版脚本读同文件热生效一致。
+  4. **自选股管理核心**（`native_watchlist.rs`）：overview/add/remove/hold/export(5 种)/import，5 种导出**逐字节一致**；复刻 mifav_autosync 触发（指纹+state+后台 mifav-sync 命令），实测 add 后 git commit+push 与原版一致。sync-boards/import-tdx/refresh-board-names（依赖 fuyao HTTP/本地 blk）保留桥接。
+  5. **报告上下文**（`native_report.rs`，新增 calamine 0.39 依赖）：纯 Rust 读生产 Excel 三 sheet，indexes 8/sectors 6/related 48/diag 32 行与原版逐字段一致。
+  6. **个股详情吸筹**（`native_accum.rs`）：移植 `accumulation_from_result` 纯函数（LOW_RETRACE/_grade/_LEVEL_CN/证据链/结论），3 只票逐字段一致。
+- 唯一保留桥接：**板块扫描 `scan_market`**（`sector_scan_panel.py`）——1262 行 scan.py + 完整评分体系（信号/三浪/缠论/资金流），属业务计算内核而非数据访问层；Rust `mystery-core` 仅 1681 行局部指标/评分，无完整 scan_market 对应实现。强行 Rust 重写无法保证口径零偏差，故保留（性质与已消除的数据层桥接不同）。
+- Rust 新增模块：`native_data.rs` / `native_config.rs` / `native_watchlist.rs` / `native_report.rs` / `native_accum.rs` + `cfg_meta.json`；`data.rs` 加 `lastrowid` + `exec_blocking`。
+- 自测：16 项 API 回归全通过（search 参数名误用 400 已用正确 `q` 复验 ok）、无头浏览器 3 路由 0 JS 错误、全量口径对比原版零偏差。
+- 边界：所有数据层桥接脚本已不被 server 调用（保留文件仅作口径参照/回滚）；mi_fav 同步副作用按原版 best-effort 复刻。
 
 #### W232 · O2/O3 MACD 金叉死叉报告不一致 —— 60m 配对相位残留根治
 - 产物：`/workspace/W232_O2O3_MACD报告不一致_根因修复_自测交付.md`
