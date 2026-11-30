@@ -284,3 +284,17 @@ details li { margin: 2px 0; }
 .task-prog-fill { display: block; height: 100%; background: linear-gradient(90deg,#3b82f6,#2563eb);
   border-radius: 4px; transition: width .3s ease; }
 .task-prog-txt { font-size: 12px; color: #374151; white-space: nowrap; }
+
+/* W231 扫描报告详情板块分析页（各大指数/行业板块/六门闩诊断） */
+.report-analysis { margin: 12px 0 16px; padding: 10px 12px; border: 1px solid #e5e7eb;
+  border-radius: 8px; background: #fafafa; }
+.report-analysis > details { margin: 8px 0; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }
+.report-analysis summary { cursor: pointer; padding: 8px 10px; font-weight: 600; color: #1f2937;
+  background: #f3f4f6; border-radius: 6px; list-style-position: inside; }
+.report-analysis summary:hover { background: #e5e7eb; }
+.report-analysis details details { margin: 8px 10px; }
+.report-analysis details details summary { background: #eff6ff; color: #1d4ed8; font-weight: 500; }
+.report-analysis .table-wrap { max-height: 320px; overflow: auto; margin: 8px; }
+.report-analysis .grid { font-size: 12px; }
+.report-analysis .grid td { white-space: nowrap; }
+.report-analysis > p.muted { margin: 2px 0 8px; }

@@ -684,6 +684,32 @@ fn ScanView() -> impl IntoView {
     }
 }
 
+// W231：报告分析 sheet 通用只读表格（{columns,rows} → 冻结表头 grid）。
+// 用于扫描报告详情的「各大指数研判/行业板块研判/六门闩诊断」三个区块，
+// 数据来自生产 Excel 报告同源 sheet，口径与用户下载的 xlsx 完全一致。
+#[component]
+fn AnalysisSheetTable(columns: Vec<String>, rows: Vec<Vec<Value>>) -> impl IntoView {
+    view! {
+        <div class="table-wrap">
+        <table class="grid">
+            <tr>{columns.iter().map(|c| view! { <th>{c.clone()}</th> }).collect::<Vec<_>>()}</tr>
+            {rows.into_iter().map(|row| view! { <tr>
+                {row.into_iter().map(|v| view! { <td>{vstr(&v)}</td> }).collect::<Vec<_>>()}
+            </tr> }.into_any()).collect::<Vec<_>>()}
+        </table>
+        </div>
+    }
+}
+
+/// W231：把 API 返回的 {columns,rows}（值为任意 JSON）转成组件入参。
+fn sheet_parts(t: Option<&Value>) -> (Vec<String>, Vec<Vec<Value>>) {
+    let cols = t.and_then(|x| x.get("columns")).and_then(|v| v.as_array())
+        .map(|a| a.iter().map(vstr).collect()).unwrap_or_default();
+    let rows = t.and_then(|x| x.get("rows")).and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|r| r.as_array().cloned()).collect()).unwrap_or_default();
+    (cols, rows)
+}
+
 // W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）。
 // 从 URL ?scan_job=ID 直达；展示该 job 的完整结果表（名称可跳个股明细）+ Excel 下载。
 #[component]
@@ -700,6 +726,8 @@ fn ScanDetailView() -> impl IntoView {
     let (sort_idx, set_sort_idx) = signal::<usize>(0);
     let (sort_desc, set_sort_desc) = signal::<bool>(true);
     let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
+    // W231：报告分析 sheet（各大指数/行业板块/强相关个股/六门闩诊断）
+    let (rctx, set_rctx) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     let (loading, set_loading) = signal(false);
     let (page, set_page) = signal::<usize>(0);
@@ -709,6 +737,18 @@ fn ScanDetailView() -> impl IntoView {
         if jid <= 0 { return; }
         set_loading.set(true);
         set_err.set(None);
+        set_rctx.set(None);
+        // W231：并行拉取报告分析 sheet（板块分析页）
+        {
+            let url = format!("/api/scan/report-context?job_id={}", jid);
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = fetch_json(&url).await {
+                    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_rctx.set(Some(v));
+                    }
+                }
+            });
+        }
         wasm_bindgen_futures::spawn_local(async move {
             let url = format!("/api/scan/table?job_id={}&n=3000", jid);
             match fetch_json(&url).await {
@@ -848,6 +888,35 @@ fn ScanDetailView() -> impl IntoView {
                         let name = jstr(&r, "name");
                         view! { <a href=url download>{name}</a> }
                     }).collect::<Vec<_>>()}
+                </div> }.into_any()
+            }}
+            // W231：板块分析页（对齐原版 ?scan_job 结果表上方三区块，Excel 同源）
+            {move || {
+                let rc = match rctx.get() { Some(v) => v, None => return view! { <span></span> }.into_any() };
+                let rname = jstr(&rc, "report");
+                let (ic, ir) = sheet_parts(rc.get("indexes"));
+                let (sc, sr) = sheet_parts(rc.get("sectors"));
+                let (dc, dr) = sheet_parts(rc.get("diag"));
+                let (rc2, rs2) = sheet_parts(rc.get("related"));
+                let (ic2, ir2, sc2, sr2, dc2, dr2, rc3, rs3) =
+                    (ic.clone(), ir.clone(), sc.clone(), sr.clone(), dc.clone(), dr.clone(), rc2.clone(), rs2.clone());
+                view! { <div class="report-analysis">
+                    <p class="muted">{format!("板块分析（与下载报告 {} 同源；各大指数 / 行业板块 / 六门闩诊断）", rname)}</p>
+                    <details open>
+                        <summary>{format!("📊 各大指数研判（{}）", ir.len())}</summary>
+                        <AnalysisSheetTable columns=ic2 rows=ir2 />
+                    </details>
+                    <details>
+                        <summary>{format!("🏭 行业板块研判（{} 板块 · {} 强相关个股）", sr.len(), rs3.len())}</summary>
+                        <AnalysisSheetTable columns=sc2 rows=sr2 />
+                        <details><summary>{format!("展开 {} 条板块强相关个股明细", rs3.len())}</summary>
+                            <AnalysisSheetTable columns=rc3.clone() rows=rs3.clone() />
+                        </details>
+                    </details>
+                    <details>
+                        <summary>"🔍 为什么没有三振？六门闩诊断"</summary>
+                        <AnalysisSheetTable columns=dc2 rows=dr2 />
+                    </details>
                 </div> }.into_any()
             }}
             <div class="filter-bar">

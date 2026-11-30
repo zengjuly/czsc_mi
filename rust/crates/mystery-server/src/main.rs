@@ -55,6 +55,9 @@ struct AppState {
     /// W225：stock_detail_panel 桥接脚本路径（个股完整明细增强：复用原版
     /// accumulation_from_result 纯函数现算吸筹研判，挂到 payload）。
     stock_detail_script: PathBuf,
+    /// W231：report_context_panel 桥接脚本路径（扫描报告详情板块分析页：
+    /// 复用生产 Excel 的「各大指数/行业板块/三振诊断」三个 sheet，零口径偏差）。
+    report_context_script: PathBuf,
 }
 
 impl AppState {
@@ -124,6 +127,9 @@ async fn main() {
     // W225：stock_detail_panel 桥接脚本（与 sector_scan 同目录）。
     let stock_detail_script = PathBuf::from(std::env::var("MYSTERY_STOCK_DETAIL_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/stock_detail_panel.py".to_string()));
+    // W231：report_context_panel 桥接脚本（扫描报告详情板块分析页）。
+    let report_context_script = PathBuf::from(std::env::var("MYSTERY_REPORT_CONTEXT_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/report_context_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -140,6 +146,7 @@ async fn main() {
         comment_script,
         sector_scan_script,
         stock_detail_script,
+        report_context_script,
     };
 
     let api = Router::new()
@@ -154,6 +161,8 @@ async fn main() {
         .route("/api/scan/results", get(scan_results_handler))
         .route("/api/scan/table", get(scan_table_handler))
         .route("/api/scan/reports", get(scan_reports_handler))
+        // W231：扫描报告详情的板块分析页（各大指数/行业板块/三振诊断）。
+        .route("/api/scan/report-context", get(scan_report_context_handler))
         .route("/api/sector/strength", get(sector_strength_handler))
         .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
@@ -576,6 +585,36 @@ async fn scan_table_handler(
         "ok": true, "job_id": q.job_id, "n": rows.len(),
         "columns": scan_table::columns_meta(), "rows": rows,
     })))
+}
+
+/// W231：扫描报告详情「板块分析页」——复用生产 Excel 三个分析 sheet。
+/// 原版 ?scan_job=ID 详情页在结果表上方展示「各大指数研判/行业板块研判/六门闩诊断」，
+/// 数据与用户下载的 Excel 同源。这里通过桥接脚本读该 job 最新 xlsx 的三个 sheet，
+/// 原样转成 {columns,rows} 返回，保证网页所见 = Excel 下载所见，零口径偏差。
+async fn scan_report_context_handler(
+    State(st): State<AppState>, Query(q): Query<ScanResultsQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if q.job_id <= 0 { return Err(StatusCode::BAD_REQUEST); }
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.report_context_script).arg("context").arg(q.job_id.to_string())
+        .env("MYSTERY_OUTPUT_DIR", "/home/ubuntu/stock/output")
+        .output()
+        .map_err(|e| { eprintln!("[report-context spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if !out.status.success() {
+        eprintln!("[report-context python] {}", String::from_utf8_lossy(&out.stderr).trim());
+        return Err(StatusCode::BAD_GATEWAY);
+    }
+    let txt = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(txt.trim())
+        .map_err(|e| { eprintln!("[report-context json] {}", e); StatusCode::BAD_GATEWAY })?;
+    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        Ok(Json(v))
+    } else {
+        // 报告不存在等：返回 ok:false + 空表，让前端优雅降级（不 500）
+        Ok(Json(v))
+    }
 }
 
 /// 单条扫描结果完整 payload（个股详情）。
