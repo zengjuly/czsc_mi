@@ -374,8 +374,6 @@ fn ScanView() -> impl IntoView {
     // Web原则：长表格分页（每页 50 行）
     let (page, set_page) = signal::<usize>(0);
     let page_size: usize = 50;
-    // P0-3：可用 Excel 报告列表
-    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
 
     // 派生：筛选 + 排序（对全部原始行，跨页生效）
     let recompute = move || {
@@ -434,25 +432,13 @@ fn ScanView() -> impl IntoView {
         set_page.set(0);
     };
 
-    // P0-3：加载可用报告列表
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Ok(v) = fetch_json("/api/scan/reports").await {
-            set_reports.set(arr_of(&v, "items"));
-        }
-    });
-
     let load_jobs = move || {
         set_err.set(None);
         wasm_bindgen_futures::spawn_local(async move {
             match fetch_json("/api/scan/jobs?n=20").await {
                 Ok(v) => {
-                    let items = arr_of(&v, "items");
-                    if let Some(first) = items.first() {
-                        let id = first.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
-                        set_job_id.set(id);
-                        load_table(id, String::new(), set_columns, set_raw, set_err);
-                    }
-                    set_jobs.set(items);
+                    // W242：全市场扫描页只列任务入口，不自动加载详情（详情走"扫描任务台账"单独打开）
+                    set_jobs.set(arr_of(&v, "items"));
                 }
                 Err(e) => set_err.set(Some(e)),
             }
@@ -530,32 +516,6 @@ fn ScanView() -> impl IntoView {
                             on:click=move |_| on_sig(k.clone())>{lab}</button> }
                     }).collect::<Vec<_>>()
                 }}
-            </div>
-            // P0-3：Excel 报告下载（4 sheet / 65+ 列 / MACD 明细，点击直链下载）
-            <div class="report-bar">
-                <strong>"📥 Excel 报告下载"</strong>
-                <span class="muted">"（4 sheet：汇总/指数/板块/三振诊断，含 MACD 明细）"</span>
-                <div class="chip-list">
-                    {move || {
-                        let rpts = reports.get();
-                        if rpts.is_empty() {
-                            view! { <span class="muted">"暂无已生成报告（扫描完成后自动生成）"</span> }.into_any()
-                        } else {
-                            view! { <span class="chip-list">
-                                {rpts.into_iter().take(12).map(|r| {
-                                    let url = r.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                    let jid = r.get("job_id").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
-                                    let date = r.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                    let kb = r.get("size_kb").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
-                                    let label = format!("job#{} {} ({}KB) ↗", jid, date, kb);
-                                    let active = job_id.get() == jid;
-                                    view! { <a class=if active { "chip sel report-link" } else { "chip report-link" }
-                                        href=url download>{label}</a> }
-                                }).collect::<Vec<_>>()}
-                            </span> }.into_any()
-                        }
-                    }}
-                </div>
             </div>
             // W188 筛选条 + W189 排序控件
             <div class="filter-bar">
@@ -1034,6 +994,8 @@ fn ScanDetailView() -> impl IntoView {
 fn TaskPanel() -> impl IntoView {
     let (tasks, set_tasks) = signal::<Vec<Value>>(Vec::new());
     let (scan_jobs, set_scan_jobs) = signal::<Vec<Value>>(Vec::new());
+    // W242：Excel 报告列表（按 job_id 匹配，供统一台账下载链接用）
+    let (reports, set_reports) = signal::<Vec<Value>>(Vec::new());
     let (msg, set_msg) = signal::<String>(String::new());
     let (write_on, set_write_on) = signal::<bool>(false);
     let (busy, set_busy) = signal::<bool>(false); // 防止重复点击启动
@@ -1045,6 +1007,9 @@ fn TaskPanel() -> impl IntoView {
             }
             if let Ok(v) = fetch_json("/api/scan/jobs?limit=15").await {
                 set_scan_jobs.set(arr_of(&v, "items"));
+            }
+            if let Ok(v) = fetch_json("/api/scan/reports").await {
+                set_reports.set(arr_of(&v, "items"));
             }
         });
     };
@@ -1097,7 +1062,7 @@ fn TaskPanel() -> impl IntoView {
 
     view! {
         <section class="card">
-            <h2>"后台任务编排"</h2>
+            <h2>"扫描任务台账（后台编排 + 历史扫描，详情单独打开）"</h2>
             <p class="muted">
                 {move || if write_on.get() { "写操作已启用（MYSTERY_WRITE_ENABLED=1）" }
                     else { "写操作未启用：启动/终止按钮将在服务端返回 403（默认只读保护）" }}
@@ -1120,9 +1085,11 @@ fn TaskPanel() -> impl IntoView {
             </div>
             {move || if msg.get().is_empty() { None }
                 else { Some(view! { <p class="muted">{msg.get()}</p> })}}
+            // W242：后台任务编排 + 扫描任务台账合并为一张统一台账表
             <div class="table-wrap">
             <table class="grid">
-                <tr><th>任务ID</th><th>标签</th><th>状态</th><th>进度</th><th>结果数</th><th>更新</th><th>操作</th></tr>
+                <tr><th>任务</th><th>来源</th><th>状态</th><th>进度</th><th>结果</th><th>交易日</th><th>耗时(s)</th><th>更新</th><th>Excel 报告</th><th>操作</th></tr>
+                // ① 后台编排任务（运行中/最近）
                 {move || tasks.get().into_iter().map(|t| {
                     let id = jstr(&t, "id");
                     let st = jstr(&t, "status");
@@ -1130,11 +1097,14 @@ fn TaskPanel() -> impl IntoView {
                     let stop_id = id.clone();
                     view! { <tr>
                         <td>{id}</td>
-                        <td>{jstr(&t, "label")}</td>
+                        <td><span class="muted">"编排"</span></td>
                         <td>{st.clone()}</td>
                         <td>{format!("{}/{}", jf64(&t, "done") as i64, jf64(&t, "total") as i64)}</td>
                         <td>{jf64(&t, "n_results") as i64}</td>
+                        <td><span class="muted">"—"</span></td>
+                        <td><span class="muted">"—"</span></td>
                         <td>{jstr(&t, "updated_at")}</td>
+                        <td><span class="muted">"—"</span></td>
                         <td>{if running {
                             view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
                         } else {
@@ -1142,31 +1112,40 @@ fn TaskPanel() -> impl IntoView {
                         }}</td>
                     </tr> }
                 }).collect::<Vec<_>>()}
-            </table>
-            </div>
-            // W221：扫描任务台账（每次扫描一行，详情新标签独立打开）
-            <h3>"扫描任务台账（详情单独打开）"</h3>
-            <div class="table-wrap">
-            <table class="grid">
-                <tr><th>任务</th><th>交易日</th><th>类型</th><th>范围</th><th>成功</th><th>失败</th><th>耗时(s)</th><th>启动</th><th>操作</th></tr>
+                // ② 历史扫描 job（详情新标签独立打开 + Excel 下载链接）
                 {move || scan_jobs.get().into_iter().map(|j| {
                     let id = jf64(&j, "id") as i64;
                     let jid2 = id;
+                    // 匹配该 job 的落盘报告（Excel 4 sheet / MACD 明细）
+                    let links: Vec<Value> = reports.get().into_iter()
+                        .filter(|r| jf64(r, "job_id") as i64 == id).collect();
+                    let excel_cell = if links.is_empty() {
+                        view! { <span class="muted">"—"</span> }.into_any()
+                    } else {
+                        view! { <span class="chip-list">
+                            {links.into_iter().map(|r| {
+                                let url = jstr(&r, "url");
+                                let label = format!("{} ({}KB)↗", jstr(&r, "date"), jf64(&r, "size_kb") as i64);
+                                view! { <a class="report-link" href=url download>{label}</a> }
+                            }).collect::<Vec<_>>()}
+                        </span> }.into_any()
+                    };
                     view! { <tr>
                         <td>{"job#"}{id}</td>
+                        <td><span class="muted">"扫描"</span></td>
+                        <td><span class="ok">"完成"</span></td>
+                        <td><span class="muted">"—"</span></td>
+                        <td>{format!("{} ok/{} fail", jf64(&j, "n_ok") as i64, jf64(&j, "n_fail") as i64)}</td>
                         <td>{jstr(&j, "trade_date")}</td>
-                        <td>{jstr(&j, "scan_type")}</td>
-                        <td>{jstr(&j, "scope")}</td>
-                        <td>{jf64(&j, "n_ok") as i64}</td>
-                        <td>{jf64(&j, "n_fail") as i64}</td>
                         <td>{format!("{:.1}", jf64(&j, "duration_sec"))}</td>
                         <td>{jstr(&j, "started_at")}</td>
+                        <td>{excel_cell}</td>
                         <td><button class="name-link" on:click=move |_| {
                             if let Some(w) = web_sys::window() {
                                 let url = format!("/?scan_job={}", jid2);
                                 let _ = w.open_with_url_and_target(&url, "_blank");
                             }
-                        }>"查看详情↗"</button></td>
+                        }>"详情↗"</button></td>
                     </tr> }
                 }).collect::<Vec<_>>()}
             </table>

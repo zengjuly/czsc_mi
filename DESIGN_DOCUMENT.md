@@ -628,7 +628,13 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W241）（31 份）
+## 十三、全栈 Rust 重构（W195–W242）（32 份）
+
+> **W242（2026-11-30）· 全市场扫描 UI 精简：Excel 下载入口下沉台账 + 两表合并 + 不自动加载详情**：
+> - 需求：删除「全市场扫描」页顶部的「📥 Excel 报告下载」独立区块；改为在「扫描任务台账」列表每行内嵌 Excel 下载链接；「全市场扫描」进入时不自动加载首个 job 详情；「后台任务编排」与「扫描任务台账（详情单独打开）」两表合并为一张统一台账。
+> - 改动（均在 `mystery-web/src/main.rs`）：① `ScanView` 删除 `reports` signal + `/api/scan/reports` 加载 + `report-bar` 区块（~30 行）；② `load_jobs` 去掉自动选中首个 job 并 `load_table` 的逻辑——只列任务入口，详情走台账单独打开；③ `TaskPanel` 新增 `reports` signal（随 load_tasks 轮询加载），把原「后台编排」表（7 列）与「扫描台账」表（9 列）合并为一张 10 列统一表：来源列区分「编排/扫描」，扫描 job 行按 `job_id` 匹配报告生成 `report-link` 下载链接（与详情页同源 `/reports/` 直链），操作列保留「详情↗」新标签打开。
+> - 自测：`cargo check -p mystery-web --target wasm32-unknown-unknown` 通过（修复 1 处 Leptos 宏内全角标点须入引号的编译错误）；全套 workspace 测试无回归；CI + O3 部署验证见交付文档。
+> - 产物：`/workspace/W242_全市场扫描UI精简_Excel下载下沉台账与两表合并_自测交付.md`。
 
 > **W241（2026-11-30）· scan_market 计算内核原生化 —— 阶段1：W100 放量突破大盘腿 + 金标基线**：
 > - 定性：全量迁移唯一剩余计算内核，分阶段推进。Rust 侧 `scan_table.rs` 只消费 Python 写的 `payload_json` 派生 66 列，无生成能力；总目标是落地 `analyze_one_stock` 的 Rust 等价物（40+ 字段 payload）。
