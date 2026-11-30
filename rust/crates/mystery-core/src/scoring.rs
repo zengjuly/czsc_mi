@@ -296,6 +296,121 @@ pub fn calculate_resonance_score(
 // ---------------- 综合评分合成 ----------------
 
 /// 综合评分链总入口。industry_up 来自 context；行业趋势腿直接用 industry_up。
+/// W241：评分口径选项（对齐生产覆盖层 resonance_options_effective）。
+/// 默认值保持 W197 旧口径（ma / 阈值85 / hard），保证既有金标零回归。
+#[derive(Debug, Clone)]
+pub struct ScoreOptions {
+    /// 大盘腿口径：ma（旧）/ volume_break（W100 生产默认）/ yearline。
+    pub market_mode: String,
+    /// 放量突破成交量倍增门槛（生产覆盖层默认 1.2）。
+    pub volume_boost_ratio: f64,
+    /// 真三振阈值（生产覆盖层默认 80）。
+    pub true_threshold: f64,
+    /// 高位风控：hard / soft / off（生产覆盖层默认 off）。
+    pub high_position_gate: String,
+    /// 指数成交量（volume_break 口径必需）。
+    pub index_volume: Vec<f64>,
+}
+
+impl Default for ScoreOptions {
+    fn default() -> Self {
+        ScoreOptions {
+            market_mode: "ma".into(),
+            volume_boost_ratio: 1.5,
+            true_threshold: 85.0,
+            high_position_gate: "hard".into(),
+            index_volume: Vec::new(),
+        }
+    }
+}
+
+/// W100 放量突破大盘腿（生产默认口径）：三条件同时满足判「向上」：
+/// ① 当日收盘 > 前一日收盘；② 当日量 ≥ 前5日均量×ratio；③ 当日量 > 前5日均量。
+/// MA20/MA60 状态与近120日位置沿用 W71 口径，保证门闩/展示一致。
+pub fn analyze_market_trend_volume_break(
+    index_close: &[f64], index_volume: &[f64], ratio: f64,
+) -> MarketResult {
+    let mut r = MarketResult { trend: "未知".into(), position: "未知".into(), ..Default::default() };
+    let n = index_close.len();
+    if n < 6 || index_volume.len() < n {
+        return r;
+    }
+    let ratio = if ratio.is_finite() && ratio >= 1.0 { ratio } else { 1.5 };
+    let close = index_close[n - 1];
+    let prev = index_close[n - 2];
+    let vol_today = index_volume[n - 1];
+    let vol_ma5_prev: f64 = index_volume[n - 6..n - 1].iter().sum::<f64>() / 5.0;
+    if n >= 20 && index_close[n - 20] > 0.0 {
+        r.chg20 = py_round2((close / index_close[n - 20] - 1.0) * 100.0);
+        r.strength = r.chg20.abs().min(100.0);
+    }
+    let ma20 = last(&rolling_mean_pub(index_close, 20));
+    let ma60 = last(&rolling_mean_pub(index_close, 60));
+    let st20 = ma20.map(|m| if close > m { "上方" } else { "下方" }).unwrap_or("未知");
+    let st60 = ma60.map(|m| if close > m { "上方" } else { "下方" }).unwrap_or("未知");
+    let up = close > prev;
+    let vol_boost = vol_ma5_prev > 0.0 && vol_today >= vol_ma5_prev * ratio;
+    let vol_break = vol_ma5_prev > 0.0 && vol_today > vol_ma5_prev;
+    let three_ok = up && vol_boost && vol_break;
+    r.trend = (if three_ok { "向上" }
+        else if st20 == "下方" && st60 == "下方" { "向下" }
+        else { "震荡" }).to_string();
+    if n >= 120 {
+        let hi = index_close[n - 120..].iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let lo = index_close[n - 120..].iter().cloned().fold(f64::INFINITY, f64::min);
+        if hi > lo {
+            let pos = (close - lo) / (hi - lo);
+            r.position = if pos >= 0.85 { "高位" }
+                else if pos <= 0.15 { "低位" }
+                else { "中位" }.into();
+        }
+    }
+    r
+}
+
+fn market_for_mode(inputs: &ScoreInputs, opts: &ScoreOptions) -> MarketResult {
+    match opts.market_mode.as_str() {
+        "volume_break" => analyze_market_trend_volume_break(
+            &inputs.index_close, &opts.index_volume, opts.volume_boost_ratio),
+        _ => analyze_market_trend(&inputs.index_close),
+    }
+}
+
+/// W241：带口径选项的评分入口（生产 volume_break / 阈值80 / 高位off）。
+pub fn evaluate_with_options(inputs: &ScoreInputs, opts: &ScoreOptions) -> ScoreResult {
+    let (basic_passed, basic) = basic_filter_checks(
+        last_f64(&inputs.close), last(&inputs.ma5), last(&inputs.ma10), last(&inputs.ma20),
+        last(&inputs.ma60), last(&inputs.ma250), last(&inputs.arrangement),
+    );
+    let capital = analyze_capital_flow(
+        &inputs.volume, &inputs.amount, &inputs.turnover, 8.0, 1.5);
+    let market = market_for_mode(inputs, opts);
+    let week_anchor = weekly_anchor_check(&inputs.weekly_close);
+    let po5 = check_po5_fan5(&inputs.close, &inputs.ma5, &inputs.ma20);
+    let main_wave = main_bull_wave_signal(
+        basic_passed, last_f64(&inputs.close), last(&inputs.ma5), week_anchor, po5);
+    let stock_ok = match (last_f64(&inputs.close), last(&inputs.ma20)) {
+        (Some(c), Some(m20)) => basic.ma_bull || c > m20,
+        _ => basic.ma_bull,
+    };
+    let strict_stock = basic_passed && stock_ok;
+    let resonance = calculate_resonance_score(
+        strict_stock, &market.trend, inputs.industry_up, &capital, &market.position,
+        opts.true_threshold, &opts.high_position_gate);
+
+    let signal_score = if !basic_passed {
+        0.0
+    } else {
+        py_round1(resonance.score * 0.6 + if main_wave { 40.0 * 0.4 } else { 0.0 })
+    };
+    let final_score = signal_score;
+    ScoreResult {
+        basic_passed, basic, capital, market,
+        industry_score: inputs.industry_score, industry_up: inputs.industry_up,
+        week_anchor, po5_fan5: po5, main_wave, resonance, signal_score, final_score,
+    }
+}
+
 pub fn evaluate(inputs: &ScoreInputs) -> ScoreResult {
     let (basic_passed, basic) = basic_filter_checks(
         last_f64(&inputs.close), last(&inputs.ma5), last(&inputs.ma10), last(&inputs.ma20),

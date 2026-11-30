@@ -628,7 +628,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W240）（30 份）
+## 十三、全栈 Rust 重构（W195–W241）（31 份）
+
+> **W241（2026-11-30）· scan_market 计算内核原生化 —— 阶段1：W100 放量突破大盘腿 + 金标基线**：
+> - 定性：全量迁移唯一剩余计算内核，分阶段推进。Rust 侧 `scan_table.rs` 只消费 Python 写的 `payload_json` 派生 66 列，无生成能力；总目标是落地 `analyze_one_stock` 的 Rust 等价物（40+ 字段 payload）。
+> - 根因定位（三次验证收敛）：可行性验证发现完整路径 600312 score 差 15（46 vs 61）→ 排除数据源假设（Python 现跑 fetch_index 与 Rust 读同源）→ 锁定真实差异：金标 `共振口径.market_mode=volume_break`（W100 生产默认，放量倍增1.2/阈值80/高位off），而 Rust `analyze_market_trend` 只实现旧 MA 口径、硬编码 85/hard。
+> - 修复：`scoring.rs` 新增 `analyze_market_trend_volume_break`（三条件：收盘涨+量≥前5均量×ratio+量>前5均量）+ `ScoreOptions`/`evaluate_with_options`（口径选项）；原 `evaluate` 保留，W197 零回归。
+> - 对拍：`tests/w241_volume_break.rs` 三股——完整路径 600312 score **46→61 精确复现**（res=75/trend=向上），920839 score=0/res=42 对齐，300436 score=0（res 差5 为否决路径资金腿边界、不进 score）；W197 1/1 仍绿。
+> - 产物：`/workspace/W241_scan_market内核原生化_阶段1放量突破大盘腿_自测交付.md`、金标 `/workspace/w241_gold_*.json`（3 股日K+带量指数+财务+payload）。后续阶段 2~6（规则移植/payload 编排/scan 编排/去 fork）按已拍板"彻底原生"继续。
 
 > **W240（2026-11-30）· 自选股 3 子命令原生化（去 Python 桥接）+ 逐字段对拍**：
 > - 新增 `mystery-server/src/native_tdx.rs`（~560 行）：.blk 解析（GBK/UTF-8/latin-1 回退、7位/6位代码、去重保序）+ 板块名映射（blocknew.cfg NUL 对/blockname.txt/board_display_overrides.json/zxg特例）+ `sync-boards`/`import-tdx`/`refresh-board-names` 原生实现。依赖 `encoding_rs`（lock 仅 +1 行）；股票名走已有 SqlClient::exec_blocking best-effort。
