@@ -628,8 +628,17 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W228）（20 份）
+## 十三、全栈 Rust 重构（W195–W229）（21 份）
 
+#### W229 · 修复扫描报告详情跳转进首页 + Excel 下载入口不可见
+- 产物：`/workspace/W229_扫描报告详情跳转与Excel下载修复_自测交付.md`
+- 背景：用户反馈「扫描报告点击详情进的是首页不是详情页，也找不到 Excel 下载入口」。
+- 根因：W228 切根路径后，前端仍残留 3 处硬编码 `/rust/?`（2 处扫描表「详情↗」跳个股明细、1 处台账「查看详情↗」跳扫描详情）；nginx 的 `location = /rust/ { return 301 /; }` 精确匹配优先，301 到 `/` 时**丢失 query string**（`?scan_job=6`/`?stock=xxx` 被丢弃），于是路由读不到参数停留在首页。Excel 下载入口本在详情页内，跳错页自然看不到（报告直链 `/reports/xxx.xlsx` 本身一直 200，5.5MB 正常）。
+- 修复：
+  - `mystery-web/src/main.rs`：3 处 `/rust/?` → `/?`（641/921/1097 行），详情链接直接走根路径，不依赖 nginx 跳转。
+  - nginx `o3-czsc`：两条 `/rust/` 规则（精确+前缀）`return 301 /` → `return 301 /$is_args$args`，保留 query 作为旧书签兼容双保险。
+  - 重新 `trunk build --release`（新 wasm hash），`nginx -t` PASS + reload。
+- 自测：`/?scan_job=6` 200 且无头浏览器渲染「扫描任务详情（独立页）」+ 两份 Excel 入口（job6_20261127/28）+ 结果表数据；`/?stock=sh.600519` 200 显示个股完整明细；旧 `/rust/?scan_job=6` 301→`/?scan_job=6`（query 保留）；xlsx 直链 200/5.5MB。
 #### W228 · O3 仅部署 Rust（下线 Streamlit / 根路径取代 /rust/）+ 全量数据重建
 - 产物：`/workspace/W228_O3纯Rust部署_下线Streamlit_根路径_全量重建_自测与交付.md`
 - 背景：用户要求「O3 部署纯 rust czsc_mi 服务，清理旧版本服务，网址取代 rust 后缀；全量重建数据」。
