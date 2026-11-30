@@ -45,4 +45,15 @@
 
 ## 四、CI / O3 部署验证
 
-（提交推送后补充：CI run 编号与结果、O3 aarch64 编译 + 重启 + 本地/公网 health 与页面端到端验证。）
+| 项 | 结果 |
+| --- | --- |
+| 提交/推送 | `14d9b12`（main，未 skip ci），经 O3 deploy key 推送 `adf3c1d..14d9b12 → main` |
+| CI | run `46436984451` **completed success**（main / 14d9b12） |
+| O3 代码同步 | O3 reset 到 `14d9b12`；因本次仅改前端 WASM，server 逻辑未变、无需重启 |
+| WASM 构建 | O3 `trunk build --release` EXIT=0（53s），旧 dist 已备份 `dist.bak-W241-*`；新 hash `7189cd...(js)` / `c2ba39...(wasm)` |
+| 静态服务 | server `ServeDir` 运行时读 `MYSTERY_WEB_DIR`，重建 dist 即生效；本地 `/api/health` status=ok、sql_enabled=true、write_enabled=true |
+| 公网端到端 | 无头浏览器（1440×900）加载公网首页 → 切「全市场扫描」页：旧「📥 Excel 报告下载」区块**已删除**（False）；合并台账标题**存在**（True）；统一表头「来源/Excel 报告/交易日/耗时(s)」齐全；台账内 `a.report-link` 下载链接 **3 条**；详情表**未自动加载**（"共 0 条/原始 0 条"=True）；页面标题「全市场扫描」；**JS 错误 0** |
+
+## 五、结论
+
+三处需求全部落地并在生产（O3 公网）验证通过：Excel 下载入口从全市场扫描页独立区块下沉到统一台账（按 job 逐行下载，与详情页同源）；全市场扫描进入时不再自动加载详情，详情统一由台账「详情↗」新标签打开；后台编排与扫描台账两表合并为一张 10 列统一表。全套测试 52 项全绿、WASM 编译通过、CI 全绿、公网端到端 JS 错误 0。
