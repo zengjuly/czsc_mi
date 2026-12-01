@@ -11,6 +11,7 @@ pub mod scoring;
 pub mod sector_strength;
 pub mod watch_eval;
 pub mod wave3;
+pub mod yearline_wave;
 
 /// 简单移动平均。输出与输入等长，前 `period-1` 项为 None。
 pub fn sma(values: &[f64], period: usize) -> Vec<Option<f64>> {

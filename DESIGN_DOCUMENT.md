@@ -628,7 +628,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W245）（35 份）
+## 十三、全栈 Rust 重构（W195–W246）（36 份）
+
+> **W246（2026-12-01）· scan_market 阶段3（第3批）：yearline_wave 250 日线主升浪原生化**：
+> - 移植：Python `mystery/core/yearline_wave.py`（701 行）逐字迁到 Rust `mystery-core::yearline_wave`（699 行），覆盖常量 + 工具 + 六要素（平/粘/翘/穿/踩/涨）+ 筛选风控 + `_stage`/`_last_cross`/`evaluate`/`compact`。六字诀、五阶段、三态结论、10 铁律、有效跌破止损齐备。纯规则零 IO，`lib.rs` 注册。
+> - 对齐要点：`round()` correctly-rounded half-even（`round(x,0)` 返回浮点）；`_p` 稀疏覆盖 DEFAULTS；`CLUSTER_MAS` 排序去重；f-string 数值文本（{:+.2f}/{:.2f}/% 格式）逐字复刻；compact 取 `checks[name].ok`。
+> - 金标：`scripts/gen_yearline_wave_gold.py` 从 `w241_gold.json` 三股真实日K生成；真实 3 股 + 13 参数覆盖 + 6 合成（cross+cross_aux/pullback+resurge/gain/context）+ 数据不足 + compact。cross 分支经搜索尾段 `[9.0,9.1,9.3,9.6,15.0]` 精确触发。
+> - 自测：全部用例逐字段对拍 **diff=0**（5/5 测试）；全套 workspace **72 项全绿**（较 W245 的 65 项 +7，0 失败）。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段3 剩余 mystery_rules + service 外壳。
+> - 产物：`/workspace/W246_scan_market阶段3_yearline_wave主升浪原生化_自测交付.md`。
 
 > **W245（2026-12-01）· scan_market 阶段3（第2批）：wave3 三浪主升策略原生化**：
 > - 移植：Python `mystery/core/wave3.py`（886 行）逐字迁到 Rust `mystery-core::wave3`（870 行），10 个纯函数全覆盖（assess_positions/detect_wave_structure/iron_rules/workflow/position_size/pearson/correlation_matrix/portfolio_risk/evaluate/evaluate_portfolio）。三态 verdict（候选/观察/回避）、九铁律、十步流程、组合相关风险齐备。纯规则零 IO，`lib.rs` 注册。
