@@ -3291,7 +3291,14 @@ fn StockFullView() -> impl IntoView {
                         </div>
                     }.into_any()
                 }
-                None => view! { <p class="muted">"输入名称 / 代码 / 首字母或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
+                None => {
+                    // W254：指数/板块无个股快照，已有技术分析/研判详情时不再显示空态提示。
+                    if kind.get() != "stock" && (analysis.get().is_some() || detail.get().is_some()) {
+                        view! { <span></span> }.into_any()
+                    } else {
+                        view! { <p class="muted">"输入名称 / 代码 / 首字母或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
+                    }
+                }
             }}
             {move || if code.get().trim().is_empty() {
                 view! { <span></span> }.into_any()
