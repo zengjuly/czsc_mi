@@ -86,4 +86,10 @@ curl -s -H "Authorization: Bearer $TOK" "http://127.0.0.1:18620/api/sectors?kind
 
 ## 六、CI / O3 部署
 
-（部署完成后补记）
+- **CI**：本地 commit `d0d0613` → format-patch 上传 O3 → O3 commit `10b11bb` push 远端 main（本地/O3 tree hash 均 `a98bd2f` 一致）；CI run `46768679123` **completed success**。
+- **O3**：aarch64 `cargo build --release -p mystery-server` + `trunk build --release` 均 EXIT=0；服务重启 PID 410437，health 200。
+- **生产实测**（Bearer token）：
+  - `/api/sectors?kind=industry`：**321 → 301**，`has_kline` 字段就位，无一 `has_kline=0` 项；`881102`（养殖业）/`881109`（化学制品）已不在列表。
+  - `/api/sector/search?q=养殖`：仅剩「生猪养殖/肉鸡养殖/其他养殖」（有 K 线），无 K 线的「养殖业」已滤除。
+  - `/api/search/all?q=养殖业`：板块类结果同步过滤。
+  - 无头浏览器：板块钻取页清单显示 **301** 个，JS 错误 0。
