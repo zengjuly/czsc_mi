@@ -699,6 +699,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 自测：`tests/main_wave_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**3/3 全绿**。
 > - 附带修复（真实 bug）：全套 debug 测试暴露 `candlestick.rs` 无符号减法下溢——`i - n + 1` 按左结合为 `(i-n)+1`，`i==n-1` 时下溢 panic（release 不查溢出故此前未暴露）。3 处（`ma`/`avg_body`/`p_diedie_duofangpao`）统一改先加后减 `(i+1)-n`，candlestick_gold 2/2 恢复。
 > - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段3 剩余 `platform_breakthrough_analysis`/`_analyze_cycle_box`（多周期箱体，随 service 外壳阶段处理）。
+> - CI/O3：本地 commit `9c664f5` → patch 上传 O3 → O3 commit `147eec6` push 远端 main；CI run `46616549891` 13 步骤全 success（Test core / Build server / Build web wasm / Package 全绿）；O3 aarch64 对拍 3/3 全绿。
 > - 产物：`/workspace/W248_scan_market阶段3_mystery_rules主升浪展示规则原生化_自测交付.md`。
 
 > **W247（2026-12-01）· 个股完整明细统一查询 + 板块分析 + 深色模式（前端 UI 增强）**：

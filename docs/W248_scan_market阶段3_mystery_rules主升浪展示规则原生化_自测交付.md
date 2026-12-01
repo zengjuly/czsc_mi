@@ -84,6 +84,8 @@
 | `cargo test -p mystery-core --test main_wave_gold` | 3 passed / 0 failed |
 | `cargo test --workspace` | **77 项全绿 / 0 失败**（较 W247 的 72 项 +5：main_wave 金标 3 + lib 单测 2） |
 | candlestick 下溢修复验证 | `cargo test -p mystery-core --test candlestick_gold --lib` → 2/2 + 22/22 全绿 |
+| O3 aarch64 对拍 | `cargo test -p mystery-core --test main_wave_gold` → 3/3 全绿 |
+| CI | run `46616549891`（远端 main `147eec6`）13 步骤全 success（Test core / Build server / Build web wasm / Package） |
 | 运行时影响 | 无（binary 行为不变，服务不重启） |
 
 ## 八、后续（阶段3 收尾）
