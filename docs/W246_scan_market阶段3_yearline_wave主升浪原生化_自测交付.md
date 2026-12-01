@@ -55,11 +55,10 @@
 | --- | --- |
 | yearline_wave 对拍 | 真实 3 股 + 13 覆盖 + 6 合成 + 数据不足 + compact 逐字段 **diff=0**（5/5 测试） |
 | 本地全套 | `cargo test --workspace --release` **72 项全绿**（较 W245 的 65 项 +7），0 失败 |
-| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0 |
+| GitHub CI | run `46578219352`（head `b38b38a`）**completed success**，10 步全绿（Test core / Build server / Build web wasm32 / Package / Upload artifact） |
+| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0（1m53s） |
 | O3 对拍 | `cargo test --test yearline_wave_gold` EXIT=0，5/5 全绿 |
 | 服务健康 | PID 353000 未重启，本地 `/api/health` status=ok，公网首页 200 |
-
-（CI/O3 具体 run ID 与 EXIT 值在推送后补记。）
 
 ## 5. 提交与部署
 
