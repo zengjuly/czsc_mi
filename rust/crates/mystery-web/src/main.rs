@@ -52,8 +52,70 @@ fn page_title(t: Tab) -> &'static str {
     }
 }
 
+// ===========================================================================
+// W247：深色模式（浅色 / 深色 / 跟随系统三态，持久化 localStorage）
+// ===========================================================================
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemeMode { Light, Dark, System }
+
+fn system_prefers_dark() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+        .map(|m| m.matches())
+        .unwrap_or(false)
+}
+
+/// 把主题应用到 <html data-theme>，驱动 style.css 的颜色变量覆盖。
+fn apply_theme(mode: ThemeMode) {
+    let dark = match mode {
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+        ThemeMode::System => system_prefers_dark(),
+    };
+    if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+        if let Some(el) = doc.document_element() {
+            let _ = el.set_attribute("data-theme", if dark { "dark" } else { "light" });
+        }
+    }
+}
+
 #[component]
 fn App() -> impl IntoView {
+    // W247：主题状态（从 localStorage 恢复）
+    let saved_theme = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item("czsc_theme").ok().flatten())
+        .unwrap_or_default();
+    let (theme, set_theme) = signal(match saved_theme.as_str() {
+        "dark" => ThemeMode::Dark,
+        "light" => ThemeMode::Light,
+        _ => ThemeMode::System,
+    });
+    apply_theme(theme.get_untracked());
+    create_effect(move |_| {
+        let t = theme.get();
+        apply_theme(t);
+        let val = match t {
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+            ThemeMode::System => "system",
+        };
+        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+            let _ = s.set_item("czsc_theme", val);
+        }
+    });
+    // 跟随系统：监听 prefers-color-scheme 变化（仅 System 模式响应）
+    {
+        let t = theme;
+        let on_change = wasm_bindgen::closure::Closure::wrap(Box::new(move |_evt: web_sys::Event| {
+            if t.get_untracked() == ThemeMode::System { apply_theme(ThemeMode::System); }
+        }) as Box<dyn FnMut(web_sys::Event)>);
+        if let Some(mql) = web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten()) {
+            let _ = mql.add_listener_with_opt_callback(Some(on_change.as_ref().unchecked_ref()));
+        }
+        on_change.forget();
+    }
+
     let (tab, set_tab) = signal(Tab::Indices);
     let (drawer_open, set_drawer_open) = signal(false);
     let items = nav_items();
@@ -141,7 +203,18 @@ fn App() -> impl IntoView {
                 <header class="content-head">
                     // 移动端汉堡菜单按钮（桌面端 CSS 隐藏）
                     <button class="menu-toggle" on:click=move |_| set_drawer_open.set(true) aria-label="打开菜单">"☰"</button>
-                    <h2>{move || page_title(tab.get())}</h2>
+                    <div class="head-row">
+                        <h2>{move || page_title(tab.get())}</h2>
+                        // W247：主题切换（浅色 / 深色 / 跟随系统）
+                        <div class="theme-switch" role="group" aria-label="主题切换">
+                            <button class=move || if theme.get()==ThemeMode::Light {"sel"} else {""}
+                                on:click=move |_| set_theme.set(ThemeMode::Light) aria-label="浅色主题">"☀ 浅色"</button>
+                            <button class=move || if theme.get()==ThemeMode::Dark {"sel"} else {""}
+                                on:click=move |_| set_theme.set(ThemeMode::Dark) aria-label="深色主题">"☾ 深色"</button>
+                            <button class=move || if theme.get()==ThemeMode::System {"sel"} else {""}
+                                on:click=move |_| set_theme.set(ThemeMode::System) aria-label="跟随系统">"◐ 跟随系统"</button>
+                        </div>
+                    </div>
                     <p class="sub">"全栈 Rust 重构 M3d — 只读展示 + 后台任务编排（Leptos WASM + Axum + mystery-core）"</p>
                 </header>
                 {move || match tab.get() {
@@ -2469,6 +2542,19 @@ fn jfmt(v: &Value, k: &str) -> String {
     }
 }
 
+/// 标的类型判定（个股 / 指数 / 板块）：W247 提取为全局，明细页与标的分析页共用。
+fn detect_kind(c: &str) -> &'static str {
+    let base = c.trim().split('.').next().unwrap_or("");
+    let lower = c.trim().to_ascii_lowercase();
+    // 板块：纯 6 位数字（881155 / 881155.TI）
+    if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) { return "sector"; }
+    // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
+    if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
+        return "index";
+    }
+    "stock"
+}
+
 #[component]
 fn StockFullView() -> impl IntoView {
     let (full, set_full) = signal::<Option<Value>>(None);
@@ -2476,6 +2562,15 @@ fn StockFullView() -> impl IntoView {
     let (freq, set_freq) = signal(String::from("1d"));
     let (code, set_code) = signal(String::new());
     let (loading, set_loading) = signal(false);
+    // W247：统一搜索联想（代码/名称/首字母，含指数/板块）
+    let (suggests, set_suggests) = signal::<Vec<Value>>(Vec::new());
+    let (show_suggest, set_show_suggest) = signal(false);
+    // W247：标的类型（stock/index/sector）+ 技术分析（指数/板块无扫描快照时展示）
+    let (kind, set_kind) = signal(String::from("stock"));
+    let (analysis, set_analysis) = signal::<Option<Value>>(None);
+    let (ana_loading, set_ana_loading) = signal(false);
+    // W247：板块分析（个股所属行业板块的技术研判）
+    let (sector_analysis, set_sector_analysis) = signal::<Option<Value>>(None);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
     let (show_chart, set_show_chart) = signal(false);
     // W227：缠论图强制刷新（重建数据后手动更新，绕过 5 分钟缓存）
@@ -2498,20 +2593,68 @@ fn StockFullView() -> impl IntoView {
     };
     { let f = load_comments.clone(); create_effect(move |_| { let _ = code.get(); f(); }); }
 
-    // 查询逻辑（输入框按钮 + 跨页跳转共用）
+    // W247：统一查询——按类型分流：个股取扫描快照+板块分析；指数/板块取技术分析
     let do_query = move |c: String| {
         if c.trim().is_empty() { return; }
+        let c = c.trim().to_string();
+        set_code.set(c.clone()); // 联想/跳转选中真实代码后同步，评论按该代码
         set_err.set(None);
         set_full.set(None);
+        set_analysis.set(None);
+        set_sector_analysis.set(None);
+        set_show_suggest.set(false);
+        let k = detect_kind(&c).to_string();
+        set_kind.set(k.clone());
+        // 指数/板块无扫描快照 → 走技术分析
+        if k != "stock" {
+            set_loading.set(true);
+            let cc = c.clone();
+            let kk = k.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = if kk == "sector" {
+                    format!("/api/sector/analysis?code={}&n=300", urlencode(&cc))
+                } else {
+                    format!("/api/analysis?code={}&bars=300", urlencode(&cc))
+                };
+                match fetch_json(&url).await {
+                    Ok(v) => set_analysis.set(v.get("data").cloned()),
+                    Err(e) => set_err.set(Some(format!("技术分析获取失败: {}", e))),
+                }
+                set_loading.set(false);
+            });
+            return;
+        }
+        // 个股：扫描快照完整明细
         set_loading.set(true);
+        let cc = c.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/stock/full?symbol={}", urlencode(&c));
+            let url = format!("/api/stock/full?symbol={}", urlencode(&cc));
             match fetch_json(&url).await {
                 Ok(v) => {
                     if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
-                        set_full.set(Some(jobject(&v, "payload")));
+                        let p = jobject(&v, "payload");
+                        set_full.set(Some(p.clone()));
+                        // W247：个股明细带出所属一级行业板块的技术研判
+                        // 行业名称 → 板块代码（/api/sectors），再用代码查 sector/analysis
+                        let sname = jstr(&jobject(&p, "sector"), "行业名称").to_string();
+                        if !sname.is_empty() && sname != "未知" {
+                            wasm_bindgen_futures::spawn_local(async move {
+                                if let Ok(all) = fetch_json("/api/sectors").await {
+                                    let code = arr_of(&all, "items").into_iter()
+                                        .find(|s| jstr(s, "sector_name") == sname)
+                                        .map(|s| jstr(&s, "sector_code").to_string())
+                                        .unwrap_or_default();
+                                    if !code.is_empty() {
+                                        let url = format!("/api/sector/analysis?code={}&n=120", urlencode(&code));
+                                        if let Ok(v) = fetch_json(&url).await {
+                                            set_sector_analysis.set(v.get("data").cloned());
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     } else {
-                        set_err.set(Some(format!("{} 暂无扫描完整明细（未进入最近扫描结果）。可到「个股分析」页看实时研判，或先运行一次全市场扫描。", c)));
+                        set_err.set(Some(format!("{} 暂无扫描完整明细（未进入最近扫描结果）。可到「个股分析」页看实时研判，或先运行一次全市场扫描。", cc)));
                     }
                 }
                 Err(e) => set_err.set(Some(e)),
@@ -2521,7 +2664,45 @@ fn StockFullView() -> impl IntoView {
     };
     let do_query_btn = {
         let f = do_query;
-        move |_| f(code.get())
+        move |_| {
+            let input = code.get();
+            let lower = input.to_ascii_lowercase();
+            // 形如代码（带点或 sh./sz. 前缀）直接用；名称/首字母/纯数字先解析
+            let looks_like_code = input.contains('.')
+                || lower.starts_with("sh") || lower.starts_with("sz");
+            if looks_like_code || input.is_empty() {
+                f(input);
+            } else {
+                let q = input.clone();
+                let ff = f;
+                wasm_bindgen_futures::spawn_local(async move {
+                    let url = format!("/api/search/all?q={}&limit=1", urlencode(&q));
+                    if let Ok(res) = fetch_json(&url).await {
+                        if let Some(item) = arr_of(&res, "items").first() {
+                            ff(jstr(item, "code").to_string());
+                        }
+                    }
+                });
+            }
+        }
+    };
+    // W247：输入联想（统一搜索，支持名称/代码/首字母/指数/板块）
+    let on_input = move |ev: leptos::ev::Event| {
+        let v = event_target_value(&ev);
+        set_code.set(v.clone());
+        if v.trim().is_empty() {
+            set_suggests.set(Vec::new());
+            set_show_suggest.set(false);
+            return;
+        }
+        set_show_suggest.set(true);
+        let q = v.trim().to_string();
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/search/all?q={}&limit=8", urlencode(&q));
+            if let Ok(res) = fetch_json(&url).await {
+                set_suggests.set(arr_of(&res, "items"));
+            }
+        });
     };
 
     let on_cmt_add = {
@@ -2581,16 +2762,46 @@ fn StockFullView() -> impl IntoView {
     view! {
         <section class="card">
             <h2>"📊 个股完整明细（扫描快照 · 8 区）"</h2>
-            <p class="muted">"对齐原版个股页：缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹。数据取自该股最近一次扫描快照。"</p>
-            <div class="filter-bar">
-                <input type="text" placeholder="输入代码（如 600872.SH）" prop:value=code
-                    on:input=move |ev| set_code.set(event_target_value(&ev)) />
+            <p class="muted">"支持个股 / 大盘指数 / 行业板块统一查询（名称 / 代码 / 首字母）；个股展示缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹及板块分析，指数与板块展示实时技术分析。"</p>
+            <div class="search-box">
+                <input type="text" placeholder="名称 / 代码 / 首字母，如 600872、gzmt、hs300、银行板块"
+                    prop:value=code on:input=on_input />
                 <button class="primary" on:click=do_query_btn>"🔍 查询明细"</button>
+                {move || if show_suggest.get() && !suggests.get().is_empty() {
+                    let pick = do_query;
+                    Some(view! { <div class="suggest-list">
+                        {suggests.get().into_iter().map(|s| {
+                            let nm = jstr(&s, "name");
+                            let cd = jstr(&s, "code");
+                            let kd = jstr(&s, "kind");
+                            let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", _ => "个股" };
+                            let label = format!("[{}] {}（{}） · {}", tag, nm, cd, jstr(&s, "initials"));
+                            let f = pick;
+                            view! { <button class="suggest-item" on:click=move |_| f(cd.clone())>{label}</button> }
+                        }).collect_view()}
+                    </div> })
+                } else { None }}
             </div>
             {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
             {move || err.get().map(|e| view! { <p class="bad">"提示: " {e}</p> })}
-            {move || if full.get().is_none() && !loading.get() {
-                view! { <p class="muted">"输入股票代码查询完整明细；也可在扫描结果/自选股/板块成分中点击名称自动跳转到此页。"</p> }.into_any()
+            // W247：指数/板块 → 实时技术分析
+            {move || if kind.get() != "stock" && !code.get().trim().is_empty() {
+                let kd = kind.get();
+                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
+                Some(view! { <div class="analysis-box">
+                    <h3>{format!("实时技术分析（{} · {}）", tag, code.get())}</h3>
+                    {move || if ana_loading.get() {
+                        view! { <p class="muted">"计算中…"</p> }.into_any()
+                    } else {
+                        match analysis.get() {
+                            Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                            None => view! { <p class="muted">"该标的暂无技术分析数据（K 线不足或代码未识别）。"</p> }.into_any(),
+                        }
+                    }}
+                </div> })
+            } else { None }}
+            {move || if full.get().is_none() && analysis.get().is_none() && !loading.get() {
+                view! { <p class="muted">"输入名称 / 代码 / 首字母查询；也可在扫描结果 / 自选股 / 板块成分中点击名称自动跳转到此页。"</p> }.into_any()
             } else { view! { <span></span> }.into_any() }}
             {move || match full.get() {
                 Some(p) => {
@@ -2764,10 +2975,20 @@ fn StockFullView() -> impl IntoView {
                                 <p><strong>"结论: "</strong>{jstr(&acc,"conclusion")}</p>
                                 <p class="muted">"vap_atr: " {jstr(&vap,"break")}"  " {jstr(&vap,"state")}</p>
                             </details>
+
+                            <details>
+                                <summary>"板块分析（所属一级行业： " {jstr(&jobject(&p,"sector"),"行业名称")} "）"</summary>
+                                <p><strong>"行业趋势: "</strong>{if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}
+                                    "  板块: " {jstr(&jobject(&p,"sector"),"行业名称")}</p>
+                                {move || match sector_analysis.get() {
+                                    Some(v) => view! { <AnalysisView data=v/> }.into_any(),
+                                    None => view! { <p class="muted">"该行业板块暂无技术分析数据。"</p> }.into_any(),
+                                }}
+                            </details>
                         </div>
                     }.into_any()
                 }
-                None => view! { <p class="muted">"输入代码或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
+                None => view! { <p class="muted">"输入名称 / 代码 / 首字母或从扫描表点名称打开个股，查看完整明细。"</p> }.into_any()
             }}
             {move || if code.get().trim().is_empty() {
                 view! { <span></span> }.into_any()
@@ -3443,18 +3664,6 @@ fn StockView() -> impl IntoView {
 
     // W227：代码类型识别。板块=6位数字(可带.TI后缀)；指数=sh./sz. + 0/3/9 开头指数段；
     // 其余按个股。与后端 indices/sectors 口径对齐。
-    fn detect_kind(c: &str) -> &'static str {
-        let base = c.trim().split('.').next().unwrap_or("");
-        let lower = c.trim().to_ascii_lowercase();
-        // 板块：纯 6 位数字（881155 / 881155.TI）
-        if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) { return "sector"; }
-        // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
-        if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
-            return "index";
-        }
-        "stock"
-    }
-
     // W227：统一查询——按类型抓技术分析（板块走 /api/sector/analysis，其余走 /api/analysis）
     let fetch_analysis = move |c: String, k: String| {
         set_analysis.set(None);
