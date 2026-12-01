@@ -691,7 +691,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W250）（40 份）
+## 十三、全栈 Rust 重构（W195–W251）（41 份）
+
+> **W251（2026-12-01）· scan_market 阶段4（第1批）：高信噪比形态检测原生化**：
+> - 定位：阶段3 纯计算模块已全原生，但运行时仍走 Python 编排。阶段4 目标落地 Rust 版 `run_mystery`→`analyze_one_stock` 全字段编排器（payload 40+ 字段），本批先迁依赖最少、纯 K 线、有明确生产调用点的 `patterns_adv` 三函数。
+> - 移植：Python `mystery/core/patterns_adv.py` 的 `detect_bullish_engulfing`（强势反包阳：昨阴今阳+吞没+放量>1.5×+强势位置）、`detect_gap`（向上跳空三类突破/持续/衰竭+1%幅度闸门+三日不补）、`detect_low_ground_volume`（低位地量：回撤≥15%+近20日地量+MA20<MA60），迁到 Rust `mystery-core::patterns_adv`（纯计算零 IO、零新增依赖），`lib.rs` 注册。附 `Bar` + `bars_from_json`（直接吃裸K，无需 enrich）。三函数被 `run_mystery` 挂入 `bd.signal`/`bd.patterns`。
+> - 对齐要点：round half-even 用 `format!("{:.*}").parse()`；f-string float 默认 str（`{GAP_MIN_PCT}`→`1.0`）用 `py_float_str` 补 `.0`，`{:.2f}/{:.1f}`→`{:.2}/{:.1}`；常量 VOL_RATIO=1.5/LOW_RETRACE=0.15/CONSOLIDATION_RANGE=0.12/RALLY_PCT=0.35/EXHAUST_GAP_PCT=3.0/GAP_MIN_PCT=1.0/FILL_CONFIRM_DAYS=3/GAP_EPS=1e-6；缺口幅度闸门仅「最近一次」跳空计入选「不回溯历史」（W41 口径）；三日不补 low 连续 > 昨高计数。
+> - 金标：`scripts/gen_patterns_adv_gold.py` 从 `w241_gold.json` 真实 3 股（1200根）+ 6 合成（强势反包阳/突破缺口/噪声缺口<1%/低位地量/数据不足2/3/50根）产出；`tests/fixtures/patterns_adv_gold.json`（573KB）。
+> - 自测：`tests/patterns_adv_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**全绿**（真实3股+6合成覆盖各分支）。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段4 剩余：resonance 辅助/三振/综合信号/patterns四检测器/build_technical_snapshot/突破质量/scorer.combine/全字段编排 + 数据层 amount + 主扫描CLI/sector_scan/rebuild 去 Python。
+> - 产物：`/workspace/W251_scan_market阶段4第1批_高信噪比形态检测原生化_自测交付.md`。
 
 > **W250（2026-12-01）· scan_market 阶段3（第5批，收尾）：平台突破 + 多周期箱体原生化**：
 > - 移植：Python `mystery/core/mystery_rules.py` 的 `_analyze_cycle_box`（周/月箱体：上沿/下沿/当前价/位置5态/状态5态/距上下沿/自适应周期/详情）+ `platform_breakthrough_analysis`（主入口：自适应 VAP-ATR 平台 + 周/月箱体 + 固定 20 日箱体 + 突破/买横信号），迁到 Rust `mystery-core::platform_breakthrough`（纯计算零 IO、零新增依赖），`lib.rs` 注册。自适应平台复用 `display::analyze_platform`（已与 Python `analyze_adaptive_platform` 逐字段对拍），本模块组装成 Python dict 结构。

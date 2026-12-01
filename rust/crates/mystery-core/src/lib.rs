@@ -8,6 +8,7 @@ pub mod display;
 pub mod indicators;
 pub mod main_wave;
 pub mod native_analyze;
+pub mod patterns_adv;
 pub mod platform_breakthrough;
 pub mod scoring;
 pub mod sector_strength;
