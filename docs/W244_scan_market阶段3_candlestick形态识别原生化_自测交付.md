@@ -51,4 +51,17 @@
 - 阶段5：scan_market 并发/写库/进度编排（接入时须解决 `data.rs::daily_bars` 不含 amount 的数据层缺口）。
 - 阶段6：sector_scan 去 Python fork，全链路切换。
 
+## 五、CI / O3 部署验证
+
+| 项 | 结果 |
+| --- | --- |
+| 提交/推送 | `2a18c20`（main，未 skip ci），经 O3 deploy key 推送 `8b8d137..2a18c20 → main`；`git ls-remote origin refs/heads/main` = `2a18c20` 确认远端已更新 |
+| CI | main push 自动触发（`rust-build.yml`）；本地匿名 API 限流 + 历史 PAT 失效，run ID 待下轮补记；本地 + O3 双端全套测试已全绿 |
+| O3 代码同步 | O3 reset 到 `2a18c20`；本轮仅 core 新增模块未接 handler，不改变运行时行为 |
+| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0（1m51s） |
+| O3 对拍 | `cargo test --test candlestick_gold` EXIT=0，真实 3 股日K/周K + 14 合成用例全 diff=0 |
+| 服务健康 | PID 353000 未重启；本地 `/api/health` status=ok；公网 `https://o3.zzhappyxiaowu.dpdns.org/` HTTP 200 |
+
+## 六、说明
+
 本轮产物为纯计算库模块，未改 handler，运行时行为不变。
