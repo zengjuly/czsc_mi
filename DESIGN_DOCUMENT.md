@@ -628,7 +628,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W246）（36 份）
+## 十三、全栈 Rust 重构（W195–W247）（37 份）
+
+> **W247（2026-12-01）· 个股完整明细统一查询 + 板块分析 + 深色模式（前端 UI 增强）**：
+> - 统一查询：`mystery-web::StockFullView` 输入框改为 `/api/search/all` 联想（个股/指数/板块 + 名称/代码/首字母），按 kind 分流：个股走 `/api/stock/full` 扫描快照 8 区 + 板块分析，指数/板块走 `/api/analysis`/`/api/sector/analysis` 实时技术分析（复用 `AnalysisView`）。手动输名称先经 search 解析代码。
+> - 板块分析：个股明细新增"板块分析"details，行业名称 → `/api/sectors` 拿 sector_code → `/api/sector/analysis` 技术研判。
+> - detect_kind 提取全局并修正：原把 6 位数字 base 全当板块（`600312.SH` 误判 422），现板块须 `.TI` 后缀或 `881/884` 段。
+> - 深色模式：`style.css` 全量 CSS 变量化（~40 变量），`[data-theme=dark]` 覆盖；`App()` 加 ThemeMode 三态（浅色/深色/跟随系统），`<html data-theme>` + `localStorage["czsc_theme"]` 持久化 + `matchMedia(prefers-color-scheme)` 监听；顶栏加切换控件；web-sys 增 Storage/MediaQueryList 等 feature。
+> - 自测：wasm check 通过；全套 **72 项全绿**；O3 trunk 构建 EXIT=0；无头浏览器验证主题三态+持久化+统一查询+个股快照+指数/板块分析全绿，JS 错误 0，深色截图目视通过。
+> - 产物：`/workspace/W247_明细页统一查询与板块分析_深色模式_自测交付.md`。
 
 > **W246（2026-12-01）· scan_market 阶段3（第3批）：yearline_wave 250 日线主升浪原生化**：
 > - 移植：Python `mystery/core/yearline_wave.py`（701 行）逐字迁到 Rust `mystery-core::yearline_wave`（699 行），覆盖常量 + 工具 + 六要素（平/粘/翘/穿/踩/涨）+ 筛选风控 + `_stage`/`_last_cross`/`evaluate`/`compact`。六字诀、五阶段、三态结论、10 铁律、有效跌破止损齐备。纯规则零 IO，`lib.rs` 注册。
