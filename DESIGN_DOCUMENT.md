@@ -10,6 +10,7 @@
 - **适用范围**：czsc_mi 全部相关产物——Python/Streamlit 源码、`rust/` 全栈 Rust 重构、CLI、定时任务、飞书通知、部署/服务器/网络配置、故障诊断与评估，以及所有 W 编号交付文档。
 - **执行顺序**：① 改代码/配置 → ② 在本文件登记（功能 / 根因 / 口径 / 验证 / 产物索引）→ ③ 提交推送。三步缺一不可。
 - **产物登记**：新增 `/workspace` 产物时，必须在本文件第十三～十八章对应分类登记「编号 + 标题 + 产物路径 + 核心结论 + 章节结构」；W 编号连续递增，不跳号、不漏登。
+- **文档归档铁规（2026-12-01 立）**：本会话及后续所有 czsc_mi 的**实现文档与设计文档**（`DESIGN_DOCUMENT.md`、`RUST_REFACTOR.md`、`README.md`、`AGENTS.md` 及全部 W 编号交付文档等所有 md）**必须全部同步到 `docs/` 目录**——产物除写 `/workspace` 外，必须在 `docs/` 留一份逐字节一致的副本，随 main 提交推送，不得遗漏。仓库根 `DESIGN_DOCUMENT.md` 为唯一主源，每次更新后必须同步其 `docs/` 副本，禁止两份分叉。违反本条视为未完成。
 - **规格基线**：以 `W204_原版本完整规格基线_全量迁移对照.md` 为验收基准；Rust 全量迁移未逐项对齐前，不得宣称「完成」。
 - **权威分工**：本文件是唯一工程上下文权威源；`CLAUDE.md` 管执行规范，本文件管落地事实与产物全量索引。
 - **GitHub Actions 止血（2026-11-28）**：存储用量告警 0.45/0.5GB 后，`.github/workflows/ci.yml` 已加 `paths-ignore`（`.md`/`DESIGN_DOCUMENT.md`/`docs/**`/`*.xlsx`/`*.json`/`scripts/**`/`.github/**` 不触发 pytest 矩阵）；**任何 push main 的 commit message 必须带 `[skip ci]`**，避免 3 版本 pytest 矩阵消耗 Actions 存储。rust_main 分支不受 CI 监听，正常推送即可。
