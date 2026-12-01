@@ -628,7 +628,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W244）（34 份）
+## 十三、全栈 Rust 重构（W195–W245）（35 份）
+
+> **W245（2026-12-01）· scan_market 阶段3（第2批）：wave3 三浪主升策略原生化**：
+> - 移植：Python `mystery/core/wave3.py`（886 行）逐字迁到 Rust `mystery-core::wave3`（870 行），10 个纯函数全覆盖（assess_positions/detect_wave_structure/iron_rules/workflow/position_size/pearson/correlation_matrix/portfolio_risk/evaluate/evaluate_portfolio）。三态 verdict（候选/观察/回避）、九铁律、十步流程、组合相关风险齐备。纯规则零 IO，`lib.rs` 注册。
+> - 对齐要点：`round()` correctly-rounded half-even；`min/max(range,key)` tie 取首次出现；组合 items 保序；note 文本 total_risk_pct 三位小数逐字对齐。
+> - 金标：`scripts/gen_wave3_gold.py` 从 `w241_gold.json` 三股真实日K + pandas W-FRI/ME 重采样周/月K生成；合成用例覆盖数据不足/第三浪突破候选(7/7)/无W1/W2过深 + 仓位边界5例 + pearson 3例 + 组合层3候选高相关。
+> - 自测：真实股票 + 合成 + 边界 + 组合逐字段对拍 **diff=0**；新模块单测 2/2；全套 workspace **65 项全绿**（0 失败）。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段3 剩余 yearline_wave/mystery_rules + service 外壳。
+> - 产物：`/workspace/W245_scan_market阶段3_wave3三浪主升原生化_自测交付.md`。
 
 > **W244（2026-12-01）· scan_market 阶段3（第1批）：candlestick 典型 K 线组合形态识别原生化**：
 > - 移植：Python `mystery/core/candlestick_patterns.py`（674 行）逐字迁到 Rust `mystery-core::candlestick`，14 个检测器全覆盖（多方炮/仙人指路/早晨之星/黄昏之星/红三兵/三只乌鸦/锤头线/射击之星/看涨吞没/看跌吞没 + W83 四变体）。注册表/`resolve_enabled`/`format_summary`/`format_focus`/`detect_combo_patterns` 生产主入口齐备。纯计算零 IO，`lib.rs` 注册。
