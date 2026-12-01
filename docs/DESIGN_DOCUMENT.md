@@ -698,6 +698,8 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 后端：新增 `GET /api/stock/analyze-live`（`main.rs::stock_analyze_live_handler`）——快照优先（`source=snapshot`），未命中则经 `rust/scripts/analyze_live_panel.py` 调用生产 venv 原版 `mystery.services.analyze.analyze_one_stock` 实时算完整 8 区 payload（`source=live`，口径零偏差），再挂 `native_accum::enrich`。AppState 增 `analyze_live_script` + env `MYSTERY_ANALYZE_LIVE_SCRIPT`。
 > - 前端：`Tab::Stock`/`Tab::StockDetail` 合并渲染增强版 `StockFullView`（完整 8 区 + 实时分析 + 财务/分钟MACD + 板块分析 + 评论）；个股查询改走 `/api/stock/analyze-live`；详情页加"☆加入自选/⭐已自选·点击移出"（复用 `/api/watchlist/add|remove`）；侧栏移除重复"个股完整明细"项；保留 `?stock=CODE` 与扫描表详情直达兼容。
 > - 自测：`cargo check -p mystery-server` / `-p mystery-web --target wasm32` 通过；全套 workspace **87 项全绿**；O3 生产 venv 实测 `analyze_one_stock` 2.84s、桥接脚本 `000690.SZ` 得 21 顶层字段/9 mystery/2 chan/含 accumulation。
+> - CI/O3：本地 commit `e3a613d` → format-patch 上传 O3 → O3 commit `e8df586` push 远端 main；CI run `46675199363` **completed success**；O3 aarch64 `cargo build --release -p mystery-server` + trunk web wasm 均 EXIT=0，重启服务（PID 393414）health ok；端到端实测：未扫北交所 `bj.920000` 走 `source=live` 实时出完整 payload、已扫 `600519.SH` 走 `source=snapshot`；无头浏览器验证侧栏"个股完整明细"已移除、8 区展示、"☆加入自选/⭐已自选"按钮状态切换正确。远端 main `e8df586`（本地 `e3a613d` 内容一致、树 hash `c1ca31d` 相同）。
+> - 已知限制：北交所 `920000.BJ` 经 `native_watchlist::normalize_symbol` 转 `bj.920000` 后 CLI 不识别，加自选返回 ok 但不落库（既有边界问题，非 W252 引入；沪深代码正常）。
 > - 产物：`/workspace/W252_个股分析整合_完整8区实时与自选与消除扫描依赖_自测交付.md`。
 
 > **W251（2026-12-01）· scan_market 阶段4（第1批）：高信噪比形态检测原生化**：
