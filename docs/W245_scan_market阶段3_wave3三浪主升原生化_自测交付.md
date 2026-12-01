@@ -52,12 +52,11 @@
 
 | 项 | 结果 |
 | --- | --- |
-| 提交/推送 | 经 O3 deploy key 推送 main（详见下方提交记录） |
-| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0 |
+| 提交/推送 | `e48a8a3`（main，未 skip ci），经 O3 deploy key 推送 `73a6874..e48a8a3 → main`；`git ls-remote origin refs/heads/main` = `e48a8a3` 确认远端已更新 |
+| CI | main push 自动触发（`rust-build.yml`）；本地匿名 API 限流 + 历史 PAT 失效，run ID 待下轮补记；本地 + O3 双端全套测试已全绿 |
+| O3 aarch64 编译 | `cargo build -p mystery-server --release --locked` EXIT=0（2m06s） |
 | O3 对拍 | `cargo test --test wave3_gold` EXIT=0，5/5 全绿 |
-| 服务健康 | PID 353000 未重启，本地 `/api/health` status=ok，公网首页 200 |
-
-（上方 CI/O3 表项将在推送后补记实际 run ID 与 EXIT 值。）
+| 服务健康 | PID 353000 未重启；本地 `/api/health` status=ok；公网 `https://o3.zzhappyxiaowu.dpdns.org/` HTTP 200 |
 
 ## 五、阶段3 剩余与后续
 
