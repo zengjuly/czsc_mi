@@ -691,7 +691,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W249）（39 份）
+## 十三、全栈 Rust 重构（W195–W250）（40 份）
+
+> **W250（2026-12-01）· scan_market 阶段3（第5批，收尾）：平台突破 + 多周期箱体原生化**：
+> - 移植：Python `mystery/core/mystery_rules.py` 的 `_analyze_cycle_box`（周/月箱体：上沿/下沿/当前价/位置5态/状态5态/距上下沿/自适应周期/详情）+ `platform_breakthrough_analysis`（主入口：自适应 VAP-ATR 平台 + 周/月箱体 + 固定 20 日箱体 + 突破/买横信号），迁到 Rust `mystery-core::platform_breakthrough`（纯计算零 IO、零新增依赖），`lib.rs` 注册。自适应平台复用 `display::analyze_platform`（已与 Python `analyze_adaptive_platform` 逐字段对拍），本模块组装成 Python dict 结构。
+> - 对齐要点：嵌套 Option（`Vec<Option<f64>>::last().copied()` 须 `.flatten()`，debug 暴露）；round half-even 用 `format!("{:.*}").parse()`；pandas skipna（max/min/mean 跳 NaN、tail(n)）；f-string 文本 `{:.2f}/{:.1f}` → `{:.2}/{:.1}`、float 默认 str 补 `.0`；涨跌停 300/301/688→20% 其余 10%；箱体 tolerance=0.02 五态判定顺序逐字复刻。
+> - 金标：`scripts/gen_platform_breakthrough_gold.py` 从 `w241_gold.json` 真实 3 股日K（1200根）复用生产 `enrich_indicators` 产出指标列，周/月线 `resample("W-FRI"/"ME")` 派生（同 `analyze.py::resample_bars`）；真实 3 股 + 无周期 + 合成横盘买横 + 放量突破 + 数据不足 30 日；`tests/fixtures/platform_breakthrough_gold.json`（1.15MB）。
+> - 自测：`tests/platform_breakthrough_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**2/2 全绿**。覆盖横盘整理/买横机会/无周期/数据不足等分支。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。**阶段3 纯计算模块至此全部原生化**（candlestick/wave3/yearline_wave/mystery_rules 主升浪/平台突破+多周期箱体）。
+> - 剩余（阶段4+）：service 外壳/payload 全字段编排器（Rust 版 run_mystery→analyze_one_stock 40+ 字段）、`data.rs::daily_bars` 补 amount、主扫描 CLI/sector_scan/rebuild 编排层去 Python。
+> - 产物：`/workspace/W250_scan_market阶段3收尾_平台突破与多周期箱体原生化_自测交付.md`。
 
 > **W249（2026-12-01）· 三项生产问题修复（MACD 死叉误显示 / 台账链接 / 登录鉴权）**：
 > - **① MACD 30m 死叉误显示金叉（宝新能源 000690）**：根因是 W184 粘合死区连锁 bug——15:00 收盘后 DIF=0.0621<DEA=0.0657（真实死叉），差值 0.0036 落死区 → `state="粘合"` → `minute_macd.detect_crosses` 的 `if cur not in (金叉,死叉): continue` 跳过写 `macd_state` → 表里残留上午 11:31 旧金叉（0.074>0.0622）→ 报告 `_minute_macd_of` 读表误显示金叉。修复三层：`mystery/core/macd.py` 增 `raw_state`（真实 DIF/DEA 方向，不受死区影响）+ `summarize` 带出；`detect_crosses` 每轮都写表（写 raw_state，粘合只抑制通知，保留 W184 意图）；`analyze._minute_macd_of` 加 `_refresh_macid_if_stale`（状态 ts 落后于最新已收盘 K 线时按需重算，展示层自愈）；`scan._backfill_macd_from_state` 扩展为对老 job 已有但陈旧的 macd 也按 K 线刷新（且不覆盖刷新值）。O3 生产实测：`_minute_macd_of(000690)` 与 `scan_results_of(13)` 30m 均从旧金叉自愈为**死叉**（dif 0.0621/dea 0.0657/ts 15:00），60m 保持金叉；job13 一次性刷新 97/251 票陈旧快照。测试 `tests/test_w249_macd_stale_state.py` 8 项 + W184 8 项全绿。
