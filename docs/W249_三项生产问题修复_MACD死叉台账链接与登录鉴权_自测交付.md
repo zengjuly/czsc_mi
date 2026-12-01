@@ -29,6 +29,7 @@
 1. **`mystery/core/macd.py`**：`macd()` 新增 `raw_state`（真实 DIF/DEA 方向，不受死区影响）；`summarize()` 带出。`state` 保留原语义（死区内=粘合）仅供通知翻转门闩。
 2. **`mystery/services/minute_macd.py`**：`detect_crosses` 每轮都写 `macd_state`（写 `raw_state` 作 state），粘合态只抑制通知、不再跳过写表，杜绝陈旧快照。
 3. **`mystery/services/analyze.py`**：`_minute_macd_of` 加 `_refresh_macid_if_stale` ——缓存 state 的 ts 落后于该 freq 最新已收盘 K 线时，按当前 K 线重算真实方向（展示层自愈，正常情况零开销，仅落后时重算）。
+4. **`mystery/services/scan.py`**：`_backfill_macd_from_state` 扩展为对老 job 中已有但陈旧的 macd 也按 K 线刷新（表回填仅补缺失 freq，不覆盖刷新值）——任何历史 job 报告读取时自动纠正，不依赖一次性数据修复。
 
 ### 验证（O3 生产 venv 实测）
 ```

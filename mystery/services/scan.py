@@ -1187,14 +1187,28 @@ def _backfill_macd_from_state(rows: List[Dict[str, Any]], conn) -> None:
     - 只读展示回填：仅补 state/dif/dea/hist/ts，不进评分、不改信号。
     - 批量一次查（IN），表不存在或无匹配时静默降级（老库兼容）。
     """
-    need = [r for r in rows if isinstance(r, dict)
-            and not (r.get("macd") or {}).get("30m")
-            and not (r.get("macd") or {}).get("60m")]
+    need = [r for r in rows if isinstance(r, dict)]
     if not need:
         return
     codes = sorted({r.get("symbol") for r in need if r.get("symbol")})
     if not codes:
         return
+    # W249：对已有 macd 但 ts 陈旧的票，按当前 K 线重算真实方向（展示层自愈）。
+    # 与 analyze._minute_macd_of 同口径——分钟监控可能未刷新到定稿值（如宝新能源
+    # 000690 30m 残留上午金叉），读老 job 报告时自动纠正，不依赖一次性数据修复。
+    try:
+        from .analyze import _shared_min30_repo, _refresh_macid_if_stale
+        _repo = _shared_min30_repo()
+        for r in need:
+            m = r.get("macd")
+            if not isinstance(m, dict):
+                continue
+            for freq in ("30m", "60m"):
+                st = m.get(freq)
+                if isinstance(st, dict):
+                    m[freq] = _refresh_macid_if_stale(_repo, r.get("symbol", ""), freq, st)
+    except Exception:  # noqa: BLE001 刷新失败不影响基础回填
+        pass
     try:
         # 分批，规避 SQLite 变量上限（999）
         by_code: Dict[str, Dict[str, Any]] = {}
@@ -1213,8 +1227,17 @@ def _backfill_macd_from_state(rows: List[Dict[str, Any]], conn) -> None:
         return
     for r in need:
         st = by_code.get(r.get("symbol"))
-        if st:
+        if not st:
+            continue
+        # W249：仅当 payload 完全缺 macd 时用状态表回填；已有 macd（含上面
+        # 按 K 线刷新的真实方向）不再被状态表旧快照覆盖。
+        cur = r.get("macd")
+        if not isinstance(cur, dict) or not (cur.get("30m") or cur.get("60m")):
             r["macd"] = st
+        else:
+            # 补齐缺失的单个 freq（表有、payload 无）
+            for freq, val in st.items():
+                cur.setdefault(freq, val)
 
 
 def scan_results_of(job_id: int, signal: Optional[str] = None,
