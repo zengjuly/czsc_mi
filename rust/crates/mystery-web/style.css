@@ -247,6 +247,9 @@ button.name-link:hover { text-decoration: underline; color: var(--link-hover); }
 td.detail-col button.name-link { color: var(--green); }
 /* W225 个股完整明细标题与结构化研判 */
 h2.stock-detail-title { margin: 4px 0 8px; font-size: 20px; color: var(--title-strong); }
+/* W252 个股分析：自选操作条 */
+.wl-actions { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; }
+.wl-actions .muted { font-size: 12px; }
 .detail details ul { margin: 6px 0 6px 18px; }
 .detail details table.grid { margin: 8px 0; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }

@@ -67,6 +67,9 @@ struct AppState {
     /// W231：report_context_panel 桥接脚本路径（扫描报告详情板块分析页：
     /// 复用生产 Excel 的「各大指数/行业板块/三振诊断」三个 sheet，零口径偏差）。
     report_context_script: PathBuf,
+    /// W252：analyze_live_panel 桥接脚本路径（个股分析实时完整 payload：
+    /// 复用原版 analyze_one_stock 现算 8 区，消除"必须先跑全量扫描"依赖）。
+    analyze_live_script: PathBuf,
 }
 
 impl AppState {
@@ -139,6 +142,9 @@ async fn main() {
     // W231：report_context_panel 桥接脚本（扫描报告详情板块分析页）。
     let report_context_script = PathBuf::from(std::env::var("MYSTERY_REPORT_CONTEXT_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/report_context_panel.py".to_string()));
+    // W252：analyze_live_panel 桥接脚本（个股分析实时完整 payload）。
+    let analyze_live_script = PathBuf::from(std::env::var("MYSTERY_ANALYZE_LIVE_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/analyze_live_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -156,6 +162,7 @@ async fn main() {
         sector_scan_script,
         stock_detail_script,
         report_context_script,
+        analyze_live_script,
     };
 
     let api = Router::new()
@@ -210,6 +217,7 @@ async fn main() {
         .route("/api/watchlist/priority", post(watchlist_priority_handler))
         // P3：个股页完整明细（自动取最新 job 的 payload）
         .route("/api/stock/full", get(stock_full_handler))
+        .route("/api/stock/analyze-live", get(stock_analyze_live_handler))
         // W217：缠论交互图（复用原版 CzscAdapter.plot_html 生成自包含 HTML）
         .route("/api/stock/chan-image", get(chan_image_handler))
         // W218：运行时配置覆盖层网页读写（5组，复用原版函数原子写）
@@ -1377,6 +1385,59 @@ async fn stock_full_handler(
     Ok(Json(json!({
         "ok": true, "symbol": q.symbol, "found": found,
         "payload": payload,
+    })))
+}
+
+/// W252：个股分析实时完整 payload。
+/// 复用原版 analyze_one_stock 现算 8 区（口径与扫描快照零偏差），
+/// 消除"必须先跑一次全量扫描才能看完整明细"的依赖。
+/// 先尝试扫描快照（快），未命中则实时计算兜底。
+async fn stock_analyze_live_handler(
+    State(st): State<AppState>, Query(q): Query<StockFullQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    if q.symbol.trim().is_empty() { return Err(StatusCode::BAD_REQUEST); }
+    if st.sql.enabled() {
+        if let Ok(rs) = st.sql.latest_payload(&q.symbol).await {
+            if let Some(payload) = rs.rows.first()
+                .and_then(|r| rs.str_at(r, "payload_json"))
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            {
+                if !payload.is_null() {
+                    let payload = native_accum::enrich(&payload);
+                    return Ok(Json(json!({
+                        "ok": true, "symbol": q.symbol, "found": true,
+                        "source": "snapshot", "payload": payload,
+                    })));
+                }
+            }
+        }
+    }
+    // 快照未命中 → 实时计算兜底（原版 analyze_one_stock，口径零偏差）
+    use std::process::Command;
+    let out = Command::new(&st.venv_python)
+        .arg(&st.analyze_live_script)
+        .arg("analyze")
+        .arg(&q.symbol)
+        .current_dir(&st.repo_dir)
+        .env("HOME", "/tmp")
+        .env("MYSTERY_DB_PATH", &st.db_path)
+        .env("MYSTERY_REPO_DIR", &st.repo_dir)
+        .output()
+        .map_err(|e| { eprintln!("[analyze-live spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(raw.trim())
+        .map_err(|e| { eprintln!("[analyze-live json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR })?;
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        eprintln!("[analyze-live biz] {}", v.get("error").and_then(|e| e.as_str()).unwrap_or(""));
+        return Ok(Json(json!({
+            "ok": false, "symbol": q.symbol, "found": false,
+            "source": "live", "error": v.get("error").cloned().unwrap_or(json!("实时分析失败")),
+        })));
+    }
+    let payload = native_accum::enrich(&v.get("payload").cloned().unwrap_or(Value::Null));
+    Ok(Json(json!({
+        "ok": true, "symbol": q.symbol, "found": true,
+        "source": "live", "payload": payload,
     })))
 }
 

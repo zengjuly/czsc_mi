@@ -113,7 +113,7 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
     vec![
         (Tab::Indices, "📊 大盘指数", true),
         (Tab::Stock, "📈 个股分析", true),
-        (Tab::StockDetail, "📄 个股完整明细", true),
+        // W252：个股完整明细已并入「个股分析」，不再单列导航项
         (Tab::Watch, "⭐ 自选股", true),
         (Tab::Scan, "🔍 全市场扫描", true),
         (Tab::Resonance, "🎯 真三振池", true),
@@ -308,7 +308,8 @@ fn App() -> impl IntoView {
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
                     Tab::Watch => view! { <><WatchlistTierView/><WatchlistOpsView/><WatchView/></> }.into_any(),
-                    Tab::Stock => view! { <StockView/> }.into_any(),
+                    // W252：个股分析与个股完整明细合并为统一页（8区实时+自选）
+                    Tab::Stock => view! { <StockFullView/> }.into_any(),
                     Tab::StockDetail => view! { <StockFullView/> }.into_any(),
                     Tab::ScanDetail => view! { <ScanDetailView/> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
@@ -2693,6 +2694,9 @@ fn StockFullView() -> impl IntoView {
     let (cmt_text, set_cmt_text) = signal(String::new());
     let (cmt_edit, set_cmt_edit) = signal::<Option<(i64, String)>>(None);
     let (cmt_msg, set_cmt_msg) = signal(String::new());
+    // W252：自选状态（当前标的是否已在自选 + 操作提示）
+    let (in_watch, set_in_watch) = signal(false);
+    let (watch_msg, set_watch_msg) = signal(String::new());
 
     let load_comments = move || {
         let sym = code.get();
@@ -2705,6 +2709,45 @@ fn StockFullView() -> impl IntoView {
         });
     };
     { let f = load_comments.clone(); create_effect(move |_| { let _ = code.get(); f(); }); }
+
+    // W252：自选状态检查（当前 symbol 是否已在自选列表）
+    let check_watch = {
+        move || {
+            let sym = code.get();
+            if sym.trim().is_empty() { set_in_watch.set(false); return; }
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(v) = fetch_json("/api/watchlist/items").await {
+                    let hit = arr_of(&v, "items").iter().any(|it| {
+                        let s = jstr(it, "symbol");
+                        !s.is_empty() && s == sym
+                    });
+                    set_in_watch.set(hit);
+                }
+            });
+        }
+    };
+    { let f = check_watch.clone(); create_effect(move |_| { let _ = code.get(); f(); }); }
+    // W252：加入 / 移出自选（复用现有 API）
+    let on_toggle_watch = {
+        move |_| {
+            let sym = code.get();
+            if sym.trim().is_empty() { set_watch_msg.set("请先查询一只股票".into()); return; }
+            let adding = !in_watch.get();
+            let body = if adding {
+                serde_json::json!({"code": sym, "name": "", "source": "manual"})
+            } else {
+                serde_json::json!({"code": sym})
+            };
+            let ep = if adding { "/api/watchlist/add" } else { "/api/watchlist/remove" };
+            let msg = if adding { "已加入自选" } else { "已移出自选" };
+            wasm_bindgen_futures::spawn_local(async move {
+                match fetch_post(ep, &body).await {
+                    Ok(_) => { set_in_watch.set(adding); set_watch_msg.set(msg.into()); }
+                    Err(e) => set_watch_msg.set(format!("操作失败: {}", e)),
+                }
+            });
+        }
+    };
 
     // W247：统一查询——按类型分流：个股取扫描快照+板块分析；指数/板块取技术分析
     let do_query = move |c: String| {
@@ -2737,11 +2780,12 @@ fn StockFullView() -> impl IntoView {
             });
             return;
         }
-        // 个股：扫描快照完整明细
+        // W252：个股实时完整明细（快照优先 + 原版 analyze_one_stock 实时兜底）
+        // 不再要求先跑全量扫描：任意标的即时产出与扫描快照同构的 8 区 payload。
         set_loading.set(true);
         let cc = c.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/stock/full?symbol={}", urlencode(&cc));
+            let url = format!("/api/stock/analyze-live?symbol={}", urlencode(&cc));
             match fetch_json(&url).await {
                 Ok(v) => {
                     if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
@@ -2767,7 +2811,8 @@ fn StockFullView() -> impl IntoView {
                             });
                         }
                     } else {
-                        set_err.set(Some(format!("{} 暂无扫描完整明细（未进入最近扫描结果）。可到「个股分析」页看实时研判，或先运行一次全市场扫描。", cc)));
+                        let emsg = v.get("error").and_then(|x| x.as_str()).unwrap_or("K线不足或代码未识别");
+                        set_err.set(Some(format!("{} 实时分析未成功：{}", cc, emsg)));
                     }
                 }
                 Err(e) => set_err.set(Some(e)),
@@ -2874,8 +2919,8 @@ fn StockFullView() -> impl IntoView {
 
     view! {
         <section class="card">
-            <h2>"📊 个股完整明细（扫描快照 · 8 区）"</h2>
-            <p class="muted">"支持个股 / 大盘指数 / 行业板块统一查询（名称 / 代码 / 首字母）；个股展示缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹及板块分析，指数与板块展示实时技术分析。"</p>
+            <h2>"📈 个股分析 · 完整研判（8 区实时）"</h2>
+            <p class="muted">"输入名称 / 代码 / 首字母即时分析，无需先跑全量扫描。个股展示缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹及板块分析，并可一键加入自选；指数与板块展示实时技术分析。"</p>
             <div class="search-box">
                 <input type="text" placeholder="名称 / 代码 / 首字母，如 600872、gzmt、hs300、银行板块"
                     prop:value=code on:input=on_input />
@@ -2947,6 +2992,14 @@ fn StockFullView() -> impl IntoView {
                     view! {
                         <div class="detail">
                             <h2 class="stock-detail-title">{jstr(&p, "name")}"（"{jstr(&p, "symbol")}"）  " {jstr(&p, "trade_date")}</h2>
+                            // W252：自选操作（加入/移出）+ 结果提示
+                            <div class="wl-actions">
+                                <button class=if in_watch.get() {"chip"} else {"chip sel"}
+                                    on:click=on_toggle_watch>
+                                    {if in_watch.get() {"⭐ 已自选 · 点击移出"} else {"☆ 加入自选"}}
+                                </button>
+                                <span class="muted">{move || watch_msg.get()}</span>
+                            </div>
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
                             <p><strong>"一级行业板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}</p>

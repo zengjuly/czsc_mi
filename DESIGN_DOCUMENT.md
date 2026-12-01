@@ -691,7 +691,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W251）（41 份）
+## 十三、全栈 Rust 重构（W195–W252）（42 份）
+
+> **W252（2026-12-01）· 个股分析整合（完整8区实时 + 加自选 + 消除"必须全量扫描"依赖）**：
+> - 背景：用户反馈四问题——①个股分析内容不全面（仅 `/api/analysis` 3 块）②不支持加自选 ③完整明细必须跑全量扫描（走 `latest_payload` 快照）④个股完整明细与个股分析两页分离。
+> - 后端：新增 `GET /api/stock/analyze-live`（`main.rs::stock_analyze_live_handler`）——快照优先（`source=snapshot`），未命中则经 `rust/scripts/analyze_live_panel.py` 调用生产 venv 原版 `mystery.services.analyze.analyze_one_stock` 实时算完整 8 区 payload（`source=live`，口径零偏差），再挂 `native_accum::enrich`。AppState 增 `analyze_live_script` + env `MYSTERY_ANALYZE_LIVE_SCRIPT`。
+> - 前端：`Tab::Stock`/`Tab::StockDetail` 合并渲染增强版 `StockFullView`（完整 8 区 + 实时分析 + 财务/分钟MACD + 板块分析 + 评论）；个股查询改走 `/api/stock/analyze-live`；详情页加"☆加入自选/⭐已自选·点击移出"（复用 `/api/watchlist/add|remove`）；侧栏移除重复"个股完整明细"项；保留 `?stock=CODE` 与扫描表详情直达兼容。
+> - 自测：`cargo check -p mystery-server` / `-p mystery-web --target wasm32` 通过；全套 workspace **87 项全绿**；O3 生产 venv 实测 `analyze_one_stock` 2.84s、桥接脚本 `000690.SZ` 得 21 顶层字段/9 mystery/2 chan/含 accumulation。
+> - 产物：`/workspace/W252_个股分析整合_完整8区实时与自选与消除扫描依赖_自测交付.md`。
 
 > **W251（2026-12-01）· scan_market 阶段4（第1批）：高信噪比形态检测原生化**：
 > - 定位：阶段3 纯计算模块已全原生，但运行时仍走 Python 编排。阶段4 目标落地 Rust 版 `run_mystery`→`analyze_one_stock` 全字段编排器（payload 40+ 字段），本批先迁依赖最少、纯 K 线、有明确生产调用点的 `patterns_adv` 三函数。
