@@ -628,7 +628,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W243）（33 份）
+## 十三、全栈 Rust 重构（W195–W244）（34 份）
+
+> **W244（2026-12-01）· scan_market 阶段3（第1批）：candlestick 典型 K 线组合形态识别原生化**：
+> - 移植：Python `mystery/core/candlestick_patterns.py`（674 行）逐字迁到 Rust `mystery-core::candlestick`，14 个检测器全覆盖（多方炮/仙人指路/早晨之星/黄昏之星/红三兵/三只乌鸦/锤头线/射击之星/看涨吞没/看跌吞没 + W83 四变体）。注册表/`resolve_enabled`/`format_summary`/`format_focus`/`detect_combo_patterns` 生产主入口齐备。纯计算零 IO，`lib.rs` 注册。
+> - 对齐要点：Python `round()` 用 `format!("{:.*}").parse()` 实现 correctly-rounded half-even；detail 内 int/float 分别产出；hits 每形态保留最近 per 个 + 日期降序 + 跨形态二次排序逐字复刻。
+> - 金标：`scripts/gen_candlestick_gold.py` 从 `w241_gold.json` 三股 1200 根日K生成，验证「完整1200根 vs 截断120根」结果一致（fixture 546KB→215KB）；14 合成用例覆盖全部检测器。
+> - 自测：真实日K/周K 3 股 + 14 合成用例逐字段对拍 **diff=0**；新模块单测 2/2；全套 workspace **59 项全绿**（0 失败）。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段3 剩余 wave3/yearline_wave/mystery_rules 展示规则 + service 外壳。
+> - 产物：`/workspace/W244_scan_market阶段3_candlestick形态识别原生化_自测交付.md`。
 
 > **W243（2026-12-01）· scan_market 阶段2：资金腿口径澄清 + 评分编排入口 native_analyze**：
 > - 口径澄清（推翻 W241 已知边界）：W241 记的 300436 res 差5（Rust33 vs 历史金标28）实为**数据时点漂移**非算法问题。三次验证：① Python `analyze_capital_flow` 资金分档 12/8/5/3 与 Rust 逐档一致；② O3 现跑三股资金分 20/8/17 = Rust；③ Python `analyze_one_stock` 现跑 res=75/33/42，300436=33=Rust，历史金标 28 是 job#12 时点 amount 含 0 脏值的快照。
