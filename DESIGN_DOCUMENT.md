@@ -700,6 +700,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 金标：`scripts/gen_patterns_adv_gold.py` 从 `w241_gold.json` 真实 3 股（1200根）+ 6 合成（强势反包阳/突破缺口/噪声缺口<1%/低位地量/数据不足2/3/50根）产出；`tests/fixtures/patterns_adv_gold.json`（573KB）。
 > - 自测：`tests/patterns_adv_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**全绿**（真实3股+6合成覆盖各分支）。
 > - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段4 剩余：resonance 辅助/三振/综合信号/patterns四检测器/build_technical_snapshot/突破质量/scorer.combine/全字段编排 + 数据层 amount + 主扫描CLI/sector_scan/rebuild 去 Python。
+> - CI/O3：本地 commit `ccccb60` → format-patch 上传 O3 → O3 commit `872c57d` push 远端 main；CI run `46665289618` #42 build-and-test **succeeded in 8m41s**（1 warning，非失败）；O3 aarch64 `cargo check -p mystery-core` EXIT=0 + 对拍 1/1 全绿。远端 main `872c57d`（本地 `ccccb60` 内容一致、树 hash `b6fd46` 相同，hash 因提交者不同而异）。本轮仅 core 新增模块，binary 行为不变，O3 服务未重启。
 > - 产物：`/workspace/W251_scan_market阶段4第1批_高信噪比形态检测原生化_自测交付.md`。
 
 > **W250（2026-12-01）· scan_market 阶段3（第5批，收尾）：平台突破 + 多周期箱体原生化**：

@@ -55,7 +55,9 @@
 
 - 新模块单测 + 金标对拍：全绿。
 - `cargo check -p mystery-core`：通过。
-- 全套 workspace 测试：见 CI/O3 验证。
+- 全套 workspace 测试：**87 项全绿（0 失败）**。
+- **CI**：run `46665289618` #42 build-and-test **succeeded in 8m41s**（1 warning，非失败）。
+- **O3 aarch64**：`cargo check -p mystery-core` EXIT=0；对拍 `patterns_adv_gold` 1/1 全绿。远端 main `872c57d`。
 - 本轮仅 core 新增模块并注册，未接 handler，运行时 binary 行为不变（与 W244–W250 各批同策略）。
 
 ## 5. 剩余待办（阶段4+，不在本批）
