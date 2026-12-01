@@ -513,7 +513,69 @@ W68 的 `czsc-mi wave3` 是独立只读 CLI；**W69 起同一套规则已合并�
 组合总风险为 0 属正常结果，不代表扫描失败；结论仍是交易过滤规则，
 必须经历史回测和模拟交易验证（免责声明随每次扫描输出）。
 
-### 12.11 W72/W73 三振共振口径开关（建议 5/7）
+### 12.11 三振共振：判断算法与口径开关
+
+#### 12.11.1 三振（真三振）判断算法 —— Rust 生产实现（W241/W243 口径）
+
+**概念**：三振 = 三级共振，即「大盘 + 板块（行业）+ 个股」同向。原版 Python 定义见
+`docs/mistery20260524.md`；Rust 权威实现在 `mystery-core/src/scoring.rs::calculate_resonance_score`
+（254–294 行），纯函数、零 IO。
+
+**两层澄清（易混淆）**：
+
+| 层 | 内容 | 状态 |
+|---|---|---|
+| 计算层 | 三振的「行业/板块腿」——`industry_up`，来自 `sector_kline` 板块指数K线 | **一直都有**，不依赖任何前端页面 |
+| 展示层 | 「板块分析页」（W231 扫描详情 / W247 个股明细的板块研判区块） | 曾缺失、已补；页面缺失只影响展示，不影响三振判定 |
+
+**第一步 · 四维评分（满分 100）**：
+
+| 维度 | 分值 | 判据（Rust 实现） |
+|---|---|---|
+| 个股严格腿 | +30 | `basic_passed`（年线滤网）AND `stock_ok`（均线多头 或 收盘 > MA20） |
+| 大盘向上 | +25 | `market.trend == "向上"`；生产口径 `volume_break` 放量突破（W100，收盘涨 + 量 ≥ 前5均量×1.2 + 量 > 前5均量），见 `scoring.rs::analyze_market_trend_volume_break` |
+| 行业向上 | +25 | `industry_up == Some(true)`，来自板块强度分 > 12.5（见下） |
+| 资金活跃 | ≤20 | `analyze_capital_flow`：量比 ≥ 1.5 / 换手 / 振幅分档，封顶 20 |
+| 大盘高位 | −15 | `high_position_gate != "off"` 时扣分；生产默认 `off` → **不扣** |
+
+**第二步 · 六门闩（全 true 才是真三振，`scoring.rs:274–282`）**：
+
+| # | 门闩 | 判据 |
+|---|---|---|
+| 1 | `score_ok` | 共振评分 ≥ 阈值（生产默认 **80**） |
+| 2 | `capital_active` | 资金活跃 |
+| 3 | `market_up` | 大盘趋势向上 |
+| 4 | `industry_up` | 行业趋势向上 |
+| 5 | `stock_strict` | 个股严格腿 |
+| 6 | `market_not_high` | 大盘位置非高位；`hard` 时参与否决，`soft`/`off` 时恒 true |
+
+- 六门全 true → `level = "真三振（三级）"`、`is_true = true`；
+  否则按评分降级：≥70 二级共振、≥45 一级共振、其余无共振。
+- `third_resonance`（三级共振）单独输出 = `strict_stock && industry_up && market_up`，
+  不含资金/高位门闩，可作可过滤信号。
+- 展示层同一套门闩在 `mystery-server/src/resonance.rs::row_gates` **只读推导**，
+  不重算评分、不改判（`None` = 数据缺失，绝不把 unknown 当 false 凑数）。
+
+**板块腿（行业腿）数据来源链**：
+
+```
+sector_kline 表（生产库约 62 万行，个股覆盖率 90.5%）
+  → stock_sector_rel 关联个股所属行业
+  → mystery-core/src/sector_strength.rs::industry_score（9–32 行）
+       强度分 = bias(MA20)[0~10] + 近10日涨幅[0~7.5] + 量能比(近5/近20均额)[0~7.5]   （0~25）
+       > 12.5 判"行业向上" → industry_up = true
+  → AnalyzeInput.industry_up 喂入 calculate_resonance_score（scoring.rs:397）
+```
+
+**生产默认口径**（`native_analyze.rs::production_score_options`）：大盘腿 `volume_break` /
+真三振阈值 `80` / 高位风控 `off`。core 库级基线 `evaluate()` 仍保留 `ma/85/hard`
+（保护 W71/W72/W197 金标测试），生产入口才切 W100/W241 口径。
+
+**已知事实**：审计报告（`三振实现审计报告.md`）显示历史全库 `true_resonance=1` 为 0 条。
+根因是**大盘腿**长期低位/向下（约束 +25 分与门闩 3），**板块腿不是死路径**——
+实测行业分区分度正常（5.82 / 9.0 / 11.09 / 14.32），`>12.5` 判向上有效。
+
+#### 12.11.2 W72/W73 口径开关（建议 5/7，历史口径记录）
 
 W70 审计建议 5（大盘腿严格口径 + 指数滞后）与建议 7（85 阈值/资金门槛
 重评 + 三级共振可过滤）以「**默认逐字段等价 W71 + 显式开关 + 金标对拍**」
@@ -628,7 +690,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W247）（37 份）
+## 十三、全栈 Rust 重构（W195–W248）（38 份）
+
+> **W248（2026-12-01）· scan_market 阶段3（第4批）：mystery_rules 主升浪展示规则原生化**：
+> - 移植：Python `mystery/core/mystery_rules.py` 的 `main_bull_wave_analysis`（主升浪状态四态）+ `main_bull_wave_checklist`（主升浪 8 项），迁到 Rust `mystery-core::main_wave`（纯计算零 IO），`lib.rs` 注册。
+> - 对齐要点：`round()` half-even 用 `format!("{:.*}").parse()`（平台范围 round(x,2) 逐位对齐）；pandas skipna（max/min/mean 跳 NaN、tail(n).dropna()、RSI 倒数第6项原始序列不 dropna、缺数显式标注不按0）；f-string `{:.2f}/{:.1f}` 文本逐字复刻。
+> - 金标：`scripts/gen_main_wave_gold.py` 从 `w241_gold.json` 真实 3 股日K → `indicators.enrich_indicators` → `MysteryLogic` 两方法产出期望；含 2 合成（上涨突破/下跌缩量）+ 数据不足用例；`tests/fixtures/main_wave_gold.json`（1.05MB）。
+> - 自测：`tests/main_wave_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**3/3 全绿**。
+> - 附带修复（真实 bug）：全套 debug 测试暴露 `candlestick.rs` 无符号减法下溢——`i - n + 1` 按左结合为 `(i-n)+1`，`i==n-1` 时下溢 panic（release 不查溢出故此前未暴露）。3 处（`ma`/`avg_body`/`p_diedie_duofangpao`）统一改先加后减 `(i+1)-n`，candlestick_gold 2/2 恢复。
+> - 本轮仅 core 新增模块未接 handler，运行时行为不变。阶段3 剩余 `platform_breakthrough_analysis`/`_analyze_cycle_box`（多周期箱体，随 service 外壳阶段处理）。
+> - 产物：`/workspace/W248_scan_market阶段3_mystery_rules主升浪展示规则原生化_自测交付.md`。
 
 > **W247（2026-12-01）· 个股完整明细统一查询 + 板块分析 + 深色模式（前端 UI 增强）**：
 > - 统一查询：`mystery-web::StockFullView` 输入框改为 `/api/search/all` 联想（个股/指数/板块 + 名称/代码/首字母），按 kind 分流：个股走 `/api/stock/full` 扫描快照 8 区 + 板块分析，指数/板块走 `/api/analysis`/`/api/sector/analysis` 实时技术分析（复用 `AnalysisView`）。手动输名称先经 search 解析代码。

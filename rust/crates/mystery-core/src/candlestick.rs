@@ -103,13 +103,16 @@ fn yin(b: &Bar) -> bool { b.close < b.open - EPS }
 /// idx（含）往前 n 根收盘均价；不足返回 None。
 fn ma(bs: &[Bar], n: usize, idx: usize) -> Option<f64> {
     if idx + 1 < n || n == 0 { return None; }
-    let sum: f64 = bs[idx - n + 1..=idx].iter().map(|b| b.close).sum();
+    // 先加后减，避免 (idx - n) 在 idx==n-1 时下溢（Rust 左结合）。
+    let start = (idx + 1) - n;
+    let sum: f64 = bs[start..=idx].iter().map(|b| b.close).sum();
     Some(sum / n as f64)
 }
 
 fn avg_body(bs: &[Bar], n: usize, idx: usize) -> f64 {
     if idx + 1 < n || n == 0 { return 0.0; }
-    let sum: f64 = bs[idx - n + 1..=idx].iter().map(body).sum();
+    let start = (idx + 1) - n;
+    let sum: f64 = bs[start..=idx].iter().map(body).sum();
     sum / n as f64
 }
 
@@ -354,7 +357,8 @@ fn p_diedie_duofangpao(bs: &[Bar], i: usize) -> Option<Value> {
     for n_yang in [4usize, 3usize] {
         let n_bars = 2 * n_yang - 1;
         if i + 1 < n_bars { continue; }
-        let w = &bs[i - n_bars + 1..=i];
+        let start = (i + 1) - n_bars;
+        let w = &bs[start..=i];
         let yangs: Vec<&Bar> = w.iter().step_by(2).collect();
         let yins: Vec<&Bar> = w.iter().skip(1).step_by(2).collect();
         if !yangs.iter().all(|x| yang(x)) || !yins.iter().all(|x| yin(x)) { continue; }

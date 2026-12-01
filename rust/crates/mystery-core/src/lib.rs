@@ -6,6 +6,7 @@ pub mod candlestick;
 pub mod chan;
 pub mod display;
 pub mod indicators;
+pub mod main_wave;
 pub mod native_analyze;
 pub mod scoring;
 pub mod sector_strength;
