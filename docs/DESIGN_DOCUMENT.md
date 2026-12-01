@@ -700,6 +700,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 自测：`tests/platform_breakthrough_gold.rs` 递归逐字段 diff=0（浮点 1e-6 容差、键集合严格），**2/2 全绿**。覆盖横盘整理/买横机会/无周期/数据不足等分支。
 > - 本轮仅 core 新增模块未接 handler，运行时行为不变。**阶段3 纯计算模块至此全部原生化**（candlestick/wave3/yearline_wave/mystery_rules 主升浪/平台突破+多周期箱体）。
 > - 剩余（阶段4+）：service 外壳/payload 全字段编排器（Rust 版 run_mystery→analyze_one_stock 40+ 字段）、`data.rs::daily_bars` 补 amount、主扫描 CLI/sector_scan/rebuild 编排层去 Python。
+> - CI/O3：本地 commit `2fd86ba` → format-patch 上传 O3 → O3 commit `a0765f2` push 远端 main；CI run `46638973989` 13 步骤全 success（Test core / Build server / Install trunk / Build web wasm / Package 全绿）；O3 aarch64 `cargo check -p mystery-core` EXIT=0 + 对拍 2/2 全绿。远端 main `a0765f2`（本地 `2fd86ba` 内容一致、hash 因提交者不同而异）。本轮仅 core 新增模块，binary 行为不变，O3 服务未重启。
 > - 产物：`/workspace/W250_scan_market阶段3收尾_平台突破与多周期箱体原生化_自测交付.md`。
 
 > **W249（2026-12-01）· 三项生产问题修复（MACD 死叉误显示 / 台账链接 / 登录鉴权）**：

@@ -67,8 +67,10 @@ W248 设计文档明确登记「阶段3 剩余 `platform_breakthrough_analysis`/
 
 - 新模块单测 + 金标对拍：2/2 全绿。
 - `cargo check -p mystery-core`：通过。
-- 全套 workspace 测试：见本节下方「全套回归」。
-- 本轮仅 core 新增模块并注册，未接 handler，运行时 binary 行为不变（与 W244–W248 各批同策略）。
+- 全套 workspace 测试：**85 项全绿（0 失败）**（W249 的 79 + 本批 core 单测/对拍等）。
+- **CI**：run `46638973989` 13 步骤全 success（Test core / Build server / Install trunk / Build web wasm / Package 全绿）。
+- **O3 aarch64**：`cargo check -p mystery-core` EXIT=0；对拍 `platform_breakthrough_gold` 2/2 全绿。
+- 本轮仅 core 新增模块并注册，未接 handler，运行时 binary 行为不变，O3 服务未重启（与 W244–W248 各批同策略）。
 
 ## 5. 剩余待办（阶段4+，不在本批）
 
