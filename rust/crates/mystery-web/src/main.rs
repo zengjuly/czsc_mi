@@ -2546,8 +2546,11 @@ fn jfmt(v: &Value, k: &str) -> String {
 fn detect_kind(c: &str) -> &'static str {
     let base = c.trim().split('.').next().unwrap_or("");
     let lower = c.trim().to_ascii_lowercase();
-    // 板块：纯 6 位数字（881155 / 881155.TI）
-    if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit()) { return "sector"; }
+    // W247：板块须带 .TI 后缀，或纯 6 位数字且以 881/884 开头（同花顺行业/概念段）。
+    // 不能把所有 6 位数字当板块——个股 600312.SH / 000001.SZ 的 base 也是 6 位数字。
+    if lower.ends_with(".ti") { return "sector"; }
+    if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit())
+        && (base.starts_with("881") || base.starts_with("884")) { return "sector"; }
     // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
     if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
         return "index";
