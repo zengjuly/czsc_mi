@@ -698,6 +698,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - 后端：`native_watchlist.rs` 新增 `set_board(codes, boards, mode, bkdir)`——对齐原版 `board=List[str]` 语义，mode=add（追加去重）/remove（移出）/replace（替换给定集合，传空即清空）；仅改已存在自选股（不存在的代码跳过，避免误加自选）；复用 `write_items` 的 indent=1 + 写前备份 + mifav 触发。`run_watchlist` 注册 `board` 命令。`main.rs` 新增 `POST /api/watchlist/board`（`wl_board_handler`，write_guard + 代码/目录名白名单校验）。
 > - 前端：`WatchlistTierView` 持仓列改为可点击按钮（☆设持仓 / ✅持仓，复用 `/api/watchlist/hold`）；表格下方新增「修改子目录到选中」区——目录名（多个用 、 分隔）+ 模式下拉（加入/移出/设为唯一）+ 应用按钮，复用 `/api/watchlist/board`。CSS 增 `.chip.held`/`.board-edit`。
 > - 自测：`native_watchlist::tests::set_board_matches_original_semantics` 隔离临时 watchlist，验证 add 追加去重 / remove 移出 / replace 替换 / replace 空清空 / 缺失代码跳过 / 非法目录名（含逗号）拒绝，全绿；为消除与 `native_tdx` 测试的环境变量竞争，crate 根加 `#[cfg(test)] TEST_ENV_LOCK` 串行锁。`cargo check -p mystery-web --target wasm32` 通过；`cargo test --workspace` 全绿（server 40 项）。
+> - CI/O3：本地 commit `436d548` → format-patch 上传 O3 → O3 commit `5e64fb9` push 远端 main（本地/O3 tree hash 均 `5d01194` 一致）；CI run `46685324732` **completed success**；O3 aarch64 `cargo build --release -p mystery-server` + `trunk build --release` 均 EXIT=0，重启服务（PID 396712）health 200；生产实测（鉴权 Bearer token）：items 返回 257 只含完整 board、board add/replace 写闭环落库并恢复、hold on/off 写闭环落库并恢复，零残留。
 > - 产物：`/workspace/W253_自选股持仓设置与子目录修改_自测交付.md`。
 
 > **W252（2026-12-01）· 个股分析整合（完整8区实时 + 加自选 + 消除"必须全量扫描"依赖）**：
