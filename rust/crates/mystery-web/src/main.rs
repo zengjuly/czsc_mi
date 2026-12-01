@@ -9,7 +9,91 @@ use serde_json::Value;
 use wasm_bindgen::JsCast;
 
 fn main() {
-    mount_to_body(|| view! { <App/> });
+    mount_to_body(|| view! { <AuthGate/> });
+}
+
+// ===========================================================================
+// W249：登录鉴权闸门（对齐原版 Python Web 的密码校验）
+// - 启动时请求 /api/auth/status（跨标签 ?at= token 一并带上）；
+//   required=false（无凭据部署）或 authenticated=true → 直接进主界面；
+//   否则显示登录页。登录成功写 HttpOnly cookie，后续 API 同源自动携带。
+// ===========================================================================
+#[component]
+fn AuthGate() -> impl IntoView {
+    // None = 检查中；Some(true) = 已放行；Some(false) = 需登录
+    let (state, set_state) = signal::<Option<bool>>(None);
+    let (user, set_user) = signal(String::new());
+    let (pwd, set_pwd) = signal(String::new());
+    let (err, set_err) = signal(String::new());
+    let (busy, set_busy) = signal(false);
+
+    // 启动时检查鉴权状态（带上当前 URL 的 ?at= token）
+    create_effect(move |_| {
+        let at = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|s| s.split('&').find_map(|kv| kv.strip_prefix("?at=").or_else(|| kv.strip_prefix("at="))).map(|x| x.to_string()))
+            .unwrap_or_default();
+        let url = if at.is_empty() { "/api/auth/status".to_string() }
+                  else { format!("/api/auth/status?at={}", at) };
+        wasm_bindgen_futures::spawn_local(async move {
+            match fetch_json(&url).await {
+                Ok(v) => {
+                    let required = v.get("required").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let authed = v.get("authenticated").and_then(|x| x.as_bool()).unwrap_or(false);
+                    set_state.set(Some(!required || authed));
+                }
+                Err(_) => set_state.set(Some(true)), // 状态检查失败 → 放行（避免锁死，服务端仍有 API 鉴权）
+            }
+        });
+    });
+
+    let on_login = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let u = user.get_untracked();
+        let p = pwd.get_untracked();
+        if u.trim().is_empty() || p.is_empty() {
+            set_err.set("请输入用户名和密码".to_string());
+            return;
+        }
+        set_busy.set(true);
+        set_err.set(String::new());
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"user": u.trim(), "password": p});
+            match fetch_post("/api/auth/login", &body).await {
+                Ok(_) => {
+                    set_state.set(Some(true));
+                    set_busy.set(false);
+                }
+                Err(e) => {
+                    set_err.set(e);
+                    set_busy.set(false);
+                }
+            }
+        });
+    };
+
+    view! {
+        {move || match state.get() {
+            None => view! { <div class="auth-loading">"正在检查登录状态…"</div> }.into_any(),
+            Some(true) => view! { <App/> }.into_any(),
+            Some(false) => view! { <div class="auth-wrap">
+                <form class="auth-card" on:submit=on_login>
+                    <h1>"czsc_mi"</h1>
+                    <p class="muted">"请输入用户名与密码登录"</p>
+                    <label>"用户名"<input type="text" autocomplete="username"
+                        prop:value=user on:input=move |ev| set_user.set(event_target_value(&ev)) /></label>
+                    <label>"密码"<input type="password" autocomplete="current-password"
+                        prop:value=pwd on:input=move |ev| set_pwd.set(event_target_value(&ev)) /></label>
+                    {move || if err.get().is_empty() { None } else {
+                        Some(view! { <p class="auth-error">{err.get()}</p> })
+                    }}
+                    <button type="submit" prop:disabled=busy>
+                        {move || if busy.get() { "登录中…" } else { "登录" }}
+                    </button>
+                </form>
+            </div> }.into_any(),
+        }}
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1163,11 +1247,30 @@ fn TaskPanel() -> impl IntoView {
             <table class="grid">
                 <tr><th>任务</th><th>来源</th><th>状态</th><th>进度</th><th>结果</th><th>交易日</th><th>耗时(s)</th><th>更新</th><th>Excel 报告</th><th>操作</th></tr>
                 // ① 后台编排任务（运行中/最近）
+                // W249：编排任务完成时带 job_id → 同样给「详情↗」+ Excel 下载链接，
+                // 与历史扫描 job 一致；运行中/无 job_id 的行才显示「—」。
                 {move || tasks.get().into_iter().map(|t| {
                     let id = jstr(&t, "id");
                     let st = jstr(&t, "status");
                     let running = st == "running";
                     let stop_id = id.clone();
+                    let job_id = jf64(&t, "job_id") as i64; // 0 = 尚无关联 job
+                    let jid_detail = job_id;
+                    // 按 job_id 匹配落盘 Excel 报告
+                    let links: Vec<Value> = reports.get().into_iter()
+                        .filter(|r| jf64(r, "job_id") as i64 == job_id && job_id > 0)
+                        .collect();
+                    let excel_cell = if links.is_empty() {
+                        view! { <span class="muted">"—"</span> }.into_any()
+                    } else {
+                        view! { <span class="chip-list">
+                            {links.into_iter().map(|r| {
+                                let url = jstr(&r, "url");
+                                let label = format!("{} ({}KB)↗", jstr(&r, "date"), jf64(&r, "size_kb") as i64);
+                                view! { <a class="report-link" href=url download>{label}</a> }
+                            }).collect::<Vec<_>>()}
+                        </span> }.into_any()
+                    };
                     view! { <tr>
                         <td>{id}</td>
                         <td><span class="muted">"编排"</span></td>
@@ -1177,9 +1280,16 @@ fn TaskPanel() -> impl IntoView {
                         <td><span class="muted">"—"</span></td>
                         <td><span class="muted">"—"</span></td>
                         <td>{jstr(&t, "updated_at")}</td>
-                        <td><span class="muted">"—"</span></td>
+                        <td>{excel_cell}</td>
                         <td>{if running {
                             view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
+                        } else if job_id > 0 {
+                            view! { <button class="name-link" on:click=move |_| {
+                                if let Some(w) = web_sys::window() {
+                                    let url = format!("/?scan_job={}", jid_detail);
+                                    let _ = w.open_with_url_and_target(&url, "_blank");
+                                }
+                            }>"详情↗"</button> }.into_any()
                         } else {
                             view! { <span class="muted">"—"</span> }.into_any()
                         }}</td>

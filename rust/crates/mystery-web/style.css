@@ -392,3 +392,22 @@ details li { margin: 2px 0; }
 .report-analysis .grid { font-size: 12px; }
 .report-analysis .grid td { white-space: nowrap; }
 .report-analysis > p.muted { margin: 2px 0 8px; }
+
+/* W249 登录鉴权页 */
+.auth-loading { display: flex; align-items: center; justify-content: center;
+  min-height: 60vh; color: var(--muted); font-size: 14px; }
+.auth-wrap { display: flex; align-items: center; justify-content: center;
+  min-height: 80vh; padding: 24px; }
+.auth-card { width: 360px; max-width: 100%; padding: 28px 26px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0,0,0,.18); }
+.auth-card h1 { margin: 0 0 6px; font-size: 24px; color: var(--title); text-align: center; }
+.auth-card p.muted { text-align: center; margin: 0 0 20px; color: var(--muted); }
+.auth-card label { display: block; margin: 14px 0; color: var(--head); font-size: 13px; }
+.auth-card label input { display: block; width: 100%; margin-top: 6px; padding: 10px 12px;
+  box-sizing: border-box; border: 1px solid var(--border); border-radius: 7px;
+  background: var(--panel-alt); color: var(--head); font-size: 14px; }
+.auth-card button { width: 100%; margin-top: 10px; padding: 11px; border: none;
+  border-radius: 7px; background: #2563eb; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer; }
+.auth-card button:disabled { opacity: .6; cursor: not-allowed; }
+.auth-error { color: #dc2626; font-size: 13px; margin: 8px 0 0; text-align: center; }

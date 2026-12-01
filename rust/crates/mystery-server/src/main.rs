@@ -15,6 +15,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
 use tower_http::{cors::CorsLayer, services::ServeDir};
 
 mod analysis;
+mod auth;
 mod chan_plot;
 mod data;
 mod pinyin;
@@ -158,6 +159,9 @@ async fn main() {
     };
 
     let api = Router::new()
+        // W249：登录鉴权（凭据文件存在时自动启用，白名单见 auth.rs）
+        .route("/api/auth/login", post(auth::login_handler))
+        .route("/api/auth/status", get(auth::status_handler))
         .route("/api/health", get(health))
         // W227：本地 plotly.js（缠论图去外网 CDN，消除用户端 15s 卡顿；随源码部署不受 trunk 清空影响）
         .route("/api/plotly.js", get(plotly_js_handler))
@@ -235,6 +239,7 @@ async fn main() {
         .route("/api/comment/add", post(comment_add_handler))
         .route("/api/comment/update", post(comment_update_handler))
         .route("/api/comment/delete", post(comment_delete_handler))
+        .layer(axum::middleware::from_fn(auth::auth_middleware))
         .with_state(state.clone());
 
     // trunk 产物把 wasm/js/css 直接放在 dist/ 根目录，故将整个 web_dir 作为静态服务。

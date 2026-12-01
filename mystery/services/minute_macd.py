@@ -382,34 +382,40 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
             logger.debug(f"[macd] analyze {code} 失败: {str(e)[:80]}")
             continue
         for freq, summ in states.items():
-            detail.setdefault(code, {})[freq] = summ.get("state")
-            cur = summ.get("state")
-            if cur not in ("金叉", "死叉"):
-                continue
+            # W249：展示/状态表用 raw_state（真实 DIF/DEA 方向，不受粘合死区影响）；
+            # 通知翻转门闩用 state（死区内=粘合，保留 W184 抑制临界抖动误报意图）。
+            # 旧实现在 cur="粘合" 时 continue，导致状态表残留上一轮旧值（如宝新能源
+            # 000690 30m 实际已死叉，表里却停在上午的金叉快照），报告读表即误显示。
+            raw = summ.get("raw_state") or summ.get("state")
+            cur = summ.get("state")  # 含「粘合」，供通知判断
+            detail.setdefault(code, {})[freq] = raw
             prev = repo.get_state(code, freq)
-            if prev is None:
-                # 首次：全部上报当前状态
-                if first_run_all:
+            prev_state = (prev or {}).get("state")
+            # 通知：死区内（粘合）不上报翻转；死区外按真实方向判翻转
+            if cur in ("金叉", "死叉") and raw in ("金叉", "死叉"):
+                if prev is None:
+                    # 首次：全部上报当前状态
+                    if first_run_all:
+                        if code not in name_cache:
+                            name_cache[code] = _name_of(code)
+                        events.append({
+                            "code": code, "name": name_cache[code], "freq": freq,
+                            "from": "首次", "to": raw,
+                            "dif": summ.get("dif"), "dea": summ.get("dea"),
+                            "hist": summ.get("hist"), "ts": now,
+                        })
+                elif prev_state != raw:
+                    # 状态翻转：金叉↔死叉
                     if code not in name_cache:
                         name_cache[code] = _name_of(code)
                     events.append({
                         "code": code, "name": name_cache[code], "freq": freq,
-                        "from": "首次", "to": cur,
+                        "from": prev_state, "to": raw,
                         "dif": summ.get("dif"), "dea": summ.get("dea"),
                         "hist": summ.get("hist"), "ts": now,
                     })
-            elif prev.get("state") != cur:
-                # 状态翻转：金叉↔死叉
-                if code not in name_cache:
-                    name_cache[code] = _name_of(code)
-                events.append({
-                    "code": code, "name": name_cache[code], "freq": freq,
-                    "from": prev.get("state"), "to": cur,
-                    "dif": summ.get("dif"), "dea": summ.get("dea"),
-                    "hist": summ.get("hist"), "ts": now,
-                })
-            # 更新状态表（无论是否上报）
-            repo.put_state(code, freq, summ, now)
+            # 状态表每轮都写（含粘合→raw_state），杜绝陈旧快照；写入 state=raw 供展示
+            repo.put_state(code, freq, {**summ, "state": raw}, now)
     if annotate:
         annotate_events(events, cfg=cfg)
     return {"events": events, "first_run": first_run, "detail": detail,

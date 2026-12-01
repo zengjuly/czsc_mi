@@ -69,7 +69,7 @@ def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
     if n < 2:
         return {"dif_list": [], "dea_list": [], "hist_list": [],
                 "dif": None, "dea": None, "hist": None,
-                "state": "未知", "cross": None, "bars": n}
+                "state": "未知", "raw_state": "未知", "cross": None, "bars": n}
     ema_fast = ema(closes, fast)
     ema_slow = ema(closes, slow)
     dif_list = [f - s for f, s in zip(ema_fast, ema_slow)]
@@ -78,11 +78,12 @@ def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
 
     dif, dea, hist = dif_list[-1], dea_list[-1], hist_list[-1]
     in_zone = _in_deadzone(dif, dea, deadzone_abs, deadzone_rel)
-    # 状态：最新一根相对位置（死区内记「粘合」）
-    if in_zone:
-        state = "粘合"
-    else:
-        state = "金叉" if dif > dea else ("死叉" if dif < dea else "粘合")
+    # raw_state：真实 DIF/DEA 方向，不受死区影响（W249 展示口径）。
+    # 报告/状态表展示必须用真实方向——死区内 DIF<DEA 就是死叉，不能因
+    # 通知抑制（state=粘合）而在报告里残留旧的金叉快照。
+    raw_state = "金叉" if dif > dea else ("死叉" if dif < dea else "粘合")
+    # state：最新一根相对位置（死区内记「粘合」，供通知翻转门闩用，保留 W184 语义）
+    state = "粘合" if in_zone else raw_state
     # 交叉：需至少 2 根，比较前一根与当根；死区内不报交叉
     cross = None
     if n >= 2 and not in_zone:
@@ -96,17 +97,22 @@ def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
     return {
         "dif_list": dif_list, "dea_list": dea_list, "hist_list": hist_list,
         "dif": round(dif, 4), "dea": round(dea, 4), "hist": round(hist, 4),
-        "state": state, "cross": cross, "bars": n,
+        "state": state, "raw_state": raw_state, "cross": cross, "bars": n,
     }
 
 
 def summarize(result: Dict[str, object]) -> Dict[str, object]:
-    """精简对外输出（去全序列），供快照表/通知/分析结果使用。"""
+    """精简对外输出（去全序列），供快照表/通知/分析结果使用。
+
+    W249：带出 raw_state（真实 DIF/DEA 方向，不受粘合死区影响）。状态表与
+    报告展示存 raw_state；通知翻转门闩继续用 state（含粘合），两者分工。
+    """
     return {
         "dif": result.get("dif"),
         "dea": result.get("dea"),
         "hist": result.get("hist"),
         "state": result.get("state"),
+        "raw_state": result.get("raw_state", result.get("state")),
         "cross": result.get("cross"),
         "bars": result.get("bars"),
     }

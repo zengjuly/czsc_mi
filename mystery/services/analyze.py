@@ -421,12 +421,47 @@ def _minute_macd_of(symbol: str) -> Dict[str, Any]:
         out = {}
         for freq in ("30m", "60m"):
             st = repo.get_state(symbol, freq)
-            if st:
-                out[freq] = {k: st.get(k) for k in ("state", "dif", "dea", "hist", "ts")}
+            if not st:
+                continue
+            # W249：新鲜度校验——状态表 ts 若落后于最新已收盘 K 线（分钟监控
+            # 未刷新到定稿值，如宝新能源 000690 30m 残留上午金叉），按当前 K
+            # 线重算真实方向，避免报告展示陈旧快照。仅在落后时重算（正常零开销）。
+            st = _refresh_macid_if_stale(repo, symbol, freq, st)
+            out[freq] = {k: st.get(k) for k in ("state", "dif", "dea", "hist", "ts")}
         return out
     except Exception as exc:  # noqa: BLE001
         logger.debug(f"[minute_macd] 读状态跳过({symbol}): {str(exc)[:80]}")
         return {}
+
+
+def _refresh_macid_if_stale(repo, symbol: str, freq: str, st: Dict[str, Any]) -> Dict[str, Any]:
+    """W249：缓存 macd_state 落后于最新 K 线时用真实方向重算（展示层自愈）。
+
+    判定：状态 ts（分钟级）早于该 freq 最新已收盘 K 线的 dt → 视为陈旧。
+    重算口径与分钟监控一致（剔除未完结 bar + 粘合死区），但展示取 raw_state
+    （真实 DIF/DEA 方向），不受死区影响。重算失败则原样返回旧值（不阻塞报告）。
+    """
+    try:
+        from datetime import datetime as _dt
+        from ..core.macd import macd as _macd
+        from .minute_macd import (_drop_unclosed_bar, _MIN_BARS,
+                                  _DEADZONE_ABS, _DEADZONE_REL)
+        bars = repo.load_bars(symbol, freq)
+        kept = _drop_unclosed_bar(bars)
+        if len(kept) < _MIN_BARS:
+            return st
+        last_dt = (kept[-1].get("dt") or "")[:16]
+        ts = str(st.get("ts") or "")[:16]
+        if not last_dt or (ts and ts >= last_dt):
+            return st  # 状态不落后 → 直接用缓存
+        r = _macd([b["close"] for b in kept if b.get("close") is not None],
+                  deadzone_abs=_DEADZONE_ABS, deadzone_rel=_DEADZONE_REL)
+        return {**st,
+                "state": r.get("raw_state") or r.get("state"),
+                "dif": r.get("dif"), "dea": r.get("dea"),
+                "hist": r.get("hist"), "ts": last_dt}
+    except Exception:  # noqa: BLE001
+        return st
 
 
 def _result_from_payload(data: dict) -> AnalysisResult:

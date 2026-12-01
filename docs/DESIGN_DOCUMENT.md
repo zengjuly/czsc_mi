@@ -691,7 +691,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W248）（38 份）
+## 十三、全栈 Rust 重构（W195–W249）（39 份）
+
+> **W249（2026-12-01）· 三项生产问题修复（MACD 死叉误显示 / 台账链接 / 登录鉴权）**：
+> - **① MACD 30m 死叉误显示金叉（宝新能源 000690）**：根因是 W184 粘合死区连锁 bug——15:00 收盘后 DIF=0.0621<DEA=0.0657（真实死叉），差值 0.0036 落死区 → `state="粘合"` → `minute_macd.detect_crosses` 的 `if cur not in (金叉,死叉): continue` 跳过写 `macd_state` → 表里残留上午 11:31 旧金叉（0.074>0.0622）→ 报告 `_minute_macd_of` 读表误显示金叉。修复三层：`mystery/core/macd.py` 增 `raw_state`（真实 DIF/DEA 方向，不受死区影响）+ `summarize` 带出；`detect_crosses` 每轮都写表（写 raw_state，粘合只抑制通知，保留 W184 意图）；`analyze._minute_macd_of` 加 `_refresh_macid_if_stale`（状态 ts 落后于最新已收盘 K 线时按需重算，展示层自愈）。O3 生产实测：`_minute_macd_of(000690)` 30m 从旧金叉自愈为**死叉**（dif 0.0621/dea 0.0657/ts 15:00），60m 保持金叉。测试 `tests/test_w249_macd_stale_state.py` 8 项 + W184 8 项全绿。
+> - **② 扫描任务台账详情/Excel 链接缺失**：统一台账表的「后台编排」行即使带 `job_id` 也未生成详情/Excel 链接（Excel 列和操作列恒「—」）。`mystery-web/main.rs::TaskPanel` 编排行改为按 `job_id` 匹配 `/api/scan/reports` 报告文件生成 Excel 下载链接 + 完成态「详情↗」新标签跳转（与历史扫描 job 行一致）。无头浏览器实测台账 28 行、详情按钮 7、Excel 链接 3。
+> - **③ 网站登录无鉴权**：Rust Web 完全无鉴权（原版 Python 有 PBKDF2+token+cookie）。新增 `mystery-server/src/auth.rs`：复用生产凭据 `~/.config/czsc_mi/web_auth.json`（PBKDF2-HMAC-SHA256/200000 次），`POST /api/auth/login` 校验密码并签发 HMAC token（`exp.nonce.hmac32`，密钥派生自凭据 hash，与 Python `make_auth_token` 互通）+ HttpOnly cookie（48h），`GET /api/auth/status` 查状态（`?at=` token 验过转写 cookie 供跨标签），middleware 保护所有 `/api/*`（白名单 health/auth/plotly），失败限速文件级 8 次锁 60s。凭据文件不存在时鉴权自动关闭（向后兼容）。前端 `mystery-web` 加 `AuthGate` 闸门（登录页 + 状态检查）与 CSS。Rust token 签名词对拍 Python（auth.rs 单测 4/4）。
+> - 自测：Rust 全套 79 项全绿（W248 的 77 + auth 单测等）；O3 生产 venv 验证 000690 死叉自愈。
+> - 产物：`/workspace/W249_三项生产问题修复_MACD死叉台账链接与登录鉴权_自测交付.md`。
 
 > **W248（2026-12-01）· scan_market 阶段3（第4批）：mystery_rules 主升浪展示规则原生化**：
 > - 移植：Python `mystery/core/mystery_rules.py` 的 `main_bull_wave_analysis`（主升浪状态四态）+ `main_bull_wave_checklist`（主升浪 8 项），迁到 Rust `mystery-core::main_wave`（纯计算零 IO），`lib.rs` 注册。
