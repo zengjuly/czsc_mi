@@ -30,6 +30,7 @@ mod native_tdx;
 mod native_watch_check;
 mod native_report;
 mod native_accum;
+mod native_sector;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -74,6 +75,9 @@ struct AppState {
     /// W252：analyze_live_panel 桥接脚本路径（个股分析实时完整 payload：
     /// 复用原版 analyze_one_stock 现算 8 区，消除"必须先跑全量扫描"依赖）。
     analyze_live_script: PathBuf,
+    /// W254：market_detail_panel 桥接脚本路径（指数/板块研判详情：
+    /// 复用原版 analyze_index/analyze_sector，口径零偏差）。
+    market_detail_script: PathBuf,
 }
 
 impl AppState {
@@ -149,6 +153,9 @@ async fn main() {
     // W252：analyze_live_panel 桥接脚本（个股分析实时完整 payload）。
     let analyze_live_script = PathBuf::from(std::env::var("MYSTERY_ANALYZE_LIVE_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/analyze_live_panel.py".to_string()));
+    // W254：market_detail_panel 桥接脚本（指数/板块研判详情）。
+    let market_detail_script = PathBuf::from(std::env::var("MYSTERY_MARKET_DETAIL_SCRIPT")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/market_detail_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -167,6 +174,7 @@ async fn main() {
         stock_detail_script,
         report_context_script,
         analyze_live_script,
+        market_detail_script,
     };
 
     let api = Router::new()
@@ -195,6 +203,8 @@ async fn main() {
         .route("/api/sector/bars", get(sector_bars_handler))
         .route("/api/sector/stocks", get(sector_stocks_handler))
         .route("/api/sector/analysis", get(sector_analysis_handler))
+        // W254：指数/板块研判详情（复用原版 analyze_index/analyze_sector）
+        .route("/api/market/detail", get(market_detail_handler))
         // W223：板块成分股扫描快捷入口（对齐原版板块钻取页两个按钮）
         .route("/api/sector/scan/stocks", get(sector_scan_stocks_handler))
         .route("/api/sector/scan/top10", post(sector_scan_top10_handler))
@@ -777,6 +787,66 @@ async fn sector_analysis_handler(
         eprintln!("[sector/analysis] {}", e); StatusCode::UNPROCESSABLE_ENTITY
     })?;
     Ok(Json(json!({"ok": true, "data": result})))
+}
+
+#[derive(Debug, Deserialize)]
+struct MarketDetailQuery {
+    kind: String,
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// W254：指数/板块研判详情。复用原版 analyze_index / analyze_sector（口径零偏差）。
+/// kind=index|sector；code 仅允许字母数字点（防注入）。板块研判较重（含相关性矩阵），
+/// 用 spawn_blocking 隔离。
+async fn market_detail_handler(
+    State(st): State<AppState>, Query(q): Query<MarketDetailQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if !matches!(q.kind.as_str(), "index" | "sector") || q.code.is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if q.code.len() > 24 || q.name.len() > 64
+        || !q.code.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    // sh.000300 → 000300.SH（原版 analyze_index 内部走 normalize_symbol，两种都识别，
+    // 但统一成 600xxx.SH 口径，展示名稳定）。
+    let code = {
+        let parts: Vec<&str> = q.code.split('.').collect();
+        if parts.len() == 2 && matches!(parts[0].to_ascii_lowercase().as_str(), "sh" | "sz" | "bj")
+            && parts[1].chars().all(|c| c.is_ascii_digit()) {
+            format!("{}.{}", parts[1], parts[0].to_ascii_uppercase())
+        } else { q.code.clone() }
+    };
+    let script = st.market_detail_script.clone();
+    let python = st.venv_python.clone();
+    let repo = st.repo_dir.clone();
+    let db = st.db_path.clone();
+    let kind = q.kind.clone();
+    let name = q.name.clone();
+    let code_for_script = code.clone();
+    let v = tokio::task::spawn_blocking(move || {
+        use std::process::Command;
+        Command::new(&python)
+            .arg(&script).arg(&kind).arg(&code_for_script).arg(&name)
+            .current_dir(&repo)
+            .env("HOME", "/tmp")
+            .env("MYSTERY_DB_PATH", &db)
+            .env("MYSTERY_REPO_DIR", &repo)
+            .output()
+    }).await.map_err(|e| { eprintln!("[market/detail join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?
+        .map_err(|e| { eprintln!("[market/detail spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    let raw = String::from_utf8_lossy(&v.stdout);
+    let out: Value = serde_json::from_str(raw.trim()).map_err(|e| {
+        eprintln!("[market/detail json] {} raw={}", e, &raw[..raw.len().min(300)]);
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    if out.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        return Ok(Json(out));
+    }
+    Ok(Json(json!({"ok": true, "kind": q.kind, "code": code, "data": out.get("data").cloned().unwrap_or(Value::Null)})))
 }
 
 // ===========================================================================
@@ -1386,7 +1456,10 @@ async fn stock_full_handler(
     // 增强失败不影响主 payload —— 降级返回原始 payload。
     let payload = if found {
         // W233：原生移植 accumulation_from_result，免 fork Python（口径零偏差）。
-        native_accum::enrich(&payload)
+        let mut payload = native_accum::enrich(&payload);
+        // W254：一级行业板块兜底（生产库 is_primary 缺回填 → 行业未知）。
+        native_sector::enrich(&mut payload, &st.sql);
+        payload
     } else { payload };
     Ok(Json(json!({
         "ok": true, "symbol": q.symbol, "found": found,
@@ -1409,7 +1482,9 @@ async fn stock_analyze_live_handler(
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             {
                 if !payload.is_null() {
-                    let payload = native_accum::enrich(&payload);
+                    let mut payload = native_accum::enrich(&payload);
+                    // W254：一级行业板块兜底（生产库 is_primary 缺回填 → 行业未知）。
+                    native_sector::enrich(&mut payload, &st.sql);
                     return Ok(Json(json!({
                         "ok": true, "symbol": q.symbol, "found": true,
                         "source": "snapshot", "payload": payload,
@@ -1440,7 +1515,9 @@ async fn stock_analyze_live_handler(
             "source": "live", "error": v.get("error").cloned().unwrap_or(json!("实时分析失败")),
         })));
     }
-    let payload = native_accum::enrich(&v.get("payload").cloned().unwrap_or(Value::Null));
+    let mut payload = native_accum::enrich(&v.get("payload").cloned().unwrap_or(Value::Null));
+    // W254：一级行业板块兜底（生产库 is_primary 缺回填 → 行业未知）。
+    native_sector::enrich(&mut payload, &st.sql);
     Ok(Json(json!({
         "ok": true, "symbol": q.symbol, "found": true,
         "source": "live", "payload": payload,

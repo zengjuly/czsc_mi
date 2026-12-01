@@ -478,6 +478,57 @@ fn AnalysisView(data: Value) -> impl IntoView {
     }
 }
 
+// W254：指数/板块研判详情（对齐原版 analyze_index/analyze_sector 展示口径）。
+#[component]
+fn MarketDetailView(data: Value, kind: String) -> impl IntoView {
+    let s = |k: &str| data.get(k).and_then(|x| x.as_str())
+        .filter(|x| !x.is_empty()).unwrap_or("—").to_string();
+    let num = |k: &str| match data.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:.2}", x), None => "—".to_string(),
+    };
+    let pct = |k: &str| match data.get(k).and_then(|x| x.as_f64()) {
+        Some(x) => format!("{:+.2}%", x), None => "—".to_string(),
+    };
+    let yn = |k: &str| match data.get(k).and_then(|x| x.as_bool()) {
+        Some(true) => "是", Some(false) => "否", None => "—",
+    };
+    let acc = data.get("accumulation").cloned().unwrap_or(Value::Null);
+    let acc_label = s("accumulation_level");
+    let acc_stage = jstr(&acc, "stage");
+    let related = arr_of(&data, "related");
+    let is_sector = kind == "sector";
+    view! {
+        <div class="market-detail">
+            <h3>{if is_sector { "📊 板块研判（真实指数口径）" } else { "📊 指数研判" }}</h3>
+            <p><strong>"标的: "</strong>{s("name")}"（"{s("code")}"）  | 日期: " {s("date")}" | 收盘: " {num("close")}</p>
+            <table class="grid">
+                <tr><th>"近5日"</th><th>"近20日"</th><th>"年线位置"</th><th>"年线距离"</th><th>"均线多头"</th><th>{if is_sector { "板块强度分" } else { "强度分" }}</th></tr>
+                <tr>
+                    <td>{pct("chg_5d")}</td><td>{pct("chg_20d")}</td>
+                    <td>{if data.get("above_year").and_then(|x| x.as_bool()).unwrap_or(false) { "站上" } else { "跌破" }}</td>
+                    <td>{pct("year_dist_pct")}</td><td>{yn("ma_aligned")}</td>
+                    {if is_sector { view! { <td>{num("strength_score")}" "{if data.get("strength_up").and_then(|x|x.as_bool()).unwrap_or(false) {"↑走强"} else {"↓走弱"}}</td> }.into_any() } else { view! { <td>"—"</td> }.into_any() }}
+                </tr>
+            </table>
+            <p><strong>"主力吸筹: "</strong>{acc_label}"  阶段: " {acc_stage}</p>
+            <p><strong>"日K形态: "</strong>{s("candle_daily")}</p>
+            <p><strong>"周K形态: "</strong>{s("candle_weekly")}</p>
+            {if is_sector && !related.is_empty() { view! { <div>
+                <h4>"强相关个股（板块指数 Pearson topN）"</h4>
+                <table class="grid">
+                    <tr><th>"名称"</th><th>"代码"</th><th>"相关系数"</th><th>"吸筹"</th><th>"建议"</th></tr>
+                    {related.into_iter().map(|r| {
+                        let nm = jstr(&r, "name");
+                        let sym = jstr(&r, "symbol");
+                        view! { <tr><td>{nm}</td><td>{sym}</td><td>{jfmt(&r, "corr")}</td>
+                            <td>{jstr(&r, "accumulation_level")}</td><td>{jstr(&r, "advice")}</td></tr> }
+                    }).collect::<Vec<_>>()}
+                </table>
+            </div> }.into_any() } else { view! { <span></span> }.into_any() }}
+        </div>
+    }
+}
+
 // ===========================================================================
 // 扫描结果（M3b → P0-2：全 ~66 列 + 名字链接 + 冻结 + 筛选 + 排序）
 // ===========================================================================
@@ -2751,6 +2802,8 @@ fn StockFullView() -> impl IntoView {
     let (kind, set_kind) = signal(String::from("stock"));
     let (analysis, set_analysis) = signal::<Option<Value>>(None);
     let (ana_loading, set_ana_loading) = signal(false);
+    // W254：指数/板块研判详情（原版 analyze_index/analyze_sector）
+    let (detail, set_detail) = signal::<Option<Value>>(None);
     // W247：板块分析（个股所属行业板块的技术研判）
     let (sector_analysis, set_sector_analysis) = signal::<Option<Value>>(None);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
@@ -2825,6 +2878,7 @@ fn StockFullView() -> impl IntoView {
         set_err.set(None);
         set_full.set(None);
         set_analysis.set(None);
+        set_detail.set(None);
         set_sector_analysis.set(None);
         set_show_suggest.set(false);
         let k = detect_kind(&c).to_string();
@@ -2843,6 +2897,13 @@ fn StockFullView() -> impl IntoView {
                 match fetch_json(&url).await {
                     Ok(v) => set_analysis.set(v.get("data").cloned()),
                     Err(e) => set_err.set(Some(format!("技术分析获取失败: {}", e))),
+                }
+                // W254：研判详情（原版 analyze_sector/analyze_index，含年线/强度/吸筹/强相关）。
+                let durl = format!("/api/market/detail?kind={}&code={}", kk, urlencode(&cc));
+                if let Ok(v) = fetch_json(&durl).await {
+                    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_detail.set(v.get("data").cloned());
+                    }
                 }
                 set_loading.set(false);
             });
@@ -3026,7 +3087,15 @@ fn StockFullView() -> impl IntoView {
                     }}
                 </div> })
             } else { None }}
-            {move || if full.get().is_none() && analysis.get().is_none() && !loading.get() {
+            // W254：指数/板块研判详情（原版 analyze_index/analyze_sector 口径）
+            {move || if kind.get() != "stock" {
+                let kd = kind.get();
+                match detail.get() {
+                    Some(v) => view! { <MarketDetailView data=v kind=kd/> }.into_any(),
+                    None => view! { <span></span> }.into_any(),
+                }
+            } else { view! { <span></span> }.into_any() }}
+            {move || if full.get().is_none() && analysis.get().is_none() && detail.get().is_none() && !loading.get() {
                 view! { <p class="muted">"输入名称 / 代码 / 首字母查询；也可在扫描结果 / 自选股 / 板块成分中点击名称自动跳转到此页。"</p> }.into_any()
             } else { view! { <span></span> }.into_any() }}
             {move || match full.get() {

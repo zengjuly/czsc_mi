@@ -691,7 +691,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W253）（43 份）
+## 十三、全栈 Rust 重构（W195–W254）（44 份）
+
+> **W254（2026-12-02）· 行业归属兜底 + 指数/板块研判详情补齐**：
+> - 背景：用户反馈「行业趋势—板块: 未知（如中国船舶）、指数和板块依然无法分析详情」。排查：①生产库 `stock_sector_rel` 49356 条中仅 14 条 `is_primary=1`，原版 `get_industry` 查主行业返回 None → 个股详情恒显示"未知/行业趋势—"（数据侧历史缺回填，非 Rust 引入）；②Rust `/api/sector/analysis` 只返回轻量 `analyze_daily`，缺原版 `analyze_sector`（真实板块指数 K 线 + 强度分 + 吸筹 + 强相关个股）与 `analyze_index` 研判详情。
+> - 行业兜底（原生 Rust）：新增 `native_sector::enrich(payload, sql)`——当 `payload.sector.行业名称` 空/未知时，从 `stock_sector_rel` 的 881（一级行业，优先）/884（细分行业）板块 + `sector_meta` 名实时解析主行业，用 `mystery_core::sector_strength::industry_score`（与原版同一函数、0~25/>12.5 向上）算行业趋势分回填 sector（标 `来源=native_fallback`）。不写生产库、零风险；挂到 `stock/full` 与 `stock/analyze-live` 快照/live 两条路径。
+> - 研判详情（桥接原版，口径零偏差）：新增 `rust/scripts/market_detail_panel.py`（`sector`/`index` 子命令，直接调原版 `analyze_sector`/`analyze_index`）；后端 `AppState` 增 `market_detail_script` + env `MYSTERY_MARKET_DETAIL_SCRIPT`，新路由 `GET /api/market/detail?kind=index|sector&code=&name=`（白名单校验 + spawn_blocking）。前端 `StockFullView` 指数/板块查询并行拉研判详情，新增 `MarketDetailView`（年线位置/涨跌/均线/板块强度分/主力吸筹/日周K形态/强相关个股表），修复占位提示竞态；CSS 增 `.market-detail`。
+> - 自测：`native_sector` 3 单测（881/884 识别+优先级、未知名判定、已知行业幂等跳过）；`cargo test --workspace` 全绿（server 43 项）；O3 生产 venv 实测 `market_detail_panel sector 881155.TI` 得 has_data=true/strength=11.48/8 强相关股、`index 000300.SH` 得年线-11.02%/疑似吸筹。
+> - 产物：`/workspace/W254_行业归属兜底与指数板块研判详情_自测交付.md`。
 
 > **W253（2026-12-01）· 自选股可设置持仓 + 可修改子目录（补齐前端编辑入口）**：
 > - 背景：用户反馈「自选股无法设置持仓，无法修改子目录」。排查：后端 `/api/watchlist/hold`（`native_watchlist::hold`）早已就绪，但前端分级页「持仓」列仅为只读 ✅/— 文本，无任何写入入口；子目录（board 数组）后端完全没有写能力，前端仅 W226 的筛选 chips，无编辑入口。

@@ -188,6 +188,13 @@ button.idx.sel { border-color: var(--primary); background: var(--hover-sel); box
 .analysis table { border-collapse: collapse; width: 100%; }
 .analysis th, .analysis td { border: 1px solid var(--border); padding: 7px 10px; text-align: center; font-size: 13px; }
 .analysis th { background: var(--th-bg); color: var(--muted-2); font-weight: 600; }
+/* W254 指数/板块研判详情 */
+.market-detail { margin: 14px 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.market-detail h3 { font-size: 16px; margin: 0 0 10px; color: var(--head); }
+.market-detail h4 { font-size: 14px; margin: 14px 0 8px; color: var(--head); }
+.market-detail table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+.market-detail th, .market-detail td { border: 1px solid var(--border); padding: 6px 10px; text-align: center; font-size: 13px; }
+.market-detail th { background: var(--th-bg); color: var(--muted-2); font-weight: 600; }
 
 /* M3b：导航 Tab */
 .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
