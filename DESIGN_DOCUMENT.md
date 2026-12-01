@@ -698,6 +698,7 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > - **② 扫描任务台账详情/Excel 链接缺失**：统一台账表的「后台编排」行即使带 `job_id` 也未生成详情/Excel 链接（Excel 列和操作列恒「—」）。`mystery-web/main.rs::TaskPanel` 编排行改为按 `job_id` 匹配 `/api/scan/reports` 报告文件生成 Excel 下载链接 + 完成态「详情↗」新标签跳转（与历史扫描 job 行一致）。无头浏览器实测台账 28 行、详情按钮 7、Excel 链接 3。
 > - **③ 网站登录无鉴权**：Rust Web 完全无鉴权（原版 Python 有 PBKDF2+token+cookie）。新增 `mystery-server/src/auth.rs`：复用生产凭据 `~/.config/czsc_mi/web_auth.json`（PBKDF2-HMAC-SHA256/200000 次），`POST /api/auth/login` 校验密码并签发 HMAC token（`exp.nonce.hmac32`，密钥派生自凭据 hash，与 Python `make_auth_token` 互通）+ HttpOnly cookie（48h），`GET /api/auth/status` 查状态（`?at=` token 验过转写 cookie 供跨标签），middleware 保护所有 `/api/*`（白名单 health/auth/plotly），失败限速文件级 8 次锁 60s。凭据文件不存在时鉴权自动关闭（向后兼容）。前端 `mystery-web` 加 `AuthGate` 闸门（登录页 + 状态检查）与 CSS。Rust token 签名词对拍 Python（auth.rs 单测 4/4）。
 > - 自测：Rust 全套 79 项全绿（W248 的 77 + auth 单测等）；O3 生产 venv 验证 000690 死叉自愈。
+> - CI/O3：CI run `46631810203`（commit 2467088）**success**（6m42s）；O3 aarch64 release 编译 server+web wasm 成功并部署（新 PID）；生产实测鉴权 status required=true / 未登录 API 401 / health 200 白名单 / 错误密码 401，登录页无头浏览器渲染正常 JS 0 错误；job13 macd 快照刷新 97/251 票。远端 main `0a9eb8d`（含 doc/test 补记），本地/O3/远端一致。
 > - 产物：`/workspace/W249_三项生产问题修复_MACD死叉台账链接与登录鉴权_自测交付.md`。
 
 > **W248（2026-12-01）· scan_market 阶段3（第4批）：mystery_rules 主升浪展示规则原生化**：

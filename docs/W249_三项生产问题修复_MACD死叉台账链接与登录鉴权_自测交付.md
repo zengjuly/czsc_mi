@@ -103,6 +103,10 @@ Rust Web 无任何鉴权，所有页面与 API 可直接访问（原版 Python S
 | O3 生产 venv 000690 自愈 | 30m 金叉→**死叉**（dif 0.0621/dea 0.0657/ts 15:00） |
 | 无头浏览器台账 | 28 行 / 详情按钮 7 / Excel 链接 3 / JS 错误 0 |
 | 编译检查 | server 0 错误、web wasm 0 错误 |
+| CI run `46631810203`（commit 2467088） | **completed successfully**（6m42s，Rust Build #40） |
+| O3 aarch64 release 编译 | server + web wasm 均成功（19:12 部署） |
+| O3 生产鉴权实测 | status `required=true`；未登录 `/api/indices`=401；health=200（白名单）；错误密码=401；登录页无头浏览器渲染正常、JS 错误 0 |
+| O3 生产 MACD | job13 一次性刷新 97/251 票，`scan_results_of(13)` 000690=死叉（0.0621/0.0657/ts 15:00） |
 
 > 说明：O3 生产 venv 跑 `pytest tests/` 有 6 项失败（`test_no_hardcoded_paths` 命中历史 `scripts/sql_server.py`、`test_w158`/`w161`/`w90`/`watchlist_isolation`/`excel_summary`），均为**基线既有失败**，落在与 W249 改动完全无关的文件，非本次引入。
 
