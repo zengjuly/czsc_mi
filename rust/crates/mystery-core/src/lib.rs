@@ -10,6 +10,7 @@ pub mod main_wave;
 pub mod native_analyze;
 pub mod patterns_adv;
 pub mod platform_breakthrough;
+pub mod scan_signals;
 pub mod scoring;
 pub mod sector_strength;
 pub mod watch_eval;

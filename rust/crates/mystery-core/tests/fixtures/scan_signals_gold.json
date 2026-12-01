@@ -1,0 +1,752 @@
+{
+  "cases": {
+    "default_unknown": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": []
+      }
+    },
+    "vap_break": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {
+            "突破信号": true
+          },
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": true,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "VAP-ATR突破"
+        ]
+      }
+    },
+    "chip_low_platform": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {
+            "平台状态": "买横机会"
+          },
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {},
+        "turnover_20": 1.5
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": true,
+        "chip_low_unknown": false,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": 1.5,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "筹码低位共振"
+        ]
+      }
+    },
+    "chip_quiet": {
+      "input": {
+        "price": 24.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {
+            "平台状态": "未突破"
+          },
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {},
+        "turnover_20": 1.2
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": false,
+        "chip_quiet": true,
+        "true_resonance": false,
+        "turnover_20": 1.2,
+        "price_pos": 0.04,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": []
+      }
+    },
+    "chip_low_retrace": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {},
+        "turnover_20": 1.8
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": true,
+        "chip_low_unknown": false,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": 1.8,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "筹码低位共振"
+        ]
+      }
+    },
+    "turnover_high": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {
+            "平台状态": "买横机会"
+          },
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {},
+        "turnover_20": 2.5
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": false,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": 2.5,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": []
+      }
+    },
+    "turnover_from_mystery": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {},
+          "turnover_20": 1.4
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": true,
+        "chip_low_unknown": false,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": 1.4,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "筹码低位共振"
+        ]
+      }
+    },
+    "turnover_from_cycle": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {
+            "自适应周期": {
+              "avg_turnover": 1.3
+            }
+          },
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": true,
+        "chip_low_unknown": false,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": 1.3,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "筹码低位共振"
+        ]
+      }
+    },
+    "patterns_and_resonance": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": true,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {
+            "强势反包阳": true,
+            "向上跳空": true,
+            "缺口类型": "突破",
+            "低位地量": true
+          },
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": true,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": true,
+        "gap_up": true,
+        "gap_breakout": true,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": true,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "真三振",
+          "强势反包阳",
+          "突破缺口",
+          "低位地量"
+        ]
+      }
+    },
+    "gap_continuation": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {
+            "缺口类型": "持续"
+          },
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": true,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "持续缺口"
+        ]
+      }
+    },
+    "gap_exhaustion": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {
+            "缺口类型": "衰竭"
+          },
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": true,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "衰竭缺口"
+        ]
+      }
+    },
+    "stage_confirm": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {
+            "stage": "拉升",
+            "stage_name": "主升段",
+            "breakout": {
+              "quality": "回踩确认",
+              "has_breakout": true
+            }
+          },
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "拉升",
+        "breakout_quality": "回踩确认",
+        "has_breakout": true,
+        "breakout_confirm": true,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": [
+          "拉升阶段",
+          "回踩确认突破"
+        ]
+      }
+    },
+    "stage_false_breakout": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {
+            "stage": "派发",
+            "breakout": {
+              "quality": "假突破",
+              "has_breakout": true
+            }
+          },
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "派发",
+        "breakout_quality": "假突破",
+        "has_breakout": true,
+        "breakout_confirm": false,
+        "false_breakout": true,
+        "yearline_candidate": false,
+        "labels": [
+          "派发阶段",
+          "假突破回避"
+        ]
+      }
+    },
+    "yearline_candidate": {
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {
+          "verdict": "候选"
+        }
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": true,
+        "chip_quiet": false,
+        "true_resonance": false,
+        "turnover_20": null,
+        "price_pos": 0.2,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": true,
+        "labels": [
+          "250日线主升浪候选"
+        ]
+      }
+    },
+    "no_price": {
+      "input": {
+        "price": null,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {},
+        "turnover_20": 1.4
+      },
+      "expect_classify": {
+        "vap_atr_break": false,
+        "chip_low": false,
+        "chip_low_unknown": false,
+        "chip_quiet": true,
+        "true_resonance": false,
+        "turnover_20": 1.4,
+        "price_pos": null,
+        "bull_engulf": false,
+        "gap_up": false,
+        "gap_breakout": false,
+        "gap_continuation": false,
+        "gap_exhaustion": false,
+        "low_ground_volume": false,
+        "stage": "未知",
+        "breakout_quality": "无",
+        "has_breakout": false,
+        "breakout_confirm": false,
+        "false_breakout": false,
+        "yearline_candidate": false,
+        "labels": []
+      }
+    }
+  },
+  "filter": {
+    "vap_atr": [
+      "r2"
+    ],
+    "chip_low": [],
+    "true_resonance": [
+      "r1"
+    ],
+    "three_resonance": [
+      "r2"
+    ],
+    "bull_engulf": [
+      "r4"
+    ],
+    "gap": [],
+    "low_ground_volume": [],
+    "yearline_candidate": [
+      "r3"
+    ],
+    "unknown_signal": [
+      "r0",
+      "r1",
+      "r2",
+      "r3",
+      "r4"
+    ]
+  },
+  "resonance": {
+    "r0": false,
+    "r1": false,
+    "r2": true,
+    "r3": false,
+    "r4": false
+  },
+  "filter_results": [
+    {
+      "name": "r0",
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      }
+    },
+    {
+      "name": "r1",
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": true,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      }
+    },
+    {
+      "name": "r2",
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {
+            "突破信号": true
+          },
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {
+            "三级共振": true
+          }
+        },
+        "yearline_wave": {}
+      }
+    },
+    {
+      "name": "r3",
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {},
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {
+          "verdict": "候选"
+        }
+      }
+    },
+    {
+      "name": "r4",
+      "input": {
+        "price": 20.0,
+        "high_120": 25.0,
+        "true_resonance": false,
+        "mystery": {
+          "vap_atr": {},
+          "platform": {},
+          "signal": {
+            "强势反包阳": true
+          },
+          "stage": {},
+          "resonance": {}
+        },
+        "yearline_wave": {}
+      }
+    }
+  ]
+}

@@ -665,12 +665,38 @@ fn sector_is_concept(base_code: &str) -> bool {
     base_code.starts_with("885") || base_code.starts_with("886")
 }
 
+/// W255：板块是否具备 K 线（可分析）。sector_meta 中 has_kline=1 才保留；
+/// 缺失该字段（兼容旧数据/其它调用）时保守放行，避免误删。
+fn sector_has_kline(it: &Value) -> bool {
+    it.get("has_kline").and_then(|v| v.as_i64()).map(|n| n == 1).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod sector_kline_filter_tests {
+    use super::*;
+    #[test]
+    fn filters_no_kline_sectors() {
+        let with = json!({"sector_code":"881155.TI","base_code":"881155","has_kline":1});
+        let without = json!({"sector_code":"881102.TI","base_code":"881102","has_kline":0});
+        let legacy = json!({"sector_code":"884006.TI","base_code":"884006"}); // 无字段：保守放行
+        assert!(sector_has_kline(&with));
+        assert!(!sector_has_kline(&without));
+        assert!(sector_has_kline(&legacy));
+        // 模拟 /api/sectors kind=industry 过滤：无 K 线被剔除
+        let all = vec![with, without, legacy];
+        let kept: Vec<_> = all.iter().filter(|it| sector_has_kline(it)).collect();
+        assert_eq!(kept.len(), 2);
+    }
+}
+
 async fn sectors_handler(
     State(st): State<AppState>, Query(q): Query<SectorsQuery>,
 ) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     let rs = st.sql.sectors().await.map_err(|e| { eprintln!("[sectors] {}", e); StatusCode::BAD_GATEWAY })?;
     let items: Vec<Value> = rs.as_items().into_iter().filter(|it| {
+        // W255：去除无 K 线的板块（有 meta 但拿不到 K 线，无法分析详情）
+        if !sector_has_kline(it) { return false; }
         let bc = it.get("base_code").and_then(|v| v.as_str()).unwrap_or("");
         match q.kind.as_str() {
             "industry" => sector_is_industry(bc),
@@ -700,6 +726,8 @@ async fn sector_search_handler(
         .map_err(|e| { eprintln!("[sector/search] {}", e); StatusCode::BAD_GATEWAY })?;
     let mut items: Vec<Value> = Vec::new();
     for mut it in rs.as_items() {
+        // W255：无 K 线板块不参与联想（搜到了也无法分析）
+        if !sector_has_kline(&it) { continue; }
         let bc = it.get("base_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let kind_ok = match q.kind.as_str() {
             "industry" => sector_is_industry(&bc),
@@ -1172,6 +1200,8 @@ async fn unified_search_handler(
     // 板块（sector_meta，仅行业/概念活跃项）
     if let Ok(rs) = st.sql.sectors().await {
         for r in &rs.rows {
+            // W255：无 K 线板块不进入全局搜索（搜到了也分析不出详情）
+            if rs.f64_at(r, "has_kline").map(|n| n < 1.0).unwrap_or(false) { continue; }
             let name = rs.str_at(r, "sector_name").unwrap_or_default();
             let code = rs.str_at(r, "sector_code").unwrap_or_default();
             if name.is_empty() || code.is_empty() { continue; }

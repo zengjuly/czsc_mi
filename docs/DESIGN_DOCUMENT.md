@@ -691,7 +691,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W254）（44 份）
+## 十三、全栈 Rust 重构（W195–W255）（45 份）
+
+> **W255（2026-12-02）· 板块清单去除无 K 线板块 + scan_signals 原生化（阶段4第2批）**：
+> - 背景：用户反馈「去除不能获取 K 线的板块」+「继续 Rust 重构」。排查：生产库 `sector_meta` 709 个启用板块中 20 个在 `sector_kline` 无 K 线（养殖业/化学制品/特钢等），但 `/api/sectors`、`/api/sector/search`、`/api/search/all` 仍返回它们 → 点击后无法分析详情。这 20 个板块是数据缺口（meta 先于 K 线入库），非 Rust 引入。
+> - 板块过滤（数据层统一标志）：`data.rs::sectors()` SQL 增加 `CASE WHEN EXISTS(SELECT 1 FROM sector_kline k WHERE k.sector_code='ths_'||m.base_code) THEN 1 ELSE 0 END AS has_kline`；`sectors_handler`（清单）、`sector_search_handler`（首字母联想）、全局搜索板块分支统一过滤 `has_kline=0`。`sector_has_kline()` 对无该字段的旧数据保守放行。单测 `sector_kline_filter_tests::filters_no_kline_sectors` 覆盖 1/0/缺字段三态。
+> - scan_signals 原生化（阶段4第2批，纯计算函数）：新增 `mystery_core::scan_signals`（`classify` / `three_resonance_of` / `filter_by_signal`），100% 对齐 Python `mystery/core/scan_signals.py`：vap_atr_break 读突破信号、chip_low=缩量(<2%)AND低位(平台门/回撤≥15%)、unknown 禁止当 True、chip_quiet 高位缩量、形态读 mystery.signal、阶段/突破质量读 mystery.stage、yearline_candidate 读 250 战法候选；Python `round(x,4)` 用自实现 half-even `py_round4` 对齐。金标脚本 `scripts/gen_scan_signals_gold.py` 生成 15 用例 + 9 信号过滤 + 三级共振，Rust 测试 `scan_signals_gold.rs` 递归逐字段对拍（浮点 1e-9 容差）2 项全绿。**当前为库能力就绪**：Rust server 扫描仍走 Python 桥接、信号字段从已落库 DB 读，待扫描编排器原生化后接入 `classify`。
+> - 自测：`cargo test -p mystery-core --test scan_signals_gold` 2/2；`sector_kline_filter_tests` 1/1（server 44 项）；`cargo test --workspace` 全绿。
+> - 产物：`/workspace/W255_板块清单去除无K线板块与scan_signals原生化_自测交付.md`。
 
 > **W254（2026-12-02）· 行业归属兜底 + 指数/板块研判详情补齐**：
 > - 背景：用户反馈「行业趋势—板块: 未知（如中国船舶）、指数和板块依然无法分析详情」。排查：①生产库 `stock_sector_rel` 49356 条中仅 14 条 `is_primary=1`，原版 `get_industry` 查主行业返回 None → 个股详情恒显示"未知/行业趋势—"（数据侧历史缺回填，非 Rust 引入）；②Rust `/api/sector/analysis` 只返回轻量 `analyze_daily`，缺原版 `analyze_sector`（真实板块指数 K 线 + 强度分 + 吸筹 + 强相关个股）与 `analyze_index` 研判详情。

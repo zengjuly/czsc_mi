@@ -271,12 +271,17 @@ impl SqlClient {
         ).await
     }
 
-    /// 板块清单（启用）。与 Python get_sector_meta 口径一致：返回原始三列。
+    /// 板块清单（启用）。与 Python get_sector_meta 口径一致：返回原始列。
     /// 注意 sector_meta 混合 ths_ / .TI 两种 code，补数由前端按需调用 stats 接口。
+    /// W255：附带 has_kline 标志（sector_kline 中是否有该板块 ths_<base> 的 K 线）。
+    /// 生产库存在有 meta 但无 K 线的板块（如养殖业/化学制品/特钢等 20 个），
+    /// 这些板块无法做技术分析，由上层 handler 统一过滤，避免"能搜到却分析不了"。
     pub async fn sectors(&self) -> Result<RowSet, String> {
         self.query(
-            "SELECT sector_code, sector_name, parent_type, last_sync_date, base_code \
-             FROM sector_meta WHERE is_active=1 ORDER BY sector_code",
+            "SELECT m.sector_code, m.sector_name, m.parent_type, m.last_sync_date, m.base_code, \
+             CASE WHEN EXISTS(SELECT 1 FROM sector_kline k WHERE k.sector_code = 'ths_' || m.base_code) \
+                  THEN 1 ELSE 0 END AS has_kline \
+             FROM sector_meta m WHERE m.is_active=1 ORDER BY m.sector_code",
             vec![],
         ).await
     }
