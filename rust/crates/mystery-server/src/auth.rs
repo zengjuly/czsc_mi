@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[test]
+    fn verify_password_matches_python_pbkdf2() {
+        // Python hashlib.pbkdf2_hmac('sha256', b'test123', salt, 200000) 基准
+        let c = Credential {
+            user: "zeng".into(),
+            salt: "794f799f97f7a88f5383fc1e51477139".into(),
+            iterations: 200000,
+            hash: "7f05d366af688be1209027c2f0ddf5bc827daea8b5c8635ed8710f2d829fca44".into(),
+            alg: "pbkdf2_sha256".into(),
+        };
+        assert!(verify_password("test123", &c));
+        assert!(!verify_password("wrong", &c));
+    }
+
+    #[test]
     fn verify_token_rejects_expired_and_bad() {
         // 过期 token（exp=1）应拒绝；凭据虽存在但 exp 已过
         let bad = "1.deadbeef.00000000000000000000000000000000";
