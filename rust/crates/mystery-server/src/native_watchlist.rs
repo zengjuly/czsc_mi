@@ -366,6 +366,50 @@ pub fn hold(codes: &[String], on: bool, bkdir: &str) -> Result<Value, String> {
     Ok(json!({"ok":true,"data":{"changed":n,"held":on,"codes":codes},"backup":[],"error":""}))
 }
 
+/// W253：批量修改选中股票的子目录（board 数组），对齐原版 board=List[str] 语义。
+/// mode: add（追加去重）/ remove（移出）/ replace（替换为给定集合，传空即清空）。
+/// 仅修改已存在的股票，不存在的代码跳过（避免误加自选）；写前备份 + mifav 触发由 write_items 完成。
+pub fn set_board(codes: &[String], boards: &[String], mode: &str, bkdir: &str) -> Result<Value, String> {
+    if codes.is_empty() { return Err("代码列表不能为空".into()); }
+    if !matches!(mode, "add" | "remove" | "replace") {
+        return Err("mode 仅接受 add/remove/replace".into());
+    }
+    let want: Vec<String> = boards.iter().map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()).collect();
+    if mode == "add" && want.is_empty() { return Err("目录名不能为空".into()); }
+    for b in &want {
+        if b.len() > 64 || b.chars().any(|c| c.is_control() || c == '|' || c == ',') {
+            return Err(format!("非法目录名: {}", b));
+        }
+    }
+    let mut targets = std::collections::HashSet::new();
+    for c in codes { if let Ok(s) = normalize_symbol(c) { targets.insert(s); } }
+    let mut items = load_items();
+    let mut n = 0;
+    let mut touched: Vec<String> = Vec::new();
+    for it in items.iter_mut() {
+        let sym = it.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if !targets.contains(&sym) { continue; }
+        let mut cur: Vec<String> = it.get("board").and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let before = cur.clone();
+        match mode {
+            "add" => { for b in &want { if !cur.contains(b) { cur.push(b.clone()); } } }
+            "remove" => { cur.retain(|x| !want.contains(x)); }
+            "replace" => { cur = want.clone(); }
+            _ => {}
+        }
+        if cur != before {
+            it["board"] = json!(cur);
+            n += 1;
+            touched.push(sym);
+        }
+    }
+    if n > 0 { write_items(&items, bkdir)?; }
+    Ok(json!({"ok":true,"data":{"changed":n,"mode":mode,"boards":want,"codes":touched},"backup":[],"error":""}))
+}
+
 /// 简单文本导入解析（txt/csv/json），对齐原版 normalization + 去重。
 fn parse_incoming(text: &str, fmt: &str) -> Vec<Value> {
     let mut incoming: Vec<Value> = Vec::new();
@@ -472,6 +516,11 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
             let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
             hold(&codes, args[2]=="on", args[3]).map(Some)
         }
+        "board" if args.len()>=5 => {
+            let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
+            let boards: Vec<String> = serde_json::from_str(args[2]).map_err(|e| format!("bad boards: {}",e))?;
+            set_board(&codes, &boards, args[3], args[4]).map(Some)
+        }
         "import" if args.len()>=5 => {
             let raw = base64::decode(args[3]).map_err(|e| e.to_string())?;
             let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
@@ -485,5 +534,76 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
             }
         }
         other => Err(format!("unknown cmd: {}", other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// W253：在隔离的临时 watchlist 上验证 board 的 add/remove/replace/去重/跳过缺失。
+    /// 串行单测：重定向 MYSTERY_WATCHLIST + MYSTERY_REPO_DIR，避免触发真实 mifav 同步。
+    #[test]
+    fn set_board_matches_original_semantics() {
+        let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("mystery_wl_board_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wl = dir.join("watchlist.json");
+        let repo = dir.join("empty_repo");
+        let _ = std::fs::create_dir_all(&repo);
+        std::env::set_var("MYSTERY_WATCHLIST", &wl);
+        std::env::set_var("MYSTERY_REPO_DIR", &repo);
+        let bk = dir.join("bk");
+        let bks = bk.to_string_lossy().to_string();
+
+        // 初始两条：一条已有一个目录，一条无目录
+        let seed = json!([
+            {"symbol":"600519.SH","name":"","source":"manual","source_file":"",
+             "board":["核心"],"added_at":"2026-01-01","held":true,"priority":9},
+            {"symbol":"000001.SZ","name":"","source":"manual","source_file":"",
+             "board":[],"added_at":"2026-01-01","held":false,"priority":9}
+        ]);
+        std::fs::write(&wl, serde_json::to_string(&seed).unwrap()).unwrap();
+
+        fn boards_of(it: &Value) -> Vec<String> {
+            it.get("board").and_then(|x| x.as_array()).unwrap()
+                .iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect()
+        }
+
+        // add：追加 + 去重
+        let r = set_board(&["600519.SH".into()], &["关注".into(), "核心".into()], "add", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 1);
+        let items = load_items();
+        assert_eq!(boards_of(&items[0]), vec!["核心".to_string(), "关注".to_string()]);
+
+        // add 同一目录不重复写
+        let r = set_board(&["600519.SH".into()], &["关注".into()], "add", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 0);
+
+        // remove：移出一个目录
+        let r = set_board(&["600519.SH".into()], &["核心".into()], "remove", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 1);
+        assert_eq!(boards_of(&load_items()[0]), vec!["关注".to_string()]);
+
+        // replace：精确替换
+        let r = set_board(&["000001.SZ".into()], &["电力".into(), "研究".into()], "replace", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 1);
+        assert_eq!(boards_of(&load_items()[1]), vec!["电力".to_string(), "研究".to_string()]);
+
+        // replace 空数组 = 清空
+        let r = set_board(&["000001.SZ".into()], &[], "replace", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 1);
+        assert!(boards_of(&load_items()[1]).is_empty());
+
+        // 不存在的代码跳过（不误加自选）
+        let before_n = load_items().len();
+        let r = set_board(&["999999.SZ".into()], &["X".into()], "add", &bks).unwrap();
+        assert_eq!(r["data"]["changed"], 0);
+        assert_eq!(load_items().len(), before_n);
+
+        // 非法目录名（含逗号）被拒
+        assert!(set_board(&["600519.SH".into()], &["a,b".into()], "add", &bks).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

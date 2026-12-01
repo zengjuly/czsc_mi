@@ -691,7 +691,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W252）（42 份）
+## 十三、全栈 Rust 重构（W195–W253）（43 份）
+
+> **W253（2026-12-01）· 自选股可设置持仓 + 可修改子目录（补齐前端编辑入口）**：
+> - 背景：用户反馈「自选股无法设置持仓，无法修改子目录」。排查：后端 `/api/watchlist/hold`（`native_watchlist::hold`）早已就绪，但前端分级页「持仓」列仅为只读 ✅/— 文本，无任何写入入口；子目录（board 数组）后端完全没有写能力，前端仅 W226 的筛选 chips，无编辑入口。
+> - 后端：`native_watchlist.rs` 新增 `set_board(codes, boards, mode, bkdir)`——对齐原版 `board=List[str]` 语义，mode=add（追加去重）/remove（移出）/replace（替换给定集合，传空即清空）；仅改已存在自选股（不存在的代码跳过，避免误加自选）；复用 `write_items` 的 indent=1 + 写前备份 + mifav 触发。`run_watchlist` 注册 `board` 命令。`main.rs` 新增 `POST /api/watchlist/board`（`wl_board_handler`，write_guard + 代码/目录名白名单校验）。
+> - 前端：`WatchlistTierView` 持仓列改为可点击按钮（☆设持仓 / ✅持仓，复用 `/api/watchlist/hold`）；表格下方新增「修改子目录到选中」区——目录名（多个用 、 分隔）+ 模式下拉（加入/移出/设为唯一）+ 应用按钮，复用 `/api/watchlist/board`。CSS 增 `.chip.held`/`.board-edit`。
+> - 自测：`native_watchlist::tests::set_board_matches_original_semantics` 隔离临时 watchlist，验证 add 追加去重 / remove 移出 / replace 替换 / replace 空清空 / 缺失代码跳过 / 非法目录名（含逗号）拒绝，全绿；为消除与 `native_tdx` 测试的环境变量竞争，crate 根加 `#[cfg(test)] TEST_ENV_LOCK` 串行锁。`cargo check -p mystery-web --target wasm32` 通过；`cargo test --workspace` 全绿（server 40 项）。
+> - 产物：`/workspace/W253_自选股持仓设置与子目录修改_自测交付.md`。
 
 > **W252（2026-12-01）· 个股分析整合（完整8区实时 + 加自选 + 消除"必须全量扫描"依赖）**：
 > - 背景：用户反馈四问题——①个股分析内容不全面（仅 `/api/analysis` 3 块）②不支持加自选 ③完整明细必须跑全量扫描（走 `latest_payload` 快照）④个股完整明细与个股分析两页分离。

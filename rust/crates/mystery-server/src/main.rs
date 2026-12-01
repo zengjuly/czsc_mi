@@ -31,6 +31,10 @@ mod native_watch_check;
 mod native_report;
 mod native_accum;
 
+/// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use data::SqlClient;
 
 #[derive(Clone)]
@@ -232,6 +236,8 @@ async fn main() {
         .route("/api/watchlist/sync-boards", post(wl_sync_boards_handler))
         .route("/api/watchlist/refresh-board-names", post(wl_refresh_boards_handler))
         .route("/api/watchlist/hold", post(wl_hold_handler))
+        // W253：批量修改自选股子目录（board add/remove/replace）
+        .route("/api/watchlist/board", post(wl_board_handler))
         .route("/api/watchlist/add", post(wl_add_handler))
         .route("/api/watchlist/remove", post(wl_remove_handler))
         // W220：观测条件规则 CRUD（读走 /api/watch/rules|detail；写受 write_guard 保护）
@@ -2061,6 +2067,32 @@ async fn wl_hold_handler(
     let v = tokio::task::spawn_blocking(move || {
         run_watchlist_script(&st, &["hold", &codes_json, onoff, &bk])
     }).await.map_err(|e| { eprintln!("[wl/hold join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlBoardReq { codes: Vec<String>, boards: Vec<String>, mode: String }
+
+/// W253 写：批量修改自选股子目录（board），写前备份。mode=add/remove/replace。
+async fn wl_board_handler(
+    State(st): State<AppState>, Json(req): Json<WlBoardReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.codes.len() > 2000 || req.codes.iter().any(|c| c.len() > 20 || c.contains('\n')) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if req.boards.len() > 100 || req.boards.iter().any(|b| b.len() > 64 || b.contains('\n')) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let codes_json = serde_json::to_string(&req.codes).unwrap_or_else(|_| "[]".to_string());
+    let boards_json = serde_json::to_string(&req.boards).unwrap_or_else(|_| "[]".to_string());
+    let mode = if matches!(req.mode.as_str(), "add" | "remove" | "replace") {
+        req.mode.clone()
+    } else { "add".to_string() };
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || {
+        run_watchlist_script(&st, &["board", &codes_json, &boards_json, &mode, &bk])
+    }).await.map_err(|e| { eprintln!("[wl/board join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
 

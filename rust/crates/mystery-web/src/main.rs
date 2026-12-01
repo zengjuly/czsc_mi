@@ -2500,6 +2500,9 @@ fn WatchlistTierView() -> impl IntoView {
     let (filter, set_filter) = signal(String::from("all"));
     // W226：自选股子目录（board）筛选
     let (board_filter, set_board_filter) = signal(String::from("all"));
+    // W253：子目录编辑表单（目录名 + 模式 add/remove/replace）
+    let (board_name, set_board_name) = signal(String::new());
+    let (board_mode, set_board_mode) = signal(String::from("add"));
     let (busy, set_busy) = signal(false);
 
     let reload = {
@@ -2539,6 +2542,55 @@ fn WatchlistTierView() -> impl IntoView {
                 Err(e) => set_msg.set(Some((false, format!("设置失败：{}", e)))),
             }
             reload();
+        });
+    };
+
+    // W253：切换单只持仓（复用 /api/watchlist/hold）
+    let on_toggle_hold = move |code: String, held: bool| {
+        let r = reload.clone();
+        set_busy.set(true);
+        set_msg.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"codes": vec![code], "held": !held});
+            match fetch_post("/api/watchlist/hold", &body).await {
+                Ok(_) => set_msg.set(Some((true, if held { "已取消持仓".into() } else { "已设为持仓".into() }))),
+                Err(e) => set_msg.set(Some((false, format!("持仓设置失败：{}", e)))),
+            }
+            set_busy.set(false);
+            r();
+        });
+    };
+
+    // W253：应用子目录到选中股票（复用 /api/watchlist/board）
+    let on_apply_board = move |_| {
+        let codes = sel.get();
+        if codes.is_empty() {
+            set_msg.set(Some((false, "请先勾选股票".into())));
+            return;
+        }
+        let raw = board_name.get();
+        let mode = board_mode.get();
+        let boards: Vec<String> = raw.split(|c: char| c == '、' || c == ',' || c == '，' || c == '|')
+            .map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if mode == "add" && boards.is_empty() {
+            set_msg.set(Some((false, "请输入目录名".into())));
+            return;
+        }
+        set_busy.set(true);
+        set_msg.set(None);
+        let r = reload.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"codes": codes, "boards": boards, "mode": mode});
+            match fetch_post("/api/watchlist/board", &body).await {
+                Ok(v) => {
+                    let n = v.get("data").and_then(|d| d.get("changed")).and_then(|x| x.as_u64()).unwrap_or(0);
+                    set_msg.set(Some((true, format!("已更新 {} 只股票的子目录", n))));
+                }
+                Err(e) => set_msg.set(Some((false, format!("子目录设置失败：{}", e)))),
+            }
+            set_busy.set(false);
+            set_sel.set(Vec::new());
+            r();
         });
     };
 
@@ -2599,7 +2651,12 @@ fn WatchlistTierView() -> impl IntoView {
                         let code = jstr(&x, "symbol");
                         let code2 = code.clone();
                         let code3 = code.clone();
+                        let code4 = code.clone();
                         let tv = jstr(&x, "tier");
+                        let held = jbool(&x, "held");
+                        let held_cls = if held { "chip held" } else { "chip" };
+                        let held_txt = if held { "✅ 持仓" } else { "☆ 设持仓" };
+                        let tog = on_toggle_hold.clone();
                         view! { <tr>
                             <td><input type="checkbox" prop:checked=move || sel.get().contains(&code3)
                                 on:change=move |_| toggle_sel(code2.clone()) /></td>
@@ -2607,7 +2664,7 @@ fn WatchlistTierView() -> impl IntoView {
                             <td>{jstr(&x, "name")}</td>
                             <td>{jstr(&x, "source")}</td>
                             <td>{board_text(&x)}</td>
-                            <td>{if jbool(&x, "held") { "✅" } else { "—" }}</td>
+                            <td><button class=held_cls title="点击切换持仓" on:click=move |_| tog(code4.clone(), held)>{held_txt}</button></td>
                             <td>{jf64(&x, "priority") as i64}</td>
                             <td><span class="tier-badge">{tv}</span></td>
                         </tr> }
@@ -2625,7 +2682,18 @@ fn WatchlistTierView() -> impl IntoView {
                 </select>
                 <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
             </div>
-            <p class="muted">"⚠️ 持仓股恒为最高挡（held），级别字段仅记录；设置经原版 CLI 执行，与原版通知分组完全一致。"</p>
+            <div class="cron-add board-edit">
+                <label>"修改子目录到选中 "</label>
+                <input type="text" placeholder="目录名，多个用、分隔" prop:value=move || board_name.get()
+                    on:input=move |ev| set_board_name.set(event_target_value(&ev)) />
+                <select on:change=move |ev| set_board_mode.set(event_target_value(&ev))>
+                    <option value="add" selected>"加入目录（保留其它）"</option>
+                    <option value="remove">"移出目录"</option>
+                    <option value="replace">"设为唯一目录（替换）"</option>
+                </select>
+                <button class="primary" on:click=on_apply_board disabled=move || busy.get()>"应用子目录"</button>
+            </div>
+            <p class="muted">"⚠️ 持仓股恒为最高挡（held），级别字段仅记录；设置经原版 CLI 执行，与原版通知分组完全一致。子目录为通达信自选板块归属，可直接编辑，无需重跑扫描。"</p>
         </section>
     }
 }

@@ -519,6 +519,7 @@ mod tests {
     /// 单测试函数内串行设 env，避免与其它读 env 的逻辑并发（其它测试不读 env）。
     #[test]
     fn sync_and_refresh_closed_loop() {
+        let _guard = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = std::env::temp_dir().join("w240_tdx_closedloop");
         let _ = std::fs::remove_dir_all(&base);
         let bn = base.join("blocknew");
