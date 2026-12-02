@@ -1048,7 +1048,7 @@ fn ScanDetailView() -> impl IntoView {
             // Excel 下载（匹配该 job 的落盘报告）
             {move || {
                 let jid = job_id.get();
-                let matched: Vec<Value> = reports.get().into_iter().filter(|r| jf64(r, "job_id") as i64 == jid).collect();
+                let matched: Vec<Value> = match_report_links(&reports.get(), jid);
                 if matched.is_empty() { return view! { <span></span> }.into_any(); }
                 view! { <div class="filter-bar">
                     <strong>"Excel 报告："</strong>
@@ -1309,9 +1309,7 @@ fn TaskPanel() -> impl IntoView {
                     let job_id = jf64(&t, "job_id") as i64; // 0 = 尚无关联 job
                     let jid_detail = job_id;
                     // 按 job_id 匹配落盘 Excel 报告
-                    let links: Vec<Value> = reports.get().into_iter()
-                        .filter(|r| jf64(r, "job_id") as i64 == job_id && job_id > 0)
-                        .collect();
+                    let links: Vec<Value> = match_report_links(&reports.get(), job_id);
                     let excel_cell = if links.is_empty() {
                         view! { <span class="muted">"—"</span> }.into_any()
                     } else {
@@ -1352,8 +1350,7 @@ fn TaskPanel() -> impl IntoView {
                     let id = jf64(&j, "id") as i64;
                     let jid2 = id;
                     // 匹配该 job 的落盘报告（Excel 4 sheet / MACD 明细）
-                    let links: Vec<Value> = reports.get().into_iter()
-                        .filter(|r| jf64(r, "job_id") as i64 == id).collect();
+                    let links: Vec<Value> = match_report_links(&reports.get(), id);
                     let excel_cell = if links.is_empty() {
                         view! { <span class="muted">"—"</span> }.into_any()
                     } else {
@@ -4522,6 +4519,19 @@ fn jbool(v: &Value, k: &str) -> bool {
 }
 fn arr_of(v: &Value, k: &str) -> Vec<Value> {
     v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+
+/// W265：按 job_id 匹配下载报告。优先 job 专属报告（扫描报告_job{id}_*.xlsx）；
+/// 无专属报告时回退到后端返回的最新正式日报（fallback=true，含行业板块 sheet）。
+/// 对齐 Python W162 `_daily_report_path()`：台账/详情任何 job 都能拿到含板块分析的 Excel。
+fn match_report_links(reports: &[Value], job_id: i64) -> Vec<Value> {
+    let exact: Vec<Value> = reports.iter()
+        .filter(|r| jf64(r, "job_id") as i64 == job_id && job_id > 0)
+        .cloned().collect();
+    if !exact.is_empty() { return exact; }
+    reports.iter()
+        .filter(|r| r.get("fallback").and_then(|x| x.as_bool()).unwrap_or(false))
+        .cloned().collect()
 }
 // W226：board 字段（数组或字符串）统一为逗号分隔文本，用于子目录展示与筛选。
 fn board_text(v: &Value) -> String {

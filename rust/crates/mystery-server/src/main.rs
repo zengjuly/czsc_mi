@@ -618,8 +618,11 @@ async fn sector_strength_tdx_handler(State(st): State<AppState>) -> Result<Json<
 /// P0-3：列出生产 output 目录的扫描报告 Excel（复用 Python 生成的 4-sheet/65+ 列文件）。
 /// 返回 {items:[{name, job_id, date, size_kb, url}], n}；url 指向 nginx /reports/ 静态直链。
 async fn scan_reports_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
-    let out_dir = std::path::Path::new("/home/ubuntu/stock/output");
+    let out_dir_str = std::env::var("MYSTERY_OUTPUT_DIR")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/output".into());
+    let out_dir = std::path::Path::new(&out_dir_str);
     let mut items: Vec<Value> = Vec::new();
+    let mut has_job_report = false;
     if let Ok(rd) = std::fs::read_dir(out_dir) {
         for ent in rd.flatten() {
             let name = ent.file_name().to_string_lossy().to_string();
@@ -632,6 +635,34 @@ async fn scan_reports_handler(State(st): State<AppState>) -> Result<Json<Value>,
             let url = format!("/reports/{}", pct_encode(&name));
             items.push(json!({"name": name, "job_id": job_id, "date": date_part,
                               "size_kb": size_kb, "url": url}));
+            has_job_report = true;
+        }
+    }
+    // W265：对齐 Python W162 `_daily_report_path()` —— 生产 cron 日报落盘用
+    // 「每日股票分析报告_YYYYMMDD.xlsx」（不含 job_id），并无 job 专属报告。
+    // 台账/详情页按 job_id 匹配不到时，返回最新一份正式日报作为通用 Excel，
+    // 前端据此渲染下载链接，避免「Excel 报告中没有板块分析」。
+    if !has_job_report {
+        let mut daily: Vec<_> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(out_dir) {
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if name.starts_with("每日股票分析报告_") && name.ends_with(".xlsx")
+                    && !name.contains("回放") {
+                    daily.push(ent);
+                }
+            }
+        }
+        if let Some(ent) = daily.into_iter().max_by_key(|e| {
+            e.metadata().ok().and_then(|m| m.modified().ok())
+        }) {
+            let name = ent.file_name().to_string_lossy().to_string();
+            let date_part = name.trim_start_matches("每日股票分析报告_")
+                .trim_end_matches(".xlsx").to_string();
+            let size_kb = ent.metadata().map(|m| m.len() / 1024).unwrap_or(0);
+            let url = format!("/reports/{}", pct_encode(&name));
+            items.push(json!({"name": name, "job_id": 0, "date": date_part,
+                              "size_kb": size_kb, "url": url, "fallback": true}));
         }
     }
     items.sort_by(|a, b| b.get("date").and_then(|v| v.as_str()).cmp(&a.get("date").and_then(|v| v.as_str())));
