@@ -7,5 +7,272 @@
     <link data-trunk rel="css" href="style.css" />
     <link data-trunk rel="rust" data-wasm-opt="0" />
   </head>
-  <body></body>
+  <body>
+    <!-- 通用表格表头增强：排序 / 筛选 / 统计。纯客户端，覆盖所有 table.grid（含动态渲染），
+         与已有 Rust 原生排序的扫描表（th-sort）共存：此类表只补统计行，不重复注入排序/筛选。 -->
+    <script>
+    (function () {
+      'use strict';
+      if (window.__czscTableEnhance) return;
+      window.__czscTableEnhance = true;
+
+      var STATE = new WeakMap();
+      var selfTimer = null;
+
+      function markSelf() {
+        clearTimeout(selfTimer);
+        selfTimer = setTimeout(function () {}, 0);
+      }
+      function st(t) {
+        var s = STATE.get(t);
+        if (!s) { s = { col: -1, dir: 1, filters: {}, statMode: {} }; STATE.set(t, s); }
+        return s;
+      }
+      function body(t) { return t.tBodies && t.tBodies[0]; }
+      function dataRows(t) {
+        var b = body(t); if (!b) return [];
+        return Array.prototype.slice.call(b.rows).filter(function (r) { return r.querySelector('td'); });
+      }
+      function headerCells(t) {
+        var b = body(t); if (!b || !b.rows.length) return [];
+        return Array.prototype.slice.call(b.rows[0].cells).filter(function (c) { return c.tagName === 'TH'; });
+      }
+      function cellText(c) { return (c ? c.textContent : '').trim(); }
+      function num(s) {
+        if (s === '' || s == null) return null;
+        var m = String(s).replace(/[,%↑↓\s]/g, '');
+        var found = m.match(/-?\d+(?:\.\d+)?/);
+        if (!found) return null;
+        var v = parseFloat(found[0]);
+        return isFinite(v) ? v : null;
+      }
+      function numericCol(ths, idx, rows) {
+        // 标识类列（代码/名称/状态/日期…）即使内容是数字也按文本统计，不做求和
+        var label = ths[idx] ? cellText(ths[idx]) : '';
+        if (/(代码|编号|编码|名称|代码|状态|日期|时间|类型|建议|方向|周期|键|来源|备注|逻辑|理由|标的|键名|code|name|date|time|type|status|key)/i.test(label)) return false;
+        var hit = 0, total = 0;
+        for (var i = 0; i < rows.length; i++) {
+          var txt = cellText(rows[i].cells[idx]);
+          if (txt === '' || txt === '-') continue;
+          total++; if (num(txt) !== null) hit++;
+        }
+        return total > 0 && hit / total >= 0.8;
+      }
+      function fmt(v) {
+        if (!isFinite(v)) return '—';
+        return String(Math.round(v * 100) / 100);
+      }
+      function compare(a, b, idx, numeric) {
+        var ta = cellText(a.cells[idx]), tb = cellText(b.cells[idx]);
+        var ea = ta === '' || ta === '-', eb = tb === '' || tb === '-';
+        if (ea && eb) return 0; if (ea) return 1; if (eb) return -1;
+        if (numeric) {
+          var na = num(ta), nb = num(tb);
+          if (na === null && nb === null) return ta.localeCompare(tb, 'zh');
+          if (na === null) return 1; if (nb === null) return -1;
+          return na - nb;
+        }
+        return ta.localeCompare(tb, 'zh');
+      }
+      function applySort(t) {
+        var s = st(t), rows = dataRows(t), ths = headerCells(t);
+        if (s.col < 0 || s.col >= ths.length) return;
+        var numeric = numericCol(ths, s.col, rows);
+        var ordered = rows.map(function (r, i) { return { r: r, i: i }; });
+        ordered.sort(function (x, y) {
+          var c = compare(x.r, y.r, s.col, numeric);
+          return c !== 0 ? c * s.dir : x.i - y.i;
+        });
+        var need = false;
+        for (var i = 0; i < ordered.length; i++) { if (rows[i] !== ordered[i].r) { need = true; break; } }
+        if (need) {
+          var b = body(t);
+          markSelf();
+          ordered.forEach(function (x) { b.appendChild(x.r); });
+        }
+        ths.forEach(function (th, i) {
+          var mark = th.querySelector('.te-sort-mark');
+          if (mark) mark.textContent = (i === s.col) ? (s.dir > 0 ? '▲' : '▼') : '';
+          th.classList.toggle('te-sorted', i === s.col);
+        });
+      }
+      function applyFilter(t) {
+        var s = st(t), rows = dataRows(t), ths = headerCells(t);
+        rows.forEach(function (r) {
+          var show = true;
+          for (var ci in s.filters) {
+            var f = s.filters[ci]; if (!f || !f.value) continue;
+            var txt = cellText(r.cells[ci]);
+            if (f.mode === 'exact' ? txt !== f.value : txt.toLowerCase().indexOf(f.value.toLowerCase()) < 0) {
+              show = false; break;
+            }
+          }
+          r.style.display = show ? '' : 'none';
+        });
+        ths.forEach(function (th, i) { th.classList.toggle('te-filtered', !!(s.filters[i] && s.filters[i].value)); });
+      }
+      function applyStats(t) {
+        var s = st(t), rows = dataRows(t), ths = headerCells(t);
+        if (!ths.length) return;
+        var foot = t.tFoot; if (!foot) { foot = t.createTFoot(); markSelf(); }
+        var fr = foot.rows[0] || foot.insertRow(0);
+        fr.className = 'te-stat-row';
+        ths.forEach(function (th, i) {
+          var td = fr.cells[i] || fr.insertCell(i);
+          var numeric = numericCol(ths, i, rows);
+          var vals = rows.map(function (r) { return cellText(r.cells[i]); })
+                         .filter(function (x) { return x !== '' && x !== '-'; });
+          var mode = s.statMode[i] || (numeric ? 'sum' : 'count');
+          var label = '';
+          if (numeric) {
+            var nums = vals.map(num).filter(function (v) { return v !== null; });
+            var sum = nums.reduce(function (a, b) { return a + b; }, 0);
+            if (mode === 'sum') label = 'Σ ' + fmt(sum);
+            else if (mode === 'avg') label = 'x̄ ' + fmt(nums.length ? sum / nums.length : 0);
+            else if (mode === 'min') label = 'min ' + fmt(nums.length ? Math.min.apply(null, nums) : 0);
+            else if (mode === 'max') label = 'max ' + fmt(nums.length ? Math.max.apply(null, nums) : 0);
+            else label = 'n ' + nums.length;
+          } else {
+            if (mode === 'unique') {
+              var u = Object.create(null); vals.forEach(function (v) { u[v] = 1; });
+              label = '唯一 ' + Object.keys(u).length;
+            } else label = '非空 ' + vals.length;
+          }
+          if (td.textContent !== label) { td.textContent = label; markSelf(); }
+          td.title = '点击切换统计方式';
+          td.className = 'te-stat';
+          td.setAttribute('data-te-ci', i);
+          td.setAttribute('data-te-num', numeric ? '1' : '0');
+          td.setAttribute('data-te-mode', mode);
+        });
+      }
+      function apply(t) { applyFilter(t); applySort(t); applyStats(t); }
+
+      function enhance(t) {
+        if (!t.classList || !t.classList.contains('grid')) return;
+        var ths = headerCells(t); if (!ths.length) return;
+        var nativeSort = ths.some(function (th) { return th.querySelector('.th-sort'); });
+        t.__teNativeSort = nativeSort;
+        if (!nativeSort) {
+          ths.forEach(function (th, i) {
+            if (!th.querySelector('.te-sort-mark')) {
+              var mk = document.createElement('span'); mk.className = 'te-sort-mark'; th.appendChild(mk);
+              var fb = document.createElement('button');
+              fb.type = 'button'; fb.className = 'te-filter-btn'; fb.textContent = '▾';
+              fb.title = '筛选本列'; fb.setAttribute('data-te-col', i);
+              th.insertBefore(fb, mk);
+            }
+            th.classList.add('te-head');
+          });
+        }
+        t.__teEnhanced = true;
+        apply(t);
+      }
+      function rescan() {
+        var tables = document.querySelectorAll('table.grid');
+        for (var i = 0; i < tables.length; i++) enhance(tables[i]);
+      }
+
+      document.addEventListener('click', function (e) {
+        if (!e.target || !e.target.closest) return;
+        var fb = e.target.closest('.te-filter-btn');
+        if (fb) { e.preventDefault(); e.stopPropagation(); openFilter(fb); return; }
+        var stat = e.target.closest('.te-stat');
+        if (stat) {
+          var t = stat.closest('table.grid'); if (!t) return;
+          var ci = parseInt(stat.getAttribute('data-te-ci'), 10);
+          var numeric = stat.getAttribute('data-te-num') === '1';
+          var s = st(t);
+          var modes = numeric ? ['sum', 'avg', 'min', 'max', 'count'] : ['count', 'unique'];
+          var cur = s.statMode[ci] || stat.getAttribute('data-te-mode') || modes[0];
+          var pos = modes.indexOf(cur);
+          s.statMode[ci] = modes[(pos < 0 ? 0 : pos + 1) % modes.length];
+          applyStats(t); return;
+        }
+        if (e.target.closest('.te-filter-pop')) return;
+        var th = e.target.closest('th.te-head');
+        if (!th) return;
+        var tbl = th.closest('table.grid'); if (!tbl || tbl.__teNativeSort) return;
+        var cells = headerCells(tbl); var idx = cells.indexOf(th); if (idx < 0) return;
+        var ss = st(tbl);
+        if (ss.col === idx) ss.dir = -ss.dir; else { ss.col = idx; ss.dir = 1; }
+        applySort(tbl);
+      });
+
+      function closeFilter() {
+        var old = document.querySelector('.te-filter-pop'); if (old) old.remove();
+      }
+      function openFilter(btn) {
+        closeFilter();
+        var t = btn.closest('table.grid'); if (!t) return;
+        var ci = parseInt(btn.getAttribute('data-te-col'), 10);
+        var ths = headerCells(t), s = st(t);
+        var f = s.filters[ci] || { mode: 'contains', value: '' };
+        var pop = document.createElement('div'); pop.className = 'te-filter-pop';
+        var title = document.createElement('div'); title.className = 'te-filter-title';
+        title.textContent = (ths[ci] ? cellText(ths[ci]) : '列') + ' · 筛选'; pop.appendChild(title);
+        var sel = document.createElement('select');
+        [['contains', '包含'], ['exact', '等于']].forEach(function (p) {
+          var o = document.createElement('option'); o.value = p[0]; o.textContent = p[1];
+          if (p[0] === f.mode) o.selected = true; sel.appendChild(o);
+        });
+        pop.appendChild(sel);
+        var inp = document.createElement('input'); inp.type = 'text'; inp.value = f.value;
+        inp.placeholder = '输入筛选值…';
+        var dl = document.createElement('datalist'); dl.id = 'te-dl-' + ci + '-' + Date.now();
+        var uniq = Object.create(null);
+        dataRows(t).forEach(function (r) { var v = cellText(r.cells[ci]); if (v && v !== '-') uniq[v] = 1; });
+        Object.keys(uniq).slice(0, 60).forEach(function (v) {
+          var o = document.createElement('option'); o.value = v; dl.appendChild(o);
+        });
+        inp.setAttribute('list', dl.id); pop.appendChild(inp); pop.appendChild(dl);
+        var act = document.createElement('div'); act.className = 'te-filter-actions';
+        var clear = document.createElement('button'); clear.textContent = '清除本列';
+        var all = document.createElement('button'); all.textContent = '清除全部';
+        var shut = document.createElement('button'); shut.textContent = '关闭';
+        act.appendChild(clear); act.appendChild(all); act.appendChild(shut); pop.appendChild(act);
+        document.body.appendChild(pop);
+        var rect = btn.getBoundingClientRect();
+        pop.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - 250)) + 'px';
+        pop.style.top = (rect.bottom + 4) + 'px';
+        inp.addEventListener('input', function () {
+          f.value = inp.value.trim(); s.filters[ci] = f; applyFilter(t);
+        });
+        sel.addEventListener('change', function () {
+          f.mode = sel.value; s.filters[ci] = f; applyFilter(t);
+        });
+        clear.addEventListener('click', function () { delete s.filters[ci]; applyFilter(t); closeFilter(); });
+        all.addEventListener('click', function () { s.filters = {}; applyFilter(t); closeFilter(); });
+        shut.addEventListener('click', closeFilter);
+        inp.focus();
+      }
+      document.addEventListener('click', function (e) {
+        if (!e.target.closest || !e.target.closest('.te-filter-pop, .te-filter-btn')) closeFilter();
+      });
+
+      var mo = new MutationObserver(function (muts) {
+        var need = false;
+        for (var i = 0; i < muts.length; i++) {
+          if (muts[i].type === 'childList' && muts[i].addedNodes.length) { need = true; break; }
+        }
+        if (!need) return;
+        var tables = document.querySelectorAll('table.grid');
+        var missing = false;
+        for (var j = 0; j < tables.length; j++) {
+          var t = tables[j];
+          if (t.__teEnhanced) continue;
+          var b = body(t);
+          if (b && b.rows.length) { missing = true; break; }
+        }
+        if (!missing) return;
+        clearTimeout(window.__teTimer);
+        window.__teTimer = setTimeout(rescan, 120);
+      });
+      try { mo.observe(document.body, { childList: true, subtree: true }); } catch (err) {}
+      window.addEventListener('load', rescan);
+      setTimeout(rescan, 300);
+      setTimeout(rescan, 1200);
+    })();
+    </script>
+  </body>
 </html>
