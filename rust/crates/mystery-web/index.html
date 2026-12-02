@@ -97,11 +97,12 @@
         var need = false;
         for (var i = 0; i < ordered.length; i++) { if (rows[i] !== ordered[i].r) { need = true; break; } }
         if (need) {
-          // 无 tbody 时 tr 直接挂在 table 下：append 到 table 会把行移到末尾，
-          // 但表头 tr 无 td、统计行在 tFoot（不在 t.rows 顺序里），故仍安全。
+          // 无 tbody 时 tr 直接挂在 table 下；tFoot 也是 table 子节点，
+          // 直接 append 会把数据行移到统计行之后 → 必须插到 tFoot 之前。
           var parent = ordered[0].r.parentNode || t;
+          var anchor = (parent === t && t.tFoot) ? t.tFoot : null;
           markSelf();
-          ordered.forEach(function (x) { parent.appendChild(x.r); });
+          ordered.forEach(function (x) { parent.insertBefore(x.r, anchor); });
         }
         ths.forEach(function (th, i) {
           var mark = th.querySelector('.te-sort-mark');
@@ -179,6 +180,7 @@
           });
         }
         t.__teEnhanced = true;
+        t.__teRowCount = dataRows(t).length;
         apply(t);
       }
       function rescan() {
@@ -270,15 +272,28 @@
         }
         if (!need) return;
         var tables = document.querySelectorAll('table.grid');
-        var missing = false;
+        var missing = false, statsDirty = false;
         for (var j = 0; j < tables.length; j++) {
           var t = tables[j];
-          if (t.__teEnhanced) continue;
-          if (headerCells(t).length) { missing = true; break; }
+          if (!t.__teEnhanced) {
+            if (headerCells(t).length) { missing = true; break; }
+          } else {
+            // 已增强表：数据行数量变化（Leptos 异步填充）→ 重算统计行
+            var n = dataRows(t).length;
+            if (t.__teRowCount !== n) { t.__teRowCount = n; statsDirty = true; }
+          }
         }
-        if (!missing) return;
-        clearTimeout(window.__teTimer);
-        window.__teTimer = setTimeout(rescan, 120);
+        if (missing) {
+          clearTimeout(window.__teTimer);
+          window.__teTimer = setTimeout(rescan, 120);
+        } else if (statsDirty) {
+          clearTimeout(window.__teStatsTimer);
+          window.__teStatsTimer = setTimeout(function () {
+            for (var k = 0; k < tables.length; k++) {
+              if (tables[k].__teEnhanced) applyStats(tables[k]);
+            }
+          }, 120);
+        }
       });
       try { mo.observe(document.body, { childList: true, subtree: true }); } catch (err) {}
       window.addEventListener('load', rescan);
