@@ -28,14 +28,25 @@
         if (!s) { s = { col: -1, dir: 1, filters: {}, statMode: {} }; STATE.set(t, s); }
         return s;
       }
-      function body(t) { return t.tBodies && t.tBodies[0]; }
+      // Leptos 渲染的 <tr> 可能直接挂在 <table> 下（浏览器不生成 tbody），
+      // 故统一用 table.rows 遍历，兼容有无 tbody 两种情况。
+      function inFoot(t, r) { return !!(t.tFoot && r.parentNode === t.tFoot); }
       function dataRows(t) {
-        var b = body(t); if (!b) return [];
-        return Array.prototype.slice.call(b.rows).filter(function (r) { return r.querySelector('td'); });
+        var out = [], rows = t.rows || [];
+        for (var i = 0; i < rows.length; i++) {
+          var r = rows[i];
+          if (!inFoot(t, r) && r.querySelector('td')) out.push(r);
+        }
+        return out;
       }
       function headerCells(t) {
-        var b = body(t); if (!b || !b.rows.length) return [];
-        return Array.prototype.slice.call(b.rows[0].cells).filter(function (c) { return c.tagName === 'TH'; });
+        var rows = t.rows || [];
+        for (var i = 0; i < rows.length; i++) {
+          if (inFoot(t, rows[i])) continue;
+          var ths = rows[i].querySelectorAll('th');
+          if (ths.length) return Array.prototype.slice.call(ths);
+        }
+        return [];
       }
       function cellText(c) { return (c ? c.textContent : '').trim(); }
       function num(s) {
@@ -86,9 +97,11 @@
         var need = false;
         for (var i = 0; i < ordered.length; i++) { if (rows[i] !== ordered[i].r) { need = true; break; } }
         if (need) {
-          var b = body(t);
+          // 无 tbody 时 tr 直接挂在 table 下：append 到 table 会把行移到末尾，
+          // 但表头 tr 无 td、统计行在 tFoot（不在 t.rows 顺序里），故仍安全。
+          var parent = ordered[0].r.parentNode || t;
           markSelf();
-          ordered.forEach(function (x) { b.appendChild(x.r); });
+          ordered.forEach(function (x) { parent.appendChild(x.r); });
         }
         ths.forEach(function (th, i) {
           var mark = th.querySelector('.te-sort-mark');
@@ -261,8 +274,7 @@
         for (var j = 0; j < tables.length; j++) {
           var t = tables[j];
           if (t.__teEnhanced) continue;
-          var b = body(t);
-          if (b && b.rows.length) { missing = true; break; }
+          if (headerCells(t).length) { missing = true; break; }
         }
         if (!missing) return;
         clearTimeout(window.__teTimer);
