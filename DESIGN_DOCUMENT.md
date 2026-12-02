@@ -697,7 +697,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W262）（53 份）
+## 十三、全栈 Rust 重构（W195–W262b）（54 份）
+
+> **W262b（2026-12-02）· 板块强度表切换通达信标准行业（去掉 ths 同花顺）**：
+> - 触发：用户「板块强度表……怎么还有 ths 的板块」——生产强度表 709 行全是 ths_(389)+.TI(320) 同花顺口径，与 W260/W262 方向冲突。W262 只验证行情可行、未落地改表。
+> - **改动**：①数据同步 `sync_industry_kline.py` 从 tdx-api 取 34 个二级行业 880 指数日K（100根），以 `tdx_880xxx`+`source_type=tdx_api` 落 `sector_kline`（34/34 成功/3400 行，零 schema 变更）；②后端 `data.rs` 新增 `industry_kline_recent()`、`sector_kline_code()` 识别 tdx_ 前缀；新增 `/api/sector/strength/tdx`（复用 `industry_score` 同口径，source=tdx_api:880，原 ths 接口保留）；③前端强度表改调新接口、标题改通达信标准行业、增「最新点位」列。
+> - **验证**：本地 cargo check server/web wasm 通过、48 测试全绿；O3 aarch64 cargo build + trunk build EXIT=0（新 wasm `53f0e1e3`）；server 重启 PID 416086→436300 继承 12 env、health 200；新接口 n=34 且 **ths_ 前缀=0**、钻取 bars 正常；无头浏览器 has_ths_text=False、34 行、JS 错误 0。截图 `W262_板块强度表生产验证.png`。
+> - **边界**：仅切「板块强度表」一处，`/api/sectors` 板块清单/板块分析/扫描报告仍走 ths（彻底屏蔽待后续分批）；三级 76 行业未纳入；同步脚本未接 cron。
+> - **提交**：本地 `fdcf71a` → O3 `71821e1`（tree `e940fe55` 一致）；交付 `W262b_板块强度表切换通达信标准行业_自测交付.md`。
 
 > **W262（2026-12-02）· 行业板块行情获取验证（tdx_local 分类 → tdx_api 行情闭环）**：
 > - 触发：用户「这些都是自选的，不是标准的」「能获取到行业板块的行情吗？」——澄清 W261 的 57 个 blocknew 是自选组，改查**标准行业板块**行情。
