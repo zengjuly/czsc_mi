@@ -2245,8 +2245,8 @@ fn WatchRulesView() -> impl IntoView {
                         <div class="wr-cond-head">
                             <strong>"条件（最多 8 条，按 " {move || f_logic.get()} " 组合）"</strong>
                             <button type="button" class="wr-cond-add"
-                                disabled=move || cond_count.get() >= 8
-                                on:click=move |_| { if cond_count.get() < 8 { set_cond_count.set(cond_count.get() + 1); } }>
+                                disabled=move || cond_count.get() == 8
+                                on:click=move |_| { set_cond_count.set((cond_count.get() + 1).min(8)); }>
                                 "➕ 添加条件"
                             </button>
                         </div>
@@ -2266,8 +2266,8 @@ fn WatchRulesView() -> impl IntoView {
                                                 wr_op_label(&f.metric.get(), &f.op.get()))}
                                         </span>
                                         <button type="button" class="wr-cond-del"
-                                            disabled=move || cnt.get() <= 1
-                                            on:click=move |_| { if cnt.get() > 1 { set_cnt.set(cnt.get() - 1); } }>
+                                            disabled=move || cnt.get() == 1
+                                            on:click=move |_| { set_cnt.set((cnt.get() - 1).max(1)); }>
                                             "✕ 删除"
                                         </button>
                                     </div>
