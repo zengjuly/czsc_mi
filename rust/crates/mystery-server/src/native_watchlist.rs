@@ -44,6 +44,12 @@ fn normalize_symbol(s: &str) -> Result<String, String> {
         let e = parts[1].to_ascii_uppercase();
         if matches!(e.as_str(), "SH"|"SZ"|"BJ") { return Ok(format!("{}.{}", parts[0], e)); }
     }
+    // W257：兼容前端详情页/扫描跳转常用的内部格式 sz.000690 / sh.600519。
+    // 旧版只认 000690.SZ / sh600519 / 纯 6 位，前端传 sz.000690 时 400 空 body。
+    if parts.len() == 2 && parts[1].len() == 6 && parts[1].chars().all(|c| c.is_ascii_digit()) {
+        let e = parts[0].to_ascii_uppercase();
+        if matches!(e.as_str(), "SH"|"SZ"|"BJ") { return Ok(format!("{}.{}", parts[1], e)); }
+    }
     // sh600519 / SH600519
     if up.len() == 8 {
         let (p, d) = up.split_at(2);
@@ -605,5 +611,23 @@ mod tests {
         assert!(set_board(&["600519.SH".into()], &["a,b".into()], "add", &bks).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W257：前端详情页/扫描跳转传内部格式 sz.000690，需与 000690.SZ 归一到同一 symbol。
+    #[test]
+    fn normalize_symbol_accepts_exchange_dot_internal_format() {
+        let cases = [
+            ("sz.000690", "000690.SZ"),
+            ("sh.600519", "600519.SH"),
+            ("SZ.000690", "000690.SZ"),
+            ("bj.430047", "430047.BJ"),
+            ("000690.SZ", "000690.SZ"),
+            ("sh600519", "600519.SH"),
+            ("600519", "600519.SH"),
+        ];
+        for (inp, want) in cases {
+            assert_eq!(normalize_symbol(inp).unwrap(), want, "input={}", inp);
+        }
+        assert!(normalize_symbol("abc.000690").is_err());
     }
 }

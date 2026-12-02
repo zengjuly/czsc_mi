@@ -2834,7 +2834,9 @@ fn StockFullView() -> impl IntoView {
     // W252：自选状态检查（当前 symbol 是否已在自选列表）
     let check_watch = {
         move || {
-            let sym = code.get();
+            // W257：code signal 可能是内部格式 sz.000690，与 watchlist 的 000690.SZ 不一致，
+            // 统一经 market_code 规范化，避免已在自选仍显示“加入自选”。
+            let sym = market_code(&code.get());
             if sym.trim().is_empty() { set_in_watch.set(false); return; }
             wasm_bindgen_futures::spawn_local(async move {
                 if let Ok(v) = fetch_json("/api/watchlist/items").await {
@@ -2851,7 +2853,8 @@ fn StockFullView() -> impl IntoView {
     // W252：加入 / 移出自选（复用现有 API）
     let on_toggle_watch = {
         move |_| {
-            let sym = code.get();
+            // W257：统一成 000690.SZ 再写，后端 normalize_symbol 只认该格式。
+            let sym = market_code(&code.get());
             if sym.trim().is_empty() { set_watch_msg.set("请先查询一只股票".into()); return; }
             let adding = !in_watch.get();
             let body = if adding {
@@ -4257,14 +4260,19 @@ async fn fetch_post(url: &str, body: &Value) -> Result<Value, String> {
     let text = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|_| "read text failed".to_string())?)
         .await.map_err(|_| "await text failed".to_string())?
         .as_string().ok_or_else(|| "text to string failed".to_string())?;
-    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // W257：先判 HTTP 状态再解析 JSON。Axum 的 StatusCode 错误响应通常无 body，
+    // 旧逻辑先解析空串会报 "EOF while parsing a value at line 1 column 0"，掩盖真实原因。
     if !resp.ok() {
-        let detail = parsed.get("error").and_then(|x| x.as_str())
-            .or_else(|| parsed.get("message").and_then(|x| x.as_str()))
-            .unwrap_or("");
-        return Err(format!("http {}: {}", resp.status(), detail));
+        let status = resp.status();
+        let detail = serde_json::from_str::<Value>(&text).ok()
+            .and_then(|v| v.get("error").and_then(|x| x.as_str())
+                .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                .map(|s| s.to_string()))
+            .unwrap_or_else(|| text.trim().chars().take(200).collect::<String>());
+        return Err(if detail.is_empty() { format!("http {}", status) }
+            else { format!("http {}: {}", status, detail) });
     }
-    Ok(parsed)
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
 }
 
 /// 把库内代码 sh.600519 转成展示/业务常用代码 600519.SH。
