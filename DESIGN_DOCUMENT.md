@@ -691,7 +691,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W257）（47 份）
+## 十三、全栈 Rust 重构（W195–W257b）（48 份）
+
+> **W257b（2026-12-02）· 观测条件编辑改为结构化表单 UI（纯前端）**：
+> - 需求：用户反馈「观测条件没有提供编辑 UI，是文本的」——原条件编辑是 textarea 手写 JSON 数组，无字段提示/校验。
+> - 实现：新增 `WrCondFields`（8 组 Copy 信号数组）+ `wr_ops/wr_build_cond` 等；条件 textarea 改为结构化表单——指标(ma/macd/bias)、级别(daily/weekly/30m/60m)、操作按指标联动（ma=站上/跌破/金叉/死叉、macd=金叉/死叉/零轴上/零轴下、bias=大于/小于）、参数按指标切换（ma 金叉/死叉显示 N/N2、macd 显示 fast/slow/signal、bias 显示 N/阈值%）、理由输入、增删条件行(1–8)、保存前即时校验（字段/范围对齐后端 `wr_encode_payload`），对齐原版 Streamlit `_cond_editor`。标的仍为文本行（带首字母联想），未改。
+> - **关键 bug**：首个部署出现整页搜索失效+按钮 DOM 错位——Leptos `view!` 把属性值里的 `>=`/`<=` 误当标签边界（`disabled=move || cond_count.get() >= 8` 解析成 `disabled="8"` 并把 `on:click=...` 当文本），连带破坏组件模板致「名称/代码/首字母查询」失效。修复：模板内比较改 `==`/`.min()`/`.max()`（本地 `94ba3cc`/O3 `9d9f6d6`）。
+> - 自测：3 个单测全绿（算子映射、字段按指标构建、非法值拒绝）；wasm check 通过；生产浏览器实测——搜索 `000690`/`bxny` 均联想「宝新能源(sz.000690)」且能进详情、按钮 DOM 干净 disabled=false、macd/ma 参数联动正确、增删条件 1→3→2 正确、JS 错误 0；截图 `W257b_结构化编辑器_修复后.png`。
+> - CI/O3：本地 `355bbb6`→`94ba3cc`→O3 `3145545`→`9d9f6d6`（tree 逐次一致）→ push 远端 main `515f7a0..9d9f6d6`；CI run `46813173064`（#50）**completed success**；O3 trunk build EXIT=0，纯静态资源更新 server 无需重启 health 200。
+> - 产物：`/workspace/W257b_观测条件结构化编辑UI_自测交付.md`。
 
 > **W257（2026-12-02）· 个股详情「加入自选」失败修复（代码格式归一 + 错误提示顺序）**：
 > - 现象：宝新能源（000690.SZ）2026-12-01 详情页点「☆ 加入自选」报 `操作失败: EOF while parsing a value at line 1 column 0`。
