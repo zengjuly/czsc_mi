@@ -198,6 +198,10 @@ async fn main() {
         .route("/api/sector/strength/tdx", get(sector_strength_tdx_handler))
         .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
+        // W263：网络板块信息层（injoyai/tdx 经通达信协议直取，非 tdx_local）
+        .route("/api/tdx/sectors", get(tdx_sectors_handler))
+        .route("/api/tdx/sector/stocks", get(tdx_sector_stocks_handler))
+        .route("/api/tdx/stock/industry", get(tdx_stock_industry_handler))
         .route("/api/sectors", get(sectors_handler))
         .route("/api/sector/search", get(sector_search_handler))
         .route("/api/sector/stats", get(sector_stats_handler))
@@ -758,6 +762,49 @@ async fn sectors_handler(
         }
     }).collect();
     Ok(Json(json!({"ok": true, "n": items.len(), "items": items})))
+}
+
+// ===== W263：网络板块信息层 handlers（injoyai/tdx，非 tdx_local）=====
+#[derive(Debug, Deserialize)]
+struct TdxSectorsQuery { #[serde(default)] kind: String }
+
+async fn tdx_sectors_handler(
+    State(st): State<AppState>, Query(q): Query<TdxSectorsQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let rs = st.sql.tdx_network_sectors(&q.kind).await
+        .map_err(|e| { eprintln!("[tdx/sectors] {}", e); StatusCode::BAD_GATEWAY })?;
+    let items = rs.as_items();
+    Ok(Json(json!({"ok": true, "n": items.len(), "source": "injoyai_tdx", "items": items})))
+}
+
+#[derive(Debug, Deserialize)]
+struct TdxSectorStocksQuery { #[serde(default)] sector: String }
+
+async fn tdx_sector_stocks_handler(
+    State(st): State<AppState>, Query(q): Query<TdxSectorStocksQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    if q.sector.is_empty() {
+        return Ok(Json(json!({"ok": true, "n": 0, "source": "injoyai_tdx", "items": []})));
+    }
+    let rs = st.sql.tdx_network_sector_stocks(&q.sector).await
+        .map_err(|e| { eprintln!("[tdx/sector/stocks] {}", e); StatusCode::BAD_GATEWAY })?;
+    let items = rs.as_items();
+    Ok(Json(json!({"ok": true, "n": items.len(), "source": "injoyai_tdx", "items": items})))
+}
+
+#[derive(Debug, Deserialize)]
+struct TdxStockIndustryQuery { #[serde(default)] code: String }
+
+async fn tdx_stock_industry_handler(
+    State(st): State<AppState>, Query(q): Query<TdxStockIndustryQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let rs = st.sql.tdx_network_stock_industry(&q.code).await
+        .map_err(|e| { eprintln!("[tdx/stock/industry] {}", e); StatusCode::BAD_GATEWAY })?;
+    let items = rs.as_items();
+    Ok(Json(json!({"ok": true, "source": "injoyai_tdx", "data": items.first().cloned().unwrap_or(Value::Null)})))
 }
 
 /// W222：板块拼音首字母检索。原版 Streamlit selectbox 用 decorate_option 后缀

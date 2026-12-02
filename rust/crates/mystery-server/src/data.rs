@@ -287,6 +287,67 @@ impl SqlClient {
         ).await
     }
 
+    /// W263：网络板块信息层（injoyai_tdx 来源，非 tdx_local 本地文件）。
+    /// 板块清单：type 2/3=行业、4/5=概念；带成分数，来源标记固定。
+    pub async fn tdx_network_sectors(&self, kind: &str) -> Result<RowSet, String> {
+        let where_kind = match kind {
+            "industry" => "AND m.type IN (2,3)",
+            "concept" => "AND m.type IN (4,5)",
+            _ => "",
+        };
+        // 概念板块：members 表计数；行业板块(m.type 2/3)：按 Ref T码前缀从行业归属表计数
+        self.query(
+            &format!("SELECT m.code AS sector_code, m.name AS sector_name, m.type, m.ref, m.source, \
+             CASE WHEN m.type IN (2,3) AND m.ref LIKE 'T%' THEN \
+               (SELECT count(*) FROM tdx_stock_industry i WHERE i.source=m.source AND i.tdx_hy LIKE m.ref || '%') \
+             ELSE \
+               (SELECT count(*) FROM tdx_sector_members s WHERE s.sector_code=m.code AND s.source=m.source) \
+             END AS n_stocks \
+             FROM tdx_sector_meta m WHERE m.source='injoyai_tdx' {} ORDER BY m.type, m.code", where_kind),
+            vec![],
+        ).await
+    }
+
+    /// W263：网络板块成分股（880 指数码 -> 成分）。
+    pub async fn tdx_network_sector_stocks(&self, sector: &str) -> Result<RowSet, String> {
+        // 先取板块元信息(type + Ref)，行业板块 type2/3 的 Ref=T码
+        let meta = self.query(
+            "SELECT type, ref FROM tdx_sector_meta WHERE code=? AND source='injoyai_tdx'",
+            vec![serde_json::json!(sector)],
+        ).await?;
+        let first = meta.as_items().first().cloned().unwrap_or(serde_json::Value::Null);
+        let typ = first.get("type").and_then(|v| v.as_i64()).unwrap_or(0);
+        let ref_code = first.get("ref").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+        // 概念/指数板块：members 表有成分
+        let by_members = self.query(
+            "SELECT s.stock_code, i.tdx_hy, i.sw_hy FROM tdx_sector_members s \
+             LEFT JOIN tdx_stock_industry i ON i.code=s.stock_code AND i.source=s.source \
+             WHERE s.sector_code=? AND s.source='injoyai_tdx' ORDER BY s.stock_code",
+            vec![serde_json::json!(sector)],
+        ).await?;
+        if by_members.as_items().len() > 0 || (typ != 2 && typ != 3) {
+            return Ok(by_members);
+        }
+        // 行业板块：按 T码前缀(如 T0101)从行业归属反查（煤炭 880301/T0101 = 32 只）
+        if ref_code.starts_with('T') {
+            return self.query(
+                "SELECT code AS stock_code, tdx_hy, sw_hy FROM tdx_stock_industry \
+                 WHERE source='injoyai_tdx' AND tdx_hy LIKE ? ORDER BY code",
+                vec![serde_json::json!(format!("{}%", ref_code))],
+            ).await;
+        }
+        Ok(by_members)
+    }
+
+    /// W263：网络行业归属（个股 6 位码 -> 通达信 T码/申万 X码）。
+    pub async fn tdx_network_stock_industry(&self, code: &str) -> Result<RowSet, String> {
+        self.query(
+            "SELECT code, market, tdx_hy, sw_hy, source FROM tdx_stock_industry              WHERE code=? AND source='injoyai_tdx'",
+            vec![serde_json::json!(code)],
+        ).await
+    }
+
     /// P1-b：所有板块最近 65 根 K 线（强度表聚合用，一次查询避免 N+1）。
     pub async fn sector_kline_recent(&self) -> Result<RowSet, String> {
         self.query(

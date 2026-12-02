@@ -20,3 +20,11 @@ output/
 .env
 mystery-web.env
 *.local
+
+# W263/W264 部署产物（不入源码库）
+/mystery-server
+/web-dist/
+/web-dist.bak.*/
+/W2*.md
+/W2*.png
+/zz_tdx_*.json

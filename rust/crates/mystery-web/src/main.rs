@@ -3615,6 +3615,12 @@ fn SectorView() -> impl IntoView {
     let (selected, set_selected) = signal::<String>(String::new());
     let (stats, set_stats) = signal::<Value>(Value::Null);
     let (stocks, set_stocks) = signal::<Vec<Value>>(Vec::new());
+    // W263：通达信网络板块信息层（injoyai/tdx，非 tdx_local）
+    let (tdx_net_sectors, set_tdx_net_sectors) = signal::<Vec<Value>>(Vec::new());
+    let (tdx_net_kind, set_tdx_net_kind) = signal(String::from("industry"));
+    let (tdx_net_members, set_tdx_net_members) = signal::<Vec<Value>>(Vec::new());
+    let (tdx_net_pick, set_tdx_net_pick) = signal(String::new());
+
     let (analysis, set_analysis) = signal::<Option<Value>>(None);
     let (err, set_err) = signal::<Option<String>>(None);
     // W222：板块首字母联想（对齐原版 selectbox 的「名称（代码） · PY」）
@@ -3753,9 +3759,64 @@ fn SectorView() -> impl IntoView {
         }
     };
 
-    load_sectors();
+    // W263：加载网络板块清单 + 点选成分股
+    let load_tdx_net = {
+        let kind_sig = tdx_net_kind;
+        move || {
+            let k = kind_sig.get();
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = format!("/api/tdx/sectors?kind={}", urlencode(&k));
+                if let Ok(v) = fetch_json(&url).await {
+                    set_tdx_net_sectors.set(arr_of(&v, "items"));
+                }
+            });
+        }
+    };
+    let pick_tdx_net = move |code: String| {
+        set_tdx_net_pick.set(code.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let url = format!("/api/tdx/sector/stocks?sector={}", urlencode(&code));
+            if let Ok(v) = fetch_json(&url).await {
+                set_tdx_net_members.set(arr_of(&v, "items"));
+            }
+        });
+    };
+    load_tdx_net();
 
     view! {
+        <section class="card">
+            <details open>
+                <summary data-w263="tdx_net_view_marker"><strong>"通达信网络板块（injoyai/tdx 网络直取，非 tdx_local）"</strong></summary>
+                <p class="muted">"来源: 通达信服务器协议 · " {move || tdx_net_sectors.get().len()} " 个板块 · 点击板块看成分股（880 指数码，代码体系不跨用）"</p>
+                <div>
+                    <button on:click=move |_| { set_tdx_net_kind.set("industry".into()); load_tdx_net(); }>"行业板块"</button>
+                    <button on:click=move |_| { set_tdx_net_kind.set("concept".into()); load_tdx_net(); }>"概念板块"</button>
+                </div>
+                <div class="chip-list">
+                    {move || tdx_net_sectors.get().into_iter().map(|x| {
+                        let code = jstr(&x, "sector_code");
+                        let label = format!("{}（{}）· {}只", jstr(&x, "sector_name"), code, jf64(&x, "n_stocks") as i64);
+                        let c = code.clone();
+                        view! { <button class="chip" on:click=move |_| pick_tdx_net(c.clone())>{label}</button> }
+                    }).collect::<Vec<_>>()}
+                </div>
+                {move || if tdx_net_pick.get().is_empty() {
+                    view! { <p class="muted">"点击上方通达信板块查看网络成分股。"</p> }.into_any()
+                } else {
+                    let pick = tdx_net_pick.get();
+                    view! { <div>
+                        <p>"成分股（来源 injoyai_tdx）: " {pick.clone()} " · " {tdx_net_members.get().len()} " 只"</p>
+                        <div class="chip-list">
+                            {tdx_net_members.get().into_iter().map(|m| {
+                                let label = format!("{} {}", jstr(&m, "stock_code"), jstr(&m, "tdx_hy"));
+                                view! { <span class="chip">{label}</span> }
+                            }).collect::<Vec<_>>()}
+                        </div>
+                    </div> }.into_any()
+                }}
+            </details>
+        </section>
+
         <section class="card">
             <h2>"行业板块清单（881/884 行业口径，对齐原版日报「行业板块」）"</h2>
             <button on:click=move |_| load_sectors()>"刷新板块"</button>
