@@ -691,7 +691,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W256）（46 份）
+## 十三、全栈 Rust 重构（W195–W257）（47 份）
+
+> **W257（2026-12-02）· 个股详情「加入自选」失败修复（代码格式归一 + 错误提示顺序）**：
+> - 现象：宝新能源（000690.SZ）2026-12-01 详情页点「☆ 加入自选」报 `操作失败: EOF while parsing a value at line 1 column 0`。
+> - 根因三层：①前端 `code` signal 来自搜索联想/扫描跳转，值为内部格式 `sz.000690`（生产 `/api/search/all?q=sz.000690` 实测返回 `code:"sz.000690"`），未归一就 POST；②后端 `normalize_symbol` 只认 `000690.SZ`/`sh600519`/纯6位，不认 `sz.000690` → `Err` → 400 空 body；③`fetch_post` 先解析 JSON 再判 `resp.ok()`，空 body 触发 serde EOF 误导。附带：`check_watch` 同样未归一，已在自选的股票仍显示「加入自选」（生产 000690.SZ 记录 `source:tdx_local`/`board:["电力-算"]`/`added_at:2026-11-05`）。生产日志铁证：`[wl-native] 无法识别股票代码: sz.000690 args=["add", "sz.000690", ...]`。
+> - 修复：前端 `check_watch` 与 `on_toggle_watch` 统一用 `market_code()`（`sz.000690`→`000690.SZ`）；`fetch_post` 先判 HTTP 状态再解析、空 body 报 `http 400`、非空透传 `error/message`；后端 `normalize_symbol` 新增小写交易所前缀格式分支（`sz.000690`/`sh.600519`/`bj.430047`）。新增单测 7 合法格式 + 1 非法拒绝。
+> - 自测：后端单测 1 passed；wasm check 通过；生产 API `sz.000690`→200 且幂等（`symbol:000690.SZ,total:257`）、`abc.000690`→400；Playwright 走用户原路径（个股分析→输 `sz.000690`→点联想「宝新能源」）验证按钮正确显示「⭐ 已自选·点击移出」，移出/加入闭环均成功、提示正确、EOF 不可见、JS 错误 0；watchlist md5 恢复 `2b1145c5` 零残留、health 200。
+> - CI/O3：本地 `80c52d4`（tree `42a2642`）→ format-patch → O3 `bf6cf4c`（tree 同）→ push 远端 main `43c77f0..bf6cf4c`；O3 aarch64 `cargo build --release -p mystery-server` + `trunk build --release` 均 EXIT=0；server 完整继承 12 项 `MYSTERY_*` env 重启（PID 410437→416086，旧二进制备份 `/tmp/mystery-server-w256-backup`，新 md5 `101a3495…`），health 200；CI run `46785701581`（#49，commit `bf6cf4c`）**completed success**（GitHub API IP 限流，改用 Actions 列表页实时 JSON 解析状态）。
+> - 产物：`/workspace/W257_个股详情加入自选失败修复_自测交付.md`。
 
 > **W256（2026-12-02）· 所有表格表头支持排序 / 筛选 / 统计**：
 > - 需求：用户要求「所有的表格表头都支持排序筛选统计」。排查前端 `mystery-web`（单文件 4291 行、30+ 处 `<table class="grid">`）仅扫描表 1 处有 Rust 排序筛选，其余全为静态表格、无任何表头交互；逐表改造需改 30+ View 且耦合各自响应式信号，易漏。故采用**通用客户端增强**方案。
