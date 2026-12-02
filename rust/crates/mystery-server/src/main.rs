@@ -195,6 +195,7 @@ async fn main() {
         // W231：扫描报告详情的板块分析页（各大指数/行业板块/三振诊断）。
         .route("/api/scan/report-context", get(scan_report_context_handler))
         .route("/api/sector/strength", get(sector_strength_handler))
+        .route("/api/sector/strength/tdx", get(sector_strength_tdx_handler))
         .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         .route("/api/sectors", get(sectors_handler))
@@ -556,6 +557,58 @@ async fn sector_strength_handler(State(st): State<AppState>) -> Result<Json<Valu
     });
     let n = items.len();
     Ok(Json(json!({"ok": true, "n": n, "items": items})))
+}
+
+/// W262：通达信标准行业板块强度表（34 个二级行业，tdx_880xxx / source_type=tdx_api）。
+/// 信息走 tdzs.cfg 映射（同步时写入 sector_name），行情走 tdx_api 容器 880 指数——
+/// 严格符合 W260 铁律：不碰同花顺 ths_/.TI，避免代码碰撞串味。
+/// 复用 mystery_core::sector_strength 的同一套评分口径（对齐原版 industry_score）。
+async fn sector_strength_tdx_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    guard_sql(&st)?;
+    let klines = st.sql.industry_kline_recent().await
+        .map_err(|e| { eprintln!("[sector/strength/tdx kline] {}", e); StatusCode::BAD_GATEWAY })?;
+    use std::collections::HashMap;
+    // code -> (name, closes, amounts)
+    let mut by: HashMap<String, (String, Vec<f64>, Vec<f64>)> = HashMap::new();
+    for item in klines.as_items() {
+        let code = item.get("sector_code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if code.is_empty() { continue; }
+        let name = item.get("sector_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if let Some(c) = item.get("close").and_then(|v| v.as_f64()) {
+            let amt = item.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let e = by.entry(code).or_insert_with(|| (name, Vec::new(), Vec::new()));
+            e.1.push(c);
+            e.2.push(amt);
+        }
+    }
+    let mut items: Vec<Value> = Vec::new();
+    for (code, (name, closes, amounts)) in by.iter() {
+        if name.is_empty() || closes.is_empty() { continue; }
+        let score = mystery_core::sector_strength::industry_score(closes, amounts);
+        let c5 = mystery_core::sector_strength::change_pct(closes, 5);
+        let c10 = mystery_core::sector_strength::change_pct(closes, 10);
+        let c20 = mystery_core::sector_strength::change_pct(closes, 20);
+        // 展示代码用 880xxx（去掉 tdx_ 前缀），符合通达信口径
+        let disp = code.strip_prefix("tdx_").unwrap_or(code);
+        items.push(json!({
+            "板块": name,
+            "代码": format!("tdx_{}", disp),
+            "指数代码": disp,
+            "T码": "",
+            "强度分": score,
+            "近5日%": c5.map(|v| json!(v)).unwrap_or(Value::Null),
+            "近10日%": c10.map(|v| json!(v)).unwrap_or(Value::Null),
+            "近20日%": c20.map(|v| json!(v)).unwrap_or(Value::Null),
+            "最新收盘": closes.last().copied().unwrap_or(0.0),
+        }));
+    }
+    items.sort_by(|a, b| {
+        let sa = a.get("强度分").and_then(|v| v.as_f64());
+        let sb = b.get("强度分").and_then(|v| v.as_f64());
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let n = items.len();
+    Ok(Json(json!({"ok": true, "n": n, "source": "tdx_api:880", "items": items})))
 }
 
 /// P0-3：列出生产 output 目录的扫描报告 Excel（复用 Python 生成的 4-sheet/65+ 列文件）。

@@ -91,7 +91,8 @@ pub fn db_code_of(symbol: &str) -> String {
 /// 板块代码 → sector_kline 存储格式 ths_885863（对齐 Python get_sector_kline）。
 pub fn sector_kline_code(sector_code: &str) -> String {
     let s = sector_code.trim();
-    if s.starts_with("ths_") {
+    // W262：tdx_880xxx 是通达信标准行业指数（source_type=tdx_api），原样保留
+    if s.starts_with("ths_") || s.starts_with("tdx_") {
         s.to_string()
     } else {
         format!("ths_{}", s.split('.').next().unwrap_or(s))
@@ -290,6 +291,20 @@ impl SqlClient {
     pub async fn sector_kline_recent(&self) -> Result<RowSet, String> {
         self.query(
             "SELECT sector_code, trade_date, close, amount FROM sector_kline              WHERE trade_date >= (SELECT DISTINCT trade_date FROM sector_kline              ORDER BY trade_date DESC LIMIT 1 OFFSET 65)              ORDER BY sector_code, trade_date",
+            vec![],
+        ).await
+    }
+
+    /// W262：通达信标准行业板块最近 65 根 K 线（tdx_880xxx，source_type=tdx_api）。
+    /// 只取 tdx_ 前缀、排除同花顺 ths_；sector_name 在同步时已写入，直接带出。
+    pub async fn industry_kline_recent(&self) -> Result<RowSet, String> {
+        self.query(
+            "SELECT k.sector_code, k.sector_name, k.trade_date, k.close, k.amount \
+             FROM sector_kline k \
+             WHERE k.sector_code LIKE 'tdx_%' AND k.source_type='tdx_api' \
+               AND k.trade_date >= (SELECT DISTINCT trade_date FROM sector_kline \
+                   WHERE sector_code LIKE 'tdx_%' ORDER BY trade_date DESC LIMIT 1 OFFSET 65) \
+             ORDER BY k.sector_code, k.trade_date",
             vec![],
         ).await
     }

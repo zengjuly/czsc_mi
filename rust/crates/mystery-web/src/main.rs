@@ -1479,7 +1479,7 @@ fn SectorStrengthView() -> impl IntoView {
     let (err, set_err) = signal::<Option<String>>(None);
 
     wasm_bindgen_futures::spawn_local(async move {
-        match fetch_json("/api/sector/strength").await {
+        match fetch_json("/api/sector/strength/tdx").await {
             Ok(v) => { set_rows.set(arr_of(&v, "items")); set_err.set(None); }
             Err(e) => set_err.set(Some(e)),
         }
@@ -1487,12 +1487,12 @@ fn SectorStrengthView() -> impl IntoView {
 
     view! {
         <section class="card">
-            <h2>"板块强度表（真实指数，非成分股抽样）"</h2>
+            <h2>"板块强度表（通达信标准行业 · 真实指数，非成分股抽样）"</h2>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
-            <p class="muted">"共 " {move || rows.get().len()} " 个板块，按强度分降序（强度分 = 均线乖离 + 10日涨幅 + 量能）"</p>
+            <p class="muted">"共 " {move || rows.get().len()} " 个通达信标准行业，按强度分降序（信息 tdx_local · 行情 tdx_api 880指数，非同花顺口径）"</p>
             <div class="table-wrap">
             <table class="grid">
-                <tr><th>"板块"</th><th>"代码"</th><th>"强度分"</th><th>"近5日%"</th><th>"近10日%"</th><th>"近20日%"</th><th>"钻取"</th></tr>
+                <tr><th>"行业板块"</th><th>"代码"</th><th>"强度分"</th><th>"近5日%"</th><th>"近10日%"</th><th>"近20日%"</th><th>"最新点位"</th><th>"钻取"</th></tr>
                 {move || rows.get().into_iter().map(|r| {
                     let name = jstr(&r, "板块");
                     let code = jstr(&r, "代码");
@@ -1505,6 +1505,7 @@ fn SectorStrengthView() -> impl IntoView {
                         <td class="num">{match r.get("近5日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
                         <td class="num">{match r.get("近10日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
                         <td class="num">{match r.get("近20日%").and_then(|v| v.as_f64()) { Some(x) => format!("{:+.2}", x), None => "—".to_string() }}</td>
+                        <td class="num">{format!("{:.2}", r.get("最新收盘").and_then(|v| v.as_f64()).unwrap_or(0.0))}</td>
                         <td><button class="name-link" on:click=move |_| {
                             if let Some(cx) = ctx2 { cx.goto_sector.set(code2.clone()); cx.set_tab.set(Tab::Sector); }
                         }>"钻取↗"</button></td>
