@@ -699,7 +699,14 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W264）（56 份）
+## 十三、全栈 Rust 重构（W195–W265）（57 份）
+
+> **W265（2026-12-03）· Excel 报告「板块分析」缺失修复（Rust 回退最新日报）**：
+> - 触发：用户反馈「excel 报告中没有板块分析」，场景确认 ①网页板块分析页空白 ②下载 xlsx 缺板块 sheet。
+> - 诊断：生产日报 `每日股票分析报告_YYYYMMDD.xlsx` 含完整 4 sheet（行业板块 14 列/74 板块+强相关个股），但生产无 `扫描报告_job*.xlsx`；Rust 的 `/api/scan/reports` 与 `native_report::context()` 只认 job 专属文件名，缺 Python W162 `_daily_report_path()` 回退 → 台账无 Excel 链接、板块分析页对所有 job 返回 `no report`。另发现个股代码正则只认 `600519.SH`，日报 `sz.300364` 写法会被整段过滤。
+> - 修复：①`scan_reports_handler` 无 job 报告时回退 mtime 最新正式日报（排除回放，`job_id=0,fallback:true`，读 `MYSTERY_OUTPUT_DIR`）；②`native_report::context` 同样回退并新增 `is_stock_code()` 兼容 `sz/bj/sh.NNNNNN` 两种写法，响应带 `fallback`；③前端 `match_report_links()` 三处复用（ScanDetailView 下载区 + TaskPanel 两行），优先 job 专属、无则回退。零改评分/信号/扫描内核/DB 表。
+> - 自测：`cargo test --workspace --release` 全绿（100 项，含新增 `w265_stock_code_both_formats`），wasm check 过；生产验证见交付文档。
+> - 边界：某 job 无专属报告时指向「当前最新日报」（Python W162 同款语义，非 job 级精确对应）；「4」选项待用户补充。交付 `W265_Excel报告板块分析缺失_回退最新日报修复_自测交付.md`。
 
 > **W264（2026-12-02）· 网络板块信息层落地（injoyai/tdx 替代 tdx_local）**：
 > - 承接 W263 验证结论，真正落地到生产四件套：①网络服务常驻（:18081，Go injoyai/tdx，cron 自愈）；②数据落库 `tools/sync_tdx_info.py` → 独立新表 `tdx_sector_meta`(604)/`tdx_stock_industry`(5671)/`tdx_sector_members`(41448)，source=injoyai_tdx 零污染；③Rust server 新增 `/api/tdx/sectors`、`/api/tdx/sector/stocks`、`/api/tdx/stock/industry`（行业板块按 Ref T码前缀反查成分）；④前端板块钻取页新增「通达信网络板块」区块（177 chip + 点击看成分）。
