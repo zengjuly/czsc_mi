@@ -691,7 +691,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W255）（45 份）
+## 十三、全栈 Rust 重构（W195–W256）（46 份）
+
+> **W256（2026-12-02）· 所有表格表头支持排序 / 筛选 / 统计**：
+> - 需求：用户要求「所有的表格表头都支持排序筛选统计」。排查前端 `mystery-web`（单文件 4291 行、30+ 处 `<table class="grid">`）仅扫描表 1 处有 Rust 排序筛选，其余全为静态表格、无任何表头交互；逐表改造需改 30+ View 且耦合各自响应式信号，易漏。故采用**通用客户端增强**方案。
+> - 实现（`index.html` 注入 IIFE + `style.css` 追加样式，纯前端零 Rust 改动）：覆盖全部 `table.grid`（含 Leptos 动态渲染）——①**排序**：点击表头升/降切换，数值列按数值（识别 `,%↑↓`）、文本列按 `localeCompare('zh')`、空值恒末、稳定排序、▲▼ 标记；②**筛选**：表头 ▾ 按钮弹层，支持「包含/等于」+ 候选值 datalist + 清除本列/全部；③**统计**：底部自动统计行，数值列 Σ 求和并点击循环 `Σ→x̄→min→max→n`，标识列（代码/名称/状态/日期等关键词）显示 `非空 N / 唯一 N`。
+> - 关键设计：`.th-sort` 原生排序扫描表只补统计行、不重复注入排序/筛选；`MutationObserver` + `__teEnhanced` 标记覆盖动态表且防 rescan 死循环；排序/统计均幂等写 DOM 防 observer 自激；样式全用主题变量（浅色/深色/跟随系统三态自适应）。
+> - 自测：JS `node --check` 通过；Playwright 合成测试页 4 类表格（普通/原生排序/动态/标识列）全绿——评分升降序 `[42,75,90]`/`[90,75,42]`、统计 `Σ207`→`x̄69`、筛选「茅台」仅剩 1 行、代码列 `非空2` 不误求和、JS 错误 0；本地 `cargo check -p mystery-web --target wasm32-unknown-unknown` 通过。
+> - **生产真实验证暴露 2 bug 并修复**（合成页浏览器自动补 tbody 未覆盖）：①Leptos `createElement` 建表 `<tr>` 直挂 `<table>` 无 `<tbody>`（`t.tBodies.length=0`），首版依赖 `t.tBodies[0]` 致动态表不增强 → 改 `t.rows` 统一遍历（本地 `d754129`/O3 `0be681b`）；②Leptos 异步填数据行时统计行已在空表阶段定格"非空 0"、且无 tbody 时 `appendChild` 把数据行移到统计行后 → observer 检测行数变化重算统计 + 排序改 `insertBefore(x,tFoot)`（本地 `3d1422c`/O3 `31ab3b8`）。修复后生产板块强度表 709 行复验：`enhanced=true`、7 可排序表头、统计行 `非空709/Σ8619.02/Σ3809.63/…`、排序首行 0.00、统计行恒末尾、JS 错误 0。
+> - CI/O3：本地 `12b4b46`→`d754129`→`3d1422c`（tree `09f4abf`→`9d0f4b9`→`9142fc6`）经 format-patch 上传 O3 → `git am` → O3 `1712c4d`→`0be681b`→`31ab3b8` push 远端 main（本地/O3 tree 逐次一致）；CI run `46777455968`（主体 #47）与 `46779109005`（fix2）均 **completed success**（13 步骤全绿）；O3 aarch64 `trunk build --release` 3 次均 EXIT=0，服务 PID 410437 无需重启（纯静态资源实时读取）health 200。
+> - 产物：`/workspace/W256_全表格表头排序筛选统计_自测交付.md`。
 
 > **W255（2026-12-02）· 板块清单去除无 K 线板块 + scan_signals 原生化（阶段4第2批）**：
 > - 背景：用户反馈「去除不能获取 K 线的板块」+「继续 Rust 重构」。排查：生产库 `sector_meta` 709 个启用板块中 20 个在 `sector_kline` 无 K 线（养殖业/化学制品/特钢等），但 `/api/sectors`、`/api/sector/search`、`/api/search/all` 仍返回它们 → 点击后无法分析详情。这 20 个板块是数据缺口（meta 先于 K 线入库），非 Rust 引入。
