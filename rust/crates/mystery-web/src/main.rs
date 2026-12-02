@@ -1752,8 +1752,122 @@ fn ConfigPanelView() -> impl IntoView {
 }
 
 // ===========================================================================
+// W257：观测条件结构化编辑器——字段信号组（对齐原版 watch_view._cond_editor）。
+// 用 8 组固定字段信号 + 条件数信号，字段值变化只更新自身、不重建列表，避免输入框失焦。
+#[derive(Clone, Copy)]
+struct WrCondFields {
+    metric: RwSignal<String>,
+    period: RwSignal<String>,
+    op: RwSignal<String>,
+    n: RwSignal<String>,
+    n2: RwSignal<String>,
+    signal: RwSignal<String>,
+    threshold: RwSignal<String>,
+    note: RwSignal<String>,
+}
+impl WrCondFields {
+    fn new() -> Self {
+        Self {
+            metric: RwSignal::new("ma".into()), period: RwSignal::new("daily".into()),
+            op: RwSignal::new("above".into()), n: RwSignal::new("233".into()),
+            n2: RwSignal::new("20".into()), signal: RwSignal::new("9".into()),
+            threshold: RwSignal::new("5".into()), note: RwSignal::new(String::new()),
+        }
+    }
+    fn reset(&self) {
+        self.metric.set("ma".into()); self.period.set("daily".into());
+        self.op.set("above".into()); self.n.set("233".into());
+        self.n2.set("20".into()); self.signal.set("9".into());
+        self.threshold.set("5".into()); self.note.set(String::new());
+    }
+    /// 由后端详情 condition 载入；数字字段缺失时保留默认，0 视为显式值（threshold 可为 0）。
+    fn load(&self, c: &Value) {
+        let m = jstr(c, "metric");
+        if matches!(m.as_str(), "ma" | "macd" | "bias") { self.metric.set(m.clone()); }
+        let p = jstr(c, "period");
+        if matches!(p.as_str(), "daily" | "weekly" | "30m" | "60m") { self.period.set(p); }
+        let ops = wr_ops(&self.metric.get());
+        let op = jstr(c, "op");
+        self.op.set(if ops.iter().any(|(v, _)| *v == op) { op } else { ops[0].0.to_string() });
+        for (key, sig, def) in [
+            ("n", self.n, "233"), ("n2", self.n2, "20"),
+            ("signal", self.signal, "9"), ("threshold", self.threshold, "5"),
+        ] {
+            sig.set(match c.get(key) {
+                Some(Value::Number(x)) => x.to_string(),
+                _ => def.to_string(),
+            });
+        }
+        self.note.set(jstr(c, "note"));
+    }
+}
+fn wr_ops(metric: &str) -> &'static [(&'static str, &'static str)] {
+    match metric {
+        "ma" => &[("above", "站上"), ("below", "跌破"), ("golden", "金叉"), ("death", "死叉")],
+        "macd" => &[("golden", "金叉"), ("death", "死叉"), ("above_zero", "零轴上"), ("below_zero", "零轴下")],
+        "bias" => &[("gt", "大于 >"), ("lt", "小于 <")],
+        _ => &[],
+    }
+}
+fn wr_op_label(metric: &str, op: &str) -> String {
+    wr_ops(metric).iter().find(|(v, _)| *v == op)
+        .map(|(_, l)| l.to_string()).unwrap_or_else(|| op.to_string())
+}
+fn wr_metric_label(m: &str) -> String {
+    match m { "ma" => "均线 MA", "macd" => "MACD", "bias" => "乖离率 BIAS", _ => m }.to_string()
+}
+fn wr_period_label(p: &str) -> String {
+    match p { "daily" => "日线", "weekly" => "周线", "30m" => "30分钟", "60m" => "60分钟", _ => p }.to_string()
+}
+fn wr_parse_i(s: &str, lo: i64, hi: i64, label: &str) -> Result<i64, String> {
+    let v: i64 = s.trim().parse().map_err(|_| format!("{} 需为整数", label))?;
+    if !(lo..=hi).contains(&v) { return Err(format!("{} 需在 {}-{} 之间", label, lo, hi)); }
+    Ok(v)
+}
+/// 由结构化表单构建单条条件（字段/范围与后端 wr_encode_payload 一致，避免 400 空 body）。
+fn wr_build_cond(f: &WrCondFields) -> Result<Value, String> {
+    let m = f.metric.get();
+    let p = f.period.get();
+    let op = f.op.get();
+    if !matches!(m.as_str(), "ma" | "macd" | "bias")
+        || !matches!(p.as_str(), "daily" | "weekly" | "30m" | "60m")
+        || op.is_empty() {
+        return Err("指标/级别/操作不能为空".into());
+    }
+    if !wr_ops(&m).iter().any(|(v, _)| *v == op) {
+        return Err(format!("「{}」不支持操作「{}」", wr_metric_label(&m), op));
+    }
+    let mut c = serde_json::json!({"metric": m, "period": p, "op": op});
+    match m.as_str() {
+        "ma" => {
+            c["n"] = serde_json::json!(wr_parse_i(&f.n.get(), 2, 2000, "均线周期N")?);
+            if matches!(op.as_str(), "golden" | "death") {
+                c["n2"] = serde_json::json!(wr_parse_i(&f.n2.get(), 2, 2000, "长均线N2")?);
+            }
+        }
+        "macd" => {
+            c["n"] = serde_json::json!(wr_parse_i(&f.n.get(), 2, 2000, "fast")?);
+            c["n2"] = serde_json::json!(wr_parse_i(&f.n2.get(), 2, 2000, "slow")?);
+            c["signal"] = serde_json::json!(wr_parse_i(&f.signal.get(), 2, 200, "signal")?);
+        }
+        "bias" => {
+            c["n"] = serde_json::json!(wr_parse_i(&f.n.get(), 2, 2000, "BIAS周期N")?);
+            let th: f64 = f.threshold.get().trim().parse()
+                .map_err(|_| "阈值需为数字".to_string())?;
+            if !th.is_finite() || th.abs() > 1000.0 {
+                return Err("阈值需在 -1000~1000 之间".into());
+            }
+            c["threshold"] = serde_json::json!(th);
+        }
+        _ => {}
+    }
+    c["note"] = serde_json::json!(f.note.get());
+    Ok(c)
+}
+
 // P1-c：观测条件（对齐原版 view_watch_rules_page，规则 CRUD + 详情）
 // W220：补齐新增/编辑/删除（多标的 + 条件编辑 + 启用/通知开关），复用原版口径。
+// W257：条件编辑由 JSON textarea 改为结构化表单（指标/级别/操作/参数/理由）。
 // ===========================================================================
 #[component]
 fn WatchRulesView() -> impl IntoView {
@@ -1775,7 +1889,9 @@ fn WatchRulesView() -> impl IntoView {
     let (f_enabled, set_f_enabled) = signal(true);
     let (f_notify, set_f_notify) = signal(true);
     let (f_targets, set_f_targets) = signal(String::new());
-    let (f_conds, set_f_conds) = signal("[]".to_string());
+    // W257：结构化条件编辑器（替代原 JSON textarea）。数组为 Copy，可安全跨多个 move 闭包。
+    let cond_fields: [WrCondFields; 8] = std::array::from_fn(|_| WrCondFields::new());
+    let (cond_count, set_cond_count) = signal(1usize);
     // W222：观测条件多标的编辑器首字母联想（对齐原版 W158）
     let (tgt_q, set_tgt_q) = signal(String::new());
     let (tgt_items, set_tgt_items) = signal::<Vec<Value>>(Vec::new());
@@ -1835,7 +1951,9 @@ fn WatchRulesView() -> impl IntoView {
     };
 
     // 打开新增表单（清空字段）
-    let on_new = move |_| {
+    let on_new = {
+        let cfs = cond_fields;
+        move |_| {
         set_edit_id.set(0);
         set_f_name.set(String::new());
         set_f_logic.set("AND".to_string());
@@ -1843,12 +1961,14 @@ fn WatchRulesView() -> impl IntoView {
         set_f_enabled.set(true);
         set_f_notify.set(true);
         set_f_targets.set(String::new());
-        set_f_conds.set("[]".to_string());
+        for f in cfs.iter() { f.reset(); }
+        set_cond_count.set(1);
         set_scope.set("explicit".to_string());
         set_board_sel.set(String::new());
         set_dyn_count.set(None);
         set_msg.set(None);
         set_show_form.set(true);
+        }
     };
 
     // W222：多标的编辑器首字母联想
@@ -1887,7 +2007,9 @@ fn WatchRulesView() -> impl IntoView {
     };
 
     // 打开编辑表单（载入当前规则详情）
-    let on_edit = move |rid: i64| {
+    let on_edit = {
+        let cfs = cond_fields;
+        move |rid: i64| {
         let d = detail.get().unwrap_or(Value::Null);
         set_edit_id.set(rid);
         set_f_name.set(jstr(&d, "name"));
@@ -1919,10 +2041,16 @@ fn WatchRulesView() -> impl IntoView {
             format!("{}|{}|{}", jstr(t, "symbol"), jstr(t, "name"), jstr(t, "sec_type"))
         }).collect::<Vec<_>>().join("\n");
         set_f_targets.set(tgs);
-        let cjs = serde_json::to_string(&arr_of(&d, "conditions")).unwrap_or_else(|_| "[]".to_string());
-        set_f_conds.set(cjs);
+        // W257：结构化载入条件（最多 8 条，与后端上限一致）
+        let conds = arr_of(&d, "conditions");
+        let n = conds.len().clamp(1, 8);
+        for (i, f) in cfs.iter().enumerate() {
+            if i < conds.len() { f.load(&conds[i]); } else { f.reset(); }
+        }
+        set_cond_count.set(n);
         set_msg.set(None);
         set_show_form.set(true);
+        }
     };
 
     // 删除规则
@@ -1944,14 +2072,15 @@ fn WatchRulesView() -> impl IntoView {
     };
 
     // 保存规则（新增或更新）
-    let on_save = move |_| {
+    let on_save = {
+        let cfs = cond_fields;
+        move |_| {
         let name = f_name.get();
         let logic = f_logic.get();
         let reason = f_reason.get();
         let enabled = f_enabled.get();
         let notify = f_notify.get();
         let targets_txt = f_targets.get();
-        let conds_txt = f_conds.get();
         let rid = edit_id.get();
         if name.trim().is_empty() {
             set_msg.set(Some("请填写规则名称".to_string()));
@@ -1988,10 +2117,16 @@ fn WatchRulesView() -> impl IntoView {
             set_msg.set(Some("请至少填写一个标的（每行一个：代码|名称|类型）".to_string()));
             return;
         }
-        // 条件：JSON 数组
-        let conds: Vec<Value> = serde_json::from_str(&conds_txt).unwrap_or_else(|_| Vec::new());
+        // W257：从结构化表单逐条构建并校验条件（不再解析 JSON 文本）
+        let mut conds: Vec<Value> = Vec::new();
+        for i in 0..cond_count.get() {
+            match wr_build_cond(&cfs[i]) {
+                Ok(c) => conds.push(c),
+                Err(e) => { set_msg.set(Some(format!("条件 {}: {}", i + 1, e))); return; }
+            }
+        }
         if conds.is_empty() {
-            set_msg.set(Some("请至少填写一个条件（JSON 数组）".to_string()));
+            set_msg.set(Some("请至少填写一个条件".to_string()));
             return;
         }
         let mut body = serde_json::json!({
@@ -2013,8 +2148,10 @@ fn WatchRulesView() -> impl IntoView {
                 Err(e) => set_msg.set(Some(format!("保存失败: {}", e))),
             }
         });
+        }
     };
 
+    let cfs_ui = cond_fields;
     view! {
         <section class="card">
             <h2>"🎯 定制观测条件（与/或 + 飞书通知）"</h2>
@@ -2104,10 +2241,121 @@ fn WatchRulesView() -> impl IntoView {
                             <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
                         </label> })
                     } else { None }}
-                    <label class="wr-label">"条件（JSON 数组；metric=ma/macd/bias，period=daily/weekly/30m/60m，op 按指标取值）"
-                        <textarea rows="5" prop:value=f_conds on:input=move |ev| set_f_conds.set(event_target_value(&ev))></textarea>
-                    </label>
-                    <p class="muted">"示例：" [{"metric":"macd","period":"daily","op":"golden","n":12,"n2":26,"signal":9,"note":"日线金叉"}]</p>
+                    <div class="wr-cond-list">
+                        <div class="wr-cond-head">
+                            <strong>"条件（最多 8 条，按 " {move || f_logic.get()} " 组合）"</strong>
+                            <button type="button" class="wr-cond-add"
+                                disabled=move || cond_count.get() >= 8
+                                on:click=move |_| { if cond_count.get() < 8 { set_cond_count.set(cond_count.get() + 1); } }>
+                                "➕ 添加条件"
+                            </button>
+                        </div>
+                        {move || {
+                            let cfs = cfs_ui;
+                            (0..cond_count.get()).map(|i| {
+                                let f = cfs[i];
+                                let cnt = cond_count;
+                                let set_cnt = set_cond_count;
+                                view! { <div class="wr-cond">
+                                    <div class="wr-cond-title">
+                                        <strong>{format!("条件 {}", i + 1)}</strong>
+                                        <span class="wr-cond-summary">
+                                            {move || format!("{} · {} · {}",
+                                                wr_metric_label(&f.metric.get()),
+                                                wr_period_label(&f.period.get()),
+                                                wr_op_label(&f.metric.get(), &f.op.get()))}
+                                        </span>
+                                        <button type="button" class="wr-cond-del"
+                                            disabled=move || cnt.get() <= 1
+                                            on:click=move |_| { if cnt.get() > 1 { set_cnt.set(cnt.get() - 1); } }>
+                                            "✕ 删除"
+                                        </button>
+                                    </div>
+                                    <div class="wr-row">
+                                        <label>"指标"
+                                            <select prop:value=move || f.metric.get()
+                                                on:change=move |ev| {
+                                                    let m = event_target_value(&ev);
+                                                    f.op.set(wr_ops(&m)[0].0.to_string());
+                                                    f.metric.set(m);
+                                                }>
+                                                <option value="ma">"均线 MA"</option>
+                                                <option value="macd">"MACD"</option>
+                                                <option value="bias">"乖离率 BIAS"</option>
+                                            </select>
+                                        </label>
+                                        <label>"级别"
+                                            <select prop:value=move || f.period.get()
+                                                on:change=move |ev| f.period.set(event_target_value(&ev))>
+                                                <option value="daily">"日线"</option>
+                                                <option value="weekly">"周线"</option>
+                                                <option value="30m">"30分钟"</option>
+                                                <option value="60m">"60分钟"</option>
+                                            </select>
+                                        </label>
+                                        <label>"操作"
+                                            <select prop:value=move || f.op.get()
+                                                on:change=move |ev| f.op.set(event_target_value(&ev))>
+                                                {move || wr_ops(&f.metric.get()).iter().map(|(v, l)| {
+                                                    let label = *l;
+                                                    view! { <option value=*v>{label}</option> }
+                                                }).collect::<Vec<_>>()}
+                                            </select>
+                                        </label>
+                                    </div>
+                                    <div class="wr-row">
+                                        {move || match f.metric.get().as_str() {
+                                            "ma" => view! { <>
+                                                <label class="wr-cond-num">"均线周期 N"
+                                                    <input type="number" min="2" max="2000"
+                                                        prop:value=move || f.n.get()
+                                                        on:input=move |ev| f.n.set(event_target_value(&ev)) />
+                                                </label>
+                                                {move || if matches!(f.op.get().as_str(), "golden" | "death") {
+                                                    view! { <label class="wr-cond-num">"长均线 N2"
+                                                        <input type="number" min="2" max="2000"
+                                                            prop:value=move || f.n2.get()
+                                                            on:input=move |ev| f.n2.set(event_target_value(&ev)) />
+                                                    </label> }.into_any()
+                                                } else { view! { <span></span> }.into_any() }}
+                                            </> }.into_any(),
+                                            "macd" => view! { <>
+                                                <label class="wr-cond-num">"快线 fast"
+                                                    <input type="number" min="2" max="2000" prop:value=move || f.n.get()
+                                                        on:input=move |ev| f.n.set(event_target_value(&ev)) />
+                                                </label>
+                                                <label class="wr-cond-num">"慢线 slow"
+                                                    <input type="number" min="2" max="2000" prop:value=move || f.n2.get()
+                                                        on:input=move |ev| f.n2.set(event_target_value(&ev)) />
+                                                </label>
+                                                <label class="wr-cond-num">"信号 signal"
+                                                    <input type="number" min="2" max="200" prop:value=move || f.signal.get()
+                                                        on:input=move |ev| f.signal.set(event_target_value(&ev)) />
+                                                </label>
+                                            </> }.into_any(),
+                                            "bias" => view! { <>
+                                                <label class="wr-cond-num">"BIAS 周期 N"
+                                                    <input type="number" min="2" max="2000" prop:value=move || f.n.get()
+                                                        on:input=move |ev| f.n.set(event_target_value(&ev)) />
+                                                </label>
+                                                <label class="wr-cond-num">"阈值 %"
+                                                    <input type="number" step="0.1" prop:value=move || f.threshold.get()
+                                                        on:input=move |ev| f.threshold.set(event_target_value(&ev)) />
+                                                </label>
+                                            </> }.into_any(),
+                                            _ => view! { <span></span> }.into_any(),
+                                        }}
+                                        <label class="wr-cond-note">"理由"
+                                            <input type="text" prop:value=move || f.note.get()
+                                                on:input=move |ev| f.note.set(event_target_value(&ev))
+                                                placeholder="如：站上年线代表中长期趋势转强" />
+                                        </label>
+                                    </div>
+                                </div> }
+                            }).collect::<Vec<_>>()
+                        }}
+                    </div>
+                    <p class="muted">"指标 / 级别 / 操作用下拉选择，参数按指标自动切换；保存前即时校验，格式错误会在本页提示。"</p>
                     <div class="wr-actions">
                         <button on:click=on_save class="primary">"💾 保存规则"</button>
                         <button on:click=move |_| set_show_form.set(false)>"取消"</button>
@@ -4296,4 +4544,59 @@ fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+// ===========================================================================
+// W257：观测条件结构化编辑器的纯逻辑单测（字段映射对齐原版 _cond_editor）。
+// ===========================================================================
+#[cfg(test)]
+mod wr_tests {
+    use super::*;
+
+    fn fields(m: &str, p: &str, op: &str, n: &str, n2: &str, sig: &str, thr: &str, note: &str) -> WrCondFields {
+        WrCondFields {
+            metric: RwSignal::new(m.to_string()), period: RwSignal::new(p.to_string()),
+            op: RwSignal::new(op.to_string()), n: RwSignal::new(n.to_string()),
+            n2: RwSignal::new(n2.to_string()), signal: RwSignal::new(sig.to_string()),
+            threshold: RwSignal::new(thr.to_string()), note: RwSignal::new(note.to_string()),
+        }
+    }
+
+    #[test]
+    fn wr_ops_and_labels_match_legacy() {
+        assert_eq!(wr_ops("ma").len(), 4);
+        assert_eq!(wr_ops("macd").len(), 4);
+        assert_eq!(wr_ops("bias").len(), 2);
+        assert_eq!(wr_op_label("ma", "golden"), "金叉");
+        assert_eq!(wr_metric_label("bias"), "乖离率 BIAS");
+        assert_eq!(wr_period_label("30m"), "30分钟");
+    }
+
+    #[test]
+    fn wr_build_cond_maps_fields_by_metric() {
+        // ma 金叉：n + n2，无 signal/threshold
+        let c = wr_build_cond(&fields("ma", "daily", "golden", "233", "20", "9", "5", "站上年线")).unwrap();
+        assert_eq!(c["metric"], "ma"); assert_eq!(c["period"], "daily"); assert_eq!(c["op"], "golden");
+        assert_eq!(c["n"], 233); assert_eq!(c["n2"], 20);
+        assert!(c.get("signal").is_none()); assert!(c.get("threshold").is_none());
+        // ma 站上：只有 n
+        let c = wr_build_cond(&fields("ma", "weekly", "above", "60", "20", "9", "5", "")).unwrap();
+        assert_eq!(c["n"], 60); assert!(c.get("n2").is_none());
+        // macd：n/n2/signal 全部
+        let c = wr_build_cond(&fields("macd", "60m", "golden", "12", "26", "9", "5", "MACD金叉")).unwrap();
+        assert_eq!(c["n"], 12); assert_eq!(c["n2"], 26); assert_eq!(c["signal"], 9);
+        assert_eq!(c["note"], "MACD金叉");
+        // bias：n + threshold（数值，非字符串）
+        let c = wr_build_cond(&fields("bias", "daily", "gt", "20", "20", "9", "5.5", "乖离过大")).unwrap();
+        assert_eq!(c["n"], 20); assert_eq!(c["threshold"], 5.5);
+    }
+
+    #[test]
+    fn wr_build_cond_rejects_invalid_fields() {
+        assert!(wr_build_cond(&fields("ma", "daily", "above", "1", "20", "9", "5", "")).is_err());   // n<2
+        assert!(wr_build_cond(&fields("macd", "daily", "above", "12", "26", "9", "5", "")).is_err()); // 非法算子
+        assert!(wr_build_cond(&fields("macd", "daily", "golden", "12", "26", "201", "5", "")).is_err()); // signal 超范围
+        assert!(wr_build_cond(&fields("bias", "daily", "gt", "20", "20", "9", "1001", "")).is_err()); // 阈值超范围
+        assert!(wr_build_cond(&fields("bias", "daily", "gt", "abc", "20", "9", "5", "")).is_err());  // 非数字
+    }
 }
