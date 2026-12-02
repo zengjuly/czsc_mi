@@ -16,9 +16,10 @@
 - **GitHub Actions 止血（2026-11-28）**：存储用量告警 0.45/0.5GB 后，`.github/workflows/ci.yml` 已加 `paths-ignore`（`.md`/`DESIGN_DOCUMENT.md`/`docs/**`/`*.xlsx`/`*.json`/`scripts/**`/`.github/**` 不触发 pytest 矩阵）；**任何 push main 的 commit message 必须带 `[skip ci]`**，避免 3 版本 pytest 矩阵消耗 Actions 存储。rust_main 分支不受 CI 监听，正常推送即可。
 - **指数/板块数据源分工铁律（2026-12-02 立，用户明令"记住"）**：
   1. **指数代码与板块代码不通用**——同花顺 `881xxx` 与通达信 `881xxx` 是两套独立编码，数字相同但板块含义不同（W260 实证：`sh881109` 在通达信=种业、同花顺=化学制品）。**禁止跨体系按数字直取或套用板块名**。
-  2. **板块/指数的信息（清单、名称、成分股、代码映射）统一走 `tdx_local`**（通达信本地文件：`list_blk_files`/`parse_blk_file`/`_board_name_of`/`tdxhy.cfg`/`block_*.dat`；原版 `mystery/adapters/tdx_local.py`）。
-  3. **板块/指数的行情（K线、报价、分钟）统一走 `tdx_api`**（O3 tdx-api 容器 `:8080`：`/api/index`、`/api/index/all`，仅用于取行情，code 须为通达信口径且明确来源标记）。
-  4. 两者职责不得混用：禁止用 `tdx_api` 取板块清单/成分，禁止用 `tdx_local` 取行情后冒充同花顺 881xxx；落库必须带来源标记，防静默串味。
+  2. **板块/指数的信息（清单、名称、成分股、代码映射）优先走网络 injoyai/tdx（W263 用户明令"网上能取就不用 tdx_local"）**：injoyai/tdx（Go）内置 HTTP 服务经通达信服务器协议直取——`/tdx/zs`（604 条板块名↔880代码，含 Ref=T码）、`/tdx/hy`（5671 只行业归属）、`/block/data/index?file=block_gn.dat`（269 概念板块+成分+回填指数代码）、`/spblock`（36 大型指数成分）。实测 3 台主机交叉一致。**`tdx_local` 降级为兜底/历史对照，不再是必需依赖**（通达信本地文件：`list_blk_files`/`parse_blk_file`/`_board_name_of`/`tdxhy.cfg`/`block_*.dat`；原版 `mystery/adapters/tdx_local.py`）。
+  3. **板块/指数的行情（K线、报价、分钟）统一走 `tdx_api`**（O3 tdx-api 容器 `:8080`：`/api/index`、`/api/index/all`，仅用于取行情，code 须为通达信口径且明确来源标记；injoyai/tdx 的 `/index/*`、`/kline/*` 可作同源备份，价格单位同为元×1000）。
+  4. 两者职责不得混用：禁止用行情接口取板块清单/成分，禁止用本地文件取行情后冒充同花顺 881xxx；落库必须带来源标记，防静默串味。
+  5. **补充实证（W263）**：`GetTdxZs` 全量 604 条 `88xxxx` 只有 880 系列、**无 881109/881102**；880710=种业(13成分)。再次坐实第 1 条——881109 跨体系含义不同，板块身份按通达信原生 880/名称为准，不按数字套用。
 
 
 ## 1. 概述
@@ -80,6 +81,7 @@ analyze_one_stock(symbol):
 ## 5. 数据源与新鲜度（adapters/market.py）
 
 优先级：**本地库(SQLite) 未过期 → ths_official → tdx_api → tdx_local**（W2-A 接入 tdx-api 容器）。
+> 板块/指数**信息层**（清单/成分/行业归属/代码映射）W263 起优先走 injoyai/tdx 网络服务（见第 0 章数据源分工铁律第 2 条），tdx_local 仅兜底；此优先级 pertains 个股/行情 K 线，不含板块信息层。
 
 - 新鲜度参照：在线交易日历（akshare，TTL 600s，盘中 15:30 前回退昨日）
   → 本地 MarketDB 最新日 → .day 文件最新日。
@@ -697,7 +699,21 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W262b）（54 份）
+## 十三、全栈 Rust 重构（W195–W264）（56 份）
+
+> **W264（2026-12-02）· 网络板块信息层落地（injoyai/tdx 替代 tdx_local）**：
+> - 承接 W263 验证结论，真正落地到生产四件套：①网络服务常驻（:18081，Go injoyai/tdx，cron 自愈）；②数据落库 `tools/sync_tdx_info.py` → 独立新表 `tdx_sector_meta`(604)/`tdx_stock_industry`(5671)/`tdx_sector_members`(41448)，source=injoyai_tdx 零污染；③Rust server 新增 `/api/tdx/sectors`、`/api/tdx/sector/stocks`、`/api/tdx/stock/industry`（行业板块按 Ref T码前缀反查成分）；④前端板块钻取页新增「通达信网络板块」区块（177 chip + 点击看成分）。
+> - 基线纠正：完整代码在远端 main(d5f0f93)，O3 本地原在旧骨架 rust_main(46f157b)，fetch 后切回 main 恢复。Rust 工程在 `rust/` 子目录。
+> - 验证：cargo check server/web wasm + release build 全过；server 重启 PID 1532908 health 200；三接口 200（煤炭880301=32只、000690=T010202/X620102）；原接口零回归；strength/tdx 34行 ths=0；无头浏览器 177 chip+32成分+JS错误0，截图 `W264_网络板块信息层落地_生产验证.png`。
+> - 边界：零侵入旧 ths 链路，tdx_local 自选股导入保留；同步脚本/网络服务守护未接每日自动更新。交付 `W264_网络板块信息层落地_自测交付.md`。
+
+> **W263（2026-12-02）· injoyai/tdx 网络直取板块信息可行性验证（用户"网上能取就不用 tdx_local"）**：
+> - 触发：用户发 injoyai/tdx 的 README 并明令「如果可以从网上获取板块信息，就不要使用 tdx_local」。
+> - **结论成立**：injoyai/tdx（Go，MIT）经通达信服务器协议直取，内置 HTTP 服务一套覆盖信息层+行情层：`/tdx/zs` 604 条板块名↔880代码、`/tdx/hy` 5671 只行业归属、`/block/data/index?file=block_gn.dat` 269 概念板块(种业880710=13成分)、`/spblock` 36 大型指数；行情 `/index/day?code=sh881109` 收 534.21 元。3 主机交叉一致。
+> - **身份再坐实**：604 条 88xxxx 只有 880 系列、无 881109/881102，印证 W260 代码体系碰撞铁律。
+> - **落地注意**：`httpserver.Default()` 启动拉全市场代码表会超时，预置 `tdx.DefaultCodes=tdx.NewCodesBase()` 空壳可绕过（已实测 18081 health 200）；指数 Close 为元×1000，落库前 /1000；行情层仍走现 tdx-api，本服务只补信息层。
+> - **决策**：信息层方向从 tdx_local 本地文件切到 injoyai/tdx 网络服务，tdx_local 降级兜底；未改业务代码（技术验证轮）。交付 `W263_injoyai_tdx网络板块信息验证_自测交付.md`。
+> - **环境提示**：当前 O3 `czsc_mi_rust` 为骨架 HEAD `46f157b`，本地 `/workspace` 为纯文档区非 git 仓；W262b 的代码改动环境已被重置，代码落地需在新会话重建基线后分批实施。
 
 > **W262b（2026-12-02）· 板块强度表切换通达信标准行业（去掉 ths 同花顺）**：
 > - 触发：用户「板块强度表……怎么还有 ths 的板块」——生产强度表 709 行全是 ths_(389)+.TI(320) 同花顺口径，与 W260/W262 方向冲突。W262 只验证行情可行、未落地改表。
