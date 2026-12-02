@@ -1,4 +1,4 @@
-name: Rust Build (czsc_mi full Rust / W236+)
+name: Rust Build (czsc_mi full Rust / W264 网络板块信息层)
 
 on:
   push:
