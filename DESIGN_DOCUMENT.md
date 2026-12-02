@@ -14,6 +14,11 @@
 - **规格基线**：以 `W204_原版本完整规格基线_全量迁移对照.md` 为验收基准；Rust 全量迁移未逐项对齐前，不得宣称「完成」。
 - **权威分工**：本文件是唯一工程上下文权威源；`CLAUDE.md` 管执行规范，本文件管落地事实与产物全量索引。
 - **GitHub Actions 止血（2026-11-28）**：存储用量告警 0.45/0.5GB 后，`.github/workflows/ci.yml` 已加 `paths-ignore`（`.md`/`DESIGN_DOCUMENT.md`/`docs/**`/`*.xlsx`/`*.json`/`scripts/**`/`.github/**` 不触发 pytest 矩阵）；**任何 push main 的 commit message 必须带 `[skip ci]`**，避免 3 版本 pytest 矩阵消耗 Actions 存储。rust_main 分支不受 CI 监听，正常推送即可。
+- **指数/板块数据源分工铁律（2026-12-02 立，用户明令"记住"）**：
+  1. **指数代码与板块代码不通用**——同花顺 `881xxx` 与通达信 `881xxx` 是两套独立编码，数字相同但板块含义不同（W260 实证：`sh881109` 在通达信=种业、同花顺=化学制品）。**禁止跨体系按数字直取或套用板块名**。
+  2. **板块/指数的信息（清单、名称、成分股、代码映射）统一走 `tdx_local`**（通达信本地文件：`list_blk_files`/`parse_blk_file`/`_board_name_of`/`tdxhy.cfg`/`block_*.dat`；原版 `mystery/adapters/tdx_local.py`）。
+  3. **板块/指数的行情（K线、报价、分钟）统一走 `tdx_api`**（O3 tdx-api 容器 `:8080`：`/api/index`、`/api/index/all`，仅用于取行情，code 须为通达信口径且明确来源标记）。
+  4. 两者职责不得混用：禁止用 `tdx_api` 取板块清单/成分，禁止用 `tdx_local` 取行情后冒充同花顺 881xxx；落库必须带来源标记，防静默串味。
 
 
 ## 1. 概述
@@ -81,6 +86,7 @@ analyze_one_stock(symbol):
 - DB 过期 → ths_official：本地 MarketDB(DuckDB) 秒读 → 若 MarketDB 也滞后
   （新鲜度检查）→ fuyao.py 子进程在线拉最新（HITHINK key 走环境变量）。
 - 指数：DB 优先（允许 3 天滞后，通达信未同步属正常）→ ths → tdx_local。
+- **板块/指数信息 vs 行情分离（2026-12-02 用户明令，见第 0 章铁律 / W260）**：信息层（板块清单/名称/成分股/代码映射）走 `tdx_local` 本地文件（原版 `tdx_local.py` 的 `list_blk_files`/`parse_blk_file`/`_board_name_of`/`tdxhy.cfg`/`block_*.dat`）；行情层（K线/报价/分钟）走 `tdx_api` 容器 `/api/index`。**指数代码与板块代码不通用**（同花顺 881109=化学制品 ≠ 通达信 881109=种业），严禁用 tdx_api 的 `sh881xxx` 行情直接补同花顺 881xxx 板块 K 线——会串味污染 `sector_kline`。
 - 周/月：统一日K重采样（`resample_engine: mystery`），口径与旧仓 kline_resampler
   一致（W-FRI/ME、agg first/max/min/last/sum/sum/sum、min_bars 周3月10、最新周期豁免）。
 - 换手率：ths 数据无换手率列（None，与旧仓一致）；tdx .day 无 → 从 SQLite 按日期补齐+ffill。
