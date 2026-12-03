@@ -1,0 +1,17 @@
+[package]
+name = "czsc-ta"
+version = "1.0.2"
+edition = "2024"
+license = "MIT"
+description = "Vendored from waditu/czsc 1.0.2 (MIT): TA operators (pure), aligned with production _native.abi3.so."
+
+[lib]
+name = "czsc_ta"
+path = "src/lib.rs"
+
+# 默认仅启用 pure 模块（无外部依赖）；python/rust-numpy feature 在本项目禁用。
+[dependencies]
+
+[features]
+python = []
+rust-numpy = []

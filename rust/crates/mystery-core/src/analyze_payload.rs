@@ -1122,9 +1122,23 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
         mystery.insert("technical".into(), tech);
     }
 
-    // chan 6C 门控信号：由调用方透传（czsc-core 无 signals 实现）。
+    // chan 6C 门控信号：透传优先（金标对拍/快照路径），无透传时 W500 原生计算
+    // （czsc-signals vendor，与生产 _native.abi3.so 同源）。惰性计算避免快照
+    // 路径浪费算力（生产全市场 5590 只，每只 4 信号 × 2 freq）。
+    let native = if input.chan_signals.is_none() {
+        let to_chan = |src: &[Bar]| -> Vec<chan::ChanBar> {
+            src.iter().map(|b| chan::ChanBar {
+                dt: b.date.clone(), open: b.open, high: b.high, low: b.low,
+                close: b.close, vol: b.volume, amount: b.amount,
+            }).collect()
+        };
+        Some(crate::native_signals::chan_signals_json(&to_chan(bars), &to_chan(&weekly)))
+    } else {
+        None
+    };
     let sig = |freq: &str| -> Option<(&str, &str)> {
-        let c = input.chan_signals.as_ref()?.get(freq)?;
+        let src = input.chan_signals.as_ref().or(native.as_ref())?;
+        let c = src.get(freq)?;
         Some((
             c.get("bs_flag").and_then(|v| v.as_str()).unwrap_or(""),
             c.get("divergence").and_then(|v| v.as_str()).unwrap_or(""),

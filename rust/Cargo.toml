@@ -3,6 +3,11 @@ members = [
     "crates/mystery-core",
     "crates/mystery-server",
     "crates/mystery-web",
+    # W500: vendor 上游 waditu/czsc 1.0.2 原生信号实现（MIT），
+    # 用于 bs_flag/divergence 去 Python 透传，同源生产 _native.abi3.so。
+    "crates/czsc-ta",
+    "crates/czsc-signal-macros",
+    "crates/czsc-signals",
 ]
 resolver = "2"
 

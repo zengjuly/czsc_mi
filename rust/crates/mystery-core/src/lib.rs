@@ -9,6 +9,7 @@ pub mod display;
 pub mod indicators;
 pub mod main_wave;
 pub mod native_analyze;
+pub mod native_signals;
 pub mod patterns_adv;
 pub mod patterns_classic;
 pub mod platform_breakthrough;

@@ -1,10 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W499（板块后台全量扫描 bg 原生化，待提交）
-> 最新工作：W499 去除 `sector_scan_panel.py` 的 `bg` 桥接——`mystery-server --bg-sector`
-> 子进程模式（systemd-run 拉起 Rust 自身）+ 原生全量扫描/进度心跳/写库/终态。
-> **至此 `sector_scan_panel.py` 三个子命令（stocks/top10/bg）全部去 Python 桥接。**
-> 历史：W498 stocks/top10 原生化（完整 payload diff=0）；W497 chan 16 字段原生化；W496 三页 UI 改造。
+> 更新时间：2026-12-04　当前工作树：W500（bs_flag/divergence 信号原生化，待提交）
+> 最新工作：W500 去 `chan_signals` 快照透传——vendor 上游 waditu/czsc 1.0.2 的
+> `czsc-signals`/`czsc-ta`/`czsc-signal-macros`（MIT，同源生产 `_native.abi3.so`），
+> 新增 `native_signals` 模块复刻 Python `signal_flags`，5 股 × 2 freq × 2 字段与金标全一致。
+> 历史：W499 bg 后台扫描原生化（去最后一块板块 Python 桥接）；W498 stocks/top10 原生化；
+> W497 chan 16 字段原生化；W496 三页 UI 改造。
 
 ## 一、总体进度
 
@@ -19,17 +20,40 @@
 | 鉴权 | ✅ 100% | PBKDF2+HMAC token，与 Python 互通 |
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
 | analyze_payload 编排器 | ✅ 100% | mystery 9 区 + candlestick + chan 16 字段（W497）+ 顶层，全部对拍 diff=0 |
+| chan 信号 bs_flag/divergence | ✅ W500 | vendor czsc-signals 原生计算，5 股 × 2 freq × 2 字段与金标一致，去快照透传 |
 | sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
 | sector_scan_panel.py bg | ✅ W499 | `--bg-sector` 子进程原生全量扫描 + 进度心跳 + 写库 + 终态，去最后 1 处 Python 调用 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499）**,脚本仅留作对拍基准。
 
-**代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
+**代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），14 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500）
 
-### W499 板块后台全量扫描 bg 原生化（最新）
+### W500 bs_flag/divergence 买卖点/背驰信号原生化（最新）
+
+- **背景**：W497/W499 共同边界——`chan.bs_flag/divergence` 属 Python 6C 门控层
+  （`czsc_adapter.signal_flags()`），由 `PayloadInput.chan_signals` 快照透传；
+  实时兜底路径（`live_payload` 传 `None`）信号恒空。生产信号触发率高（job18：
+  bs_flag 6321 次 / divergence 1291 次），是真业务缺口。
+- **方案**：vendor 上游 waditu/czsc 1.0.2 的三个 crate（MIT，与生产
+  `_native.abi3.so` 同源）：`czsc-signal-macros`（注册宏）、`czsc-ta`（TA 算子）、
+  `czsc-signals`（信号库）。各 crate 改自包含 Cargo.toml（edition 2024），
+  编译验证与 crates.io `czsc-core =1.0.2` API 完全兼容。
+- **实现**：新增 `mystery-core::native_signals`，复刻 Python `signal_flags`：
+  `cxt_first_buy_V221126`/`cxt_second_bs_V240524`/`cxt_third_bs_V230319` 收集
+  候选按 三>二>一 取最高 → bs_flag；`tas_macd_bc_V240307` → divergence。
+  `analyze_payload` 透传优先，`chan_signals=None` 时惰性原生计算。
+- **关键口径**：信号依赖完整历史 K 线（末 250 根会改变笔结构）；CZSC 内部
+  去重（250→235 与 Python 一致）；`max_bi_num=50`/`min_bi_len=7` 默认。
+- **验证**：`cargo test -p czsc-signals --test w500_signal_parity` 4 信号 value
+  与生产 Python czsc 1.0.2 逐字段一致；`cargo test -p mystery-core --test w500_native_signals`
+  **5 股 × 2 freq × 2 字段与金标全一致**（600312 顶背驰 / 300436 一买+三买 /
+  000690 二卖 / 920839 一买+三卖）；W489 透传路径回归 diff=0；O3 release 编译 +
+  服务健康 + analyze-live 零回归。
+
+### W499 板块后台全量扫描 bg 原生化
 
 - **背景**：W498 去除 stocks/top10 后，`sector_scan_panel.py bg` 是最后一块板块扫描 Python 桥接
   （`systemd-run` 拉起 Python 脚本 → `scan_market(include_detail=True, progress_cb, job_holder)`
@@ -157,14 +181,12 @@
 
 ## 四、下一批计划
 
-1. **bs_flag/divergence 信号原生化**：czsc-core 的 `signals` 尚是 todo，当前由调用方从快照透传；
-   待 core 补齐或用 Rust 实现 MACD 背驰/买卖点信号后可去透传（W497/W499 共同边界）。
-2. **wave3/wave3_portfolio 组合引擎原生化**：W499 已确认这是 bg 对拍的唯一残留差异
+1. **wave3/wave3_portfolio 组合引擎原生化**：W499/W500 已确认这是 bg 对拍的唯一残留差异
    （组合风险敞口随扫描池变化），需把三浪组合评估从 Python 迁到 Rust。
-3. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
+2. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
    引用后可删脚本（当前保留作对拍基准）。
-4. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
-   - 注：W498/W499 已本地提交（`42bd45c` / 待提交），GitHub push 待连接器授权恢复后执行。
+3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+   - 注：W498/W499/W500 已本地提交，GitHub push 待连接器授权恢复后执行。
 
 ## 五、铁律清单（贯穿全程）
 

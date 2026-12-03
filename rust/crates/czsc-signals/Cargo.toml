@@ -1,0 +1,28 @@
+[package]
+name = "czsc-signals"
+version = "1.0.2"
+edition = "2024"
+license = "MIT"
+description = "Vendored from waditu/czsc 1.0.2 (MIT): signal functions aligned with production _native.abi3.so."
+
+[lib]
+name = "czsc_signals"
+path = "src/lib.rs"
+
+[dependencies]
+czsc-core          = "=1.0.2"
+czsc-signal-macros = { path = "../czsc-signal-macros" }
+serde              = { version = "1", features = ["derive", "rc"] }
+serde_json         = "1.0"
+anyhow             = "1.0"
+tracing            = "0.1"
+inventory          = "0.3"
+chrono             = { version = "0.4", default-features = false, features = ["clock"] }
+
+# czsc-ta 为上游附带依赖（utils/ta.rs 自带纯 Rust 实现，当前未直接引用），
+# 保留以维持 vendoring 完整性；lints.allow 消除 unused_dependencies 告警。
+[features]
+python = ["czsc-core/python"]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = [] }
