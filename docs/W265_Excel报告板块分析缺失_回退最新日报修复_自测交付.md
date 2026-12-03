@@ -44,13 +44,25 @@
 
 | 项 | 结果 |
 |---|---|
-| `cargo test --workspace --release` | 全绿（含新增 `w265_stock_code_both_formats`），0 失败（详见本节 CI） |
-| 新增单测覆盖 | `sz.300364`/`sh.600519`/`bj.920021`/带空格 + `300364.SZ` 等旧格式 + `ths_881164`/`881101`/缺位/错误前缀/空串反例 |
-| wasm 编译 / CI / 生产验证 | 见下方部署验证章节 |
+| `cargo test --workspace --release` | **100 项全绿**（27+2+1+1+3+1+2+2+1+1+5+5+46+3+0），0 失败 |
+| 新增单测 | `native_report::tests::w265_stock_code_both_formats ... ok` |
+| 覆盖 | `sz.300364`/`sh.600519`/`bj.920021`/带空格 + `300364.SZ` 等旧格式 + `ths_881164`/`881101`/缺位/错误前缀/空串反例 |
+| `cargo check -p mystery-web --target wasm32-unknown-unknown` | Finished，0 error（19 项既有 warning） |
 
 ## 四、CI / O3 部署验证
 
-（部署后补：提交 commit、CI run、浏览器验证板块分析页 3 区块、台账 Excel 链接、下载 xlsx 含行业板块 sheet、JS 错误 0。）
+| 项 | 结果 |
+|---|---|
+| 代码提交 | `ae31056`（main，未 skip ci）→ `918f985..ae31056 main` |
+| 文档提交 | `a963b5d`（`[skip ci]`，三处设计文档 + 交付文档同步） |
+| CI | run `46997239436`（head `ae31056`）**success**；产物 `czsc-mi-rust.tar.gz` sha256 校验 OK |
+| O3 部署 | 旧二进制/旧 web-dist 备份后换 CI 新产物；new server pid `1589148`，health 200（`sql_enabled=true`/`write_enabled=false`） |
+| 接口 `/api/scan/reports` | `n=1`，`每日股票分析报告_20261202.xlsx`（`job_id=0,fallback=true,size=277KB`）；台账 Excel 链接恢复 |
+| 接口 `/api/scan/report-context?job_id=135` | `ok=true, fallback=true`：indexes 11列×8行、sectors 14列×8行、**related 7列×64行**（修复前为 0）、diag 3列×32行 |
+| 下载直链（18601 `/reports/`） | HTTP 200 / `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` / 284602 bytes；openpyxl 复核 4 sheet，`行业板块` 75行×14列 |
+| 浏览器端到端（`https://o3.zzhappyxiaowu.dpdns.org`，带鉴权） | 详情页出现「板块分析」三区块：📊 各大指数研判（8）/ 🏭 行业板块研判（**6 板块 · 48 强相关个股**）/ 🔍 六门闩诊断；Excel 下载区显示日报链接；台账 6 条 `a.report-link`；**JS 错误 0** |
+| 截图 | `W265_生产板块分析页验证.png` / `W265_生产台账Excel链接验证.png` |
+| 设计文档 md5 | 六处一致 `06871dc5745dc2a0ad13c2aad3cd5d2e`（本地根/docs + O3 Rust 根/docs + O3 Python 根/docs） |
 
 ## 五、边界与后续
 - 日报是 cron 每日生成；某 job 无专属报告时指向的是「当前最新日报」，与该 job 的交易日可能不同（Python W162 同款语义）。若需 job 级精确对应，须恢复 job 专属报告落盘（另立需求）。
