@@ -699,7 +699,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W265）（57 份）
+## 十三、全栈 Rust 重构（W195–W266）（58 份）
+
+> **W266（2026-12-03）· 自选股持仓/子目录写开关恢复 + 子目录读兜底修复 + 30m K 完整性核查**：
+> - 触发：用户「自选股支持标记持仓，支持建立子目录，检查板块和自选股的 30k 完整性」。
+> - 诊断：持仓标记(`/api/watchlist/hold`)、子目录建立(`/api/watchlist/board`)代码与 UI 均在（W113/W219/W226/W253），但生产 `MYSTERY_WRITE_ENABLED=0` 使所有写 API 被 `write_guard` 拦截返回 **403** —— 这才是功能不可用根因。另发现 `/api/watch/boards` 返回空 `boards:[]`：W233 原生重构 `native_data::board_symbols_map` 只读 `tdx_boards.json` 快照，O3 无此文件，漏了 W226 的 watchlist `board` 字段兜底（Python 桥接脚本有但已随原生化失效）。
+> - 修复：①生产写开关 `MYSTERY_WRITE_ENABLED` 0→1，继承 12 项原 env 优雅重启（PID 1598871，health `write_enabled=true`）；②`native_data.rs` 新增 `boards_from_items()` 纯函数，`board_symbols_map` 在快照目录成分为空时回退 watchlist `board` 字段反查；③新增 3 条单测 `w266_boards_from_items_*`。
+> - 自测：`cargo test -p mystery-server --release w266` 3/3 PASS；全量 workspace 测试全绿；持仓/子目录写闭环 HTTP 200 且 watchlist.json sha256 逐字节恢复（`1d7aed5b…`）零残留。
+> - 30m K 核查结论：**在册自选股完整**（249/252 只 ≥295 根、更新至 12-02；5 只旧权重股 85 根停在 11-20，已不在当前自选股，属历史残留）；**板块设计上无 30m K**（`sector_kline` 仅日 K，722 板块、2025-01-02→2026-12-02、更新完整），`stock_kline_min30` 为自选股专用，板块 30m 不在原版口径内。
+> - 遗留：`systemd/mystery-rust.service` 仍为 `MYSTERY_WRITE_ENABLED=0`（当前进程为手动 nohup 不受影响；将来若切 systemd 需同步改 1）。交付 `W266_自选股持仓子目录写开关与30mK完整性_自测交付.md`。
+
 
 > **W265（2026-12-03）· Excel 报告「板块分析」缺失修复（Rust 回退最新日报）**：
 > - 触发：用户反馈「excel 报告中没有板块分析」，场景确认 ①网页板块分析页空白 ②下载 xlsx 缺板块 sheet。
