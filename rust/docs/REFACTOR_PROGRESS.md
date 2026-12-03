@@ -67,7 +67,9 @@
 ## 三、测试状态
 
 - W489 对拍测试：5 股 × (8 mystery 区 + candlestick + 10 顶层) 全部 diff=0
-- 全量 `cargo test -p mystery-core`：14 个测试二进制（待本批最终确认）
+- 全量 `cargo test -p mystery-core`：14 个测试二进制全部 ok，0 failed（51 个测试）
+- 全 workspace `cargo check --workspace`：通过（0 error，仅历史 warning）
+- 本地 HEAD 与 GitHub origin/main 一致：`5da07a7`
 - 独立 gold 测试：candlestick_gold / patterns_adv_gold / indicators_gold / score_gold 等全绿
 
 ## 四、下一批计划

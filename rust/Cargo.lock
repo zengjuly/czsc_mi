@@ -2075,6 +2075,7 @@ dependencies = [
  "chrono",
  "czsc-core",
  "serde_json",
+ "sha1",
 ]
 
 [[package]]
