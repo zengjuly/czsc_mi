@@ -30,6 +30,7 @@
 - **扫描任务台账**：新增「序号」自然编号列；编排任务行补齐交易日（`created_at`）/耗时（时间差）；两类记录均新增「删除」按钮（原生 confirm 二次确认），后端新增 `POST /api/task/delete` 与 `POST /api/scan/job/delete`（写保护 + 参数校验，拒删运行中任务）。
 - **个股分析页**：个股详情新增财务信息（PE/PB/ROE/股息率）、250 日线主升浪、三浪主升结构三区，与 Excel 报表拉齐；指数/板块详情新增主力吸筹四层证据链 + 结论、典型 K 线组合形态两区，与个股拉齐；修复年线三态显示 bug。
 - 验证：`cargo check` server/wasm、`trunk build --release` 全通过；删除接口鉴权+参数校验 400 生效；O3 生产 Chromium 实机逐页验证字段/数值与 payload 一致，服务重启后 health 200。
+- **GitHub Actions CI（run #47144445473，sha=f443fda）：全部 success**（Test core / Build server / Build web wasm / Package / Upload artifact），CI 链接：https://github.com/zengjuly/czsc_mi/actions/runs/47144445473
 - 交付文档：`docs/W496_三页UI改造_自测交付.md`。
 
 ### W489 完整 payload 编排器
