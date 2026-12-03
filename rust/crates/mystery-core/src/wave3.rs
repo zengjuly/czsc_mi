@@ -845,6 +845,203 @@ fn bars_from_value(v: &Value) -> Vec<Bar> {
     }).collect()).unwrap_or_default()
 }
 
+// ---------------- 8. W501：组合引擎编排层（按扫描池重算） ----------------
+//
+// 对齐 Python `mystery.services.wave3_scan.attach_wave3_to_results`：
+// 全量日 K → resample 周/月（W-FRI/ME）→ 逐票 evaluate → 候选收 returns →
+// evaluate_portfolio → summary + compact 回填到每条扫描结果。
+// 与 W245 的 `evaluate_portfolio` 纯函数同源，本层只补「从裸日 K 出发」的编排。
+
+/// 日历日 → days since 1970-01-01（与 analyze_payload 同算法）。
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_ymd(s: &str) -> Option<(i64, i64, i64)> {
+    let p: Vec<&str> = s.get(..10)?.split('-').collect();
+    if p.len() != 3 { return None; }
+    Some((p[0].parse().ok()?, p[1].parse().ok()?, p[2].parse().ok()?))
+}
+
+/// 该日期所在周的周五 key（pandas W-FRI）。1970-01-01 周四(weekday=3, Mon=0)。
+fn week_key(y: i64, m: i64, d: i64) -> i64 {
+    let days = days_from_civil(y, m, d);
+    let weekday = (days + 3).rem_euclid(7);
+    days + (4 - weekday)
+}
+
+/// 按 pandas W-FRI / ME 口径重采样（剔除周末；high=max/low=min/open=first/
+/// close=last/volume=sum；counts<min 丢弃但保留最后一组）。对齐 Python
+/// `mystery.adapters.market.resample`（_RULE/_MIN_BARS/_AGG）。
+pub fn resample_bars(daily: &[Bar], weekly: bool) -> Vec<Bar> {
+    if daily.is_empty() { return Vec::new(); }
+    let min_bars = if weekly { 3 } else { 10 };
+    let mut groups: BTreeMap<i64, Vec<&Bar>> = BTreeMap::new();
+    for b in daily {
+        let Some((y, m, d)) = parse_ymd(&b.dt) else { continue };
+        let weekday = (days_from_civil(y, m, d) + 3).rem_euclid(7);
+        if weekday >= 5 { continue; } // 剔除周末
+        let key = if weekly { week_key(y, m, d) } else { y * 12 + m };
+        groups.entry(key).or_default().push(b);
+    }
+    let total = groups.len();
+    let mut out = Vec::with_capacity(total);
+    for (idx, (_key, g)) in groups.into_iter().enumerate() {
+        if g.len() < min_bars && idx + 1 < total { continue; }
+        let last = g[g.len() - 1];
+        out.push(Bar {
+            dt: last.dt.clone(),
+            open: g[0].open,
+            high: g.iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max),
+            low: g.iter().map(|b| b.low).fold(f64::INFINITY, f64::min),
+            close: last.close,
+            volume: g.iter().map(|b| b.volume).sum(),
+        });
+    }
+    out
+}
+
+/// 由日 K 收盘价算日收益（按日期对齐，供相关性矩阵使用）。对齐 Python
+/// `wave3_scan._returns`：out[dt] = c/prev_c - 1。
+pub fn daily_returns(daily: &[Bar]) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let mut prev: Option<f64> = None;
+    for b in daily {
+        let c = b.close;
+        if c <= 0.0 || b.dt.is_empty() { continue; }
+        if let Some(p) = prev {
+            if p > 0.0 { out.push((b.dt.clone(), c / p - 1.0)); }
+        }
+        prev = Some(c);
+    }
+    out
+}
+
+/// assessment → 精简字段（对齐 Python `wave3_scan._wave3_compact`）。
+pub fn compact(a: &Value) -> Value {
+    let pos = obj(a, "positions");
+    let wave = obj(a, "wave");
+    let sizing = obj(a, "sizing");
+    let rules = obj(a, "rules");
+    let wf = obj(a, "workflow");
+    let zone = json!({
+        "月线": obj(&obj(&pos, "月线"), "位置"),
+        "周线": obj(&obj(&pos, "周线"), "位置"),
+        "日线": obj(&obj(&pos, "日线"), "位置"),
+    });
+    json!({
+        "verdict": obj(a, "verdict"),
+        "phase": obj(&wave, "phase"),
+        "position": obj(&pos, "位置摘要"),
+        "resonance": obj(&pos, "共振"),
+        "trend_ok": jbool(&obj(&pos, "趋势允许")),
+        "zone": zone,
+        "stage": obj(&wf, "stage"),
+        "stage_name": obj(&wf, "stage_name"),
+        "hard": format!("{}/{}", jnum(&obj(&rules, "hard_pass")).unwrap_or(0.0) as i64,
+                        jnum(&obj(&rules, "hard_total")).unwrap_or(0.0) as i64),
+        "quality": obj(&rules, "rule_quality"),
+        "failed_hard": obj(&rules, "failed_hard"),
+        "entry": obj(&wave, "entry_price"),
+        "stop": obj(&wave, "stop_price"),
+        "lots": obj(&sizing, "suggested_lots"),
+        "shares": obj(&sizing, "suggested_shares"),
+        "risk_amount": obj(&sizing, "suggested_risk_amount"),
+        "scale_down": obj(&sizing, "scale_down"),
+        "reason": obj(a, "verdict_reason"),
+    })
+}
+
+/// evaluate_portfolio 结果 → 组合摘要（对齐 Python `_wave3_portfolio_summary`）。
+/// `extra` 为编排元数据（enabled/strict/requested/loaded/failed/auto_limited/
+/// cap_reason/cap/pool_size），逐键覆盖合并。
+pub fn portfolio_summary(result: &Value, extra: &Value) -> Value {
+    let p = obj(result, "portfolio");
+    let acct = obj(result, "account");
+    let hp = obj(&p, "high_corr_pairs").as_array().map(|a| a.len()).unwrap_or(0);
+    let ap = obj(&p, "assumed_pairs").as_array().map(|a| a.len()).unwrap_or(0);
+    let mut out = json!({
+        "scanned": obj(result, "scanned"),
+        "candidates": obj(result, "candidates"),
+        "equity": obj(&acct, "equity"),
+        "risk_pct": obj(&acct, "risk_pct"),
+        "sum_risk": obj(&p, "sum_risk"),
+        "portfolio_risk": obj(&p, "portfolio_risk"),
+        "total_risk_pct": obj(&p, "total_risk_pct"),
+        "scale_down": obj(&p, "scale_down"),
+        "high_corr_pairs": hp,
+        "assumed_pairs": ap,
+        "matrix_psd": obj(&p, "matrix_psd"),
+        "max_total_risk_pct": obj(&p, "max_total_risk_pct"),
+        "note": obj(&p, "note"),
+        "disclaimer": DISCLAIMER,
+    });
+    if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
+        for (k, v) in e { o.insert(k.clone(), v.clone()); }
+    }
+    out
+}
+
+/// W501 编排入口：从裸日 K 列表按扫描池重算三浪组合，输出每票 compact 与共享 summary。
+///
+/// `rows` 每项形如 `{symbol, name, daily:[{dt,open,high,low,close,volume}]}`。
+/// 对齐 Python `attach_wave3_to_results` 的 W88 流式路径：全量日 K → resample →
+/// evaluate → 候选收 returns → evaluate_portfolio → summary + compact。
+/// `pool_meta` 为 summary 编排元数据（requested/loaded/failed/pool_size 等）。
+pub fn evaluate_portfolio_from_rows(rows: &[Value], equity: f64, risk_pct: f64,
+                                    strict: bool, pool_meta: &Value) -> Value {
+    let mut items: Vec<Value> = Vec::with_capacity(rows.len());
+    let returns = Map::new();
+    for r in rows {
+        let daily = bars_from_value(&obj(r, "daily"));
+        if daily.is_empty() { continue; }
+        let weekly = resample_bars(&daily, true);
+        let monthly = resample_bars(&daily, false);
+        items.push(json!({
+            "symbol": obj(r, "symbol"),
+            "name": obj(r, "name"),
+            "daily": daily.iter().map(|b| json!({"dt": b.dt, "open": b.open,
+                "high": b.high, "low": b.low, "close": b.close, "volume": b.volume})).collect::<Vec<_>>(),
+            "weekly": weekly.iter().map(|b| json!({"dt": b.dt, "open": b.open,
+                "high": b.high, "low": b.low, "close": b.close, "volume": b.volume})).collect::<Vec<_>>(),
+            "monthly": monthly.iter().map(|b| json!({"dt": b.dt, "open": b.open,
+                "high": b.high, "low": b.low, "close": b.close, "volume": b.volume})).collect::<Vec<_>>(),
+        }));
+    }
+    let empty: Vec<Value> = Vec::new();
+    let result = evaluate_portfolio(&items, equity, risk_pct, &returns, strict, 100, None);
+    // evaluate_portfolio 内部逐票 evaluate 后才知道候选；用结果回填候选 returns。
+    // 重跑一次以获得候选收益序列，对齐 Python（只对候选收 returns）。
+    let mut cand_returns = Map::new();
+    for a in result["results"].as_array().unwrap_or(&empty) {
+        if jstr(a, "verdict") == "候选" {
+            let sym = jstr(a, "symbol");
+            if let Some(r) = rows.iter().find(|x| jstr(x, "symbol") == sym) {
+                let b = bars_from_value(&obj(r, "daily"));
+                let ret: Map<String, Value> = daily_returns(&b).into_iter()
+                    .map(|(d, v)| (d, json!(v))).collect();
+                cand_returns.insert(sym.to_string(), json!(ret));
+            }
+        }
+    }
+    // 用候选 returns 重算一次相关性/风险/缩放（首次 returns 为空仅用于识别候选）。
+    let result = evaluate_portfolio(&items, equity, risk_pct, &cand_returns, strict, 100, None);
+    let mut compacts = Map::new();
+    for a in result["results"].as_array().unwrap_or(&empty) {
+        compacts.insert(jstr(a, "symbol").to_string(), compact(a));
+    }
+    json!({
+        "summary": portfolio_summary(&result, pool_meta),
+        "compacts": compacts,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

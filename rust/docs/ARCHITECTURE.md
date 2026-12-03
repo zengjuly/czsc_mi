@@ -1,7 +1,9 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W500（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W501（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
+> W501 新增：`wave3::evaluate_portfolio_from_rows` 编排层，bg/top10 落库前按当前扫描池逐票重算
+> wave3 compact + wave3_portfolio summary，消除全市场快照口径残留（pool_size 5585→17）。
 > W500 新增：vendor 上游 `czsc-signals`/`czsc-ta`/`czsc-signal-macros` 三 crate（MIT，同源生产
 > `_native.abi3.so`），`native_signals` 原生计算 bs_flag/divergence，去 `chan_signals` 快照透传。
 
@@ -113,6 +115,7 @@ gantt
     patterns 4大经典形态        :done, 6, 7
     chan 缠论结构16字段         :done, 7, 8
     买卖点/背驰信号原生化 W500      :done, 8, 9
+    wave3组合引擎按池重算 W501      :done, 9, 10
     section 桥接原生化
     去 sector_scan_panel.py stocks/top10 :done, 9, 10
     去 sector_scan_panel.py bg           :done, 10, 11
@@ -169,9 +172,11 @@ sequenceDiagram
     R->>DB: log_finish（done/error + job_id + n_results）
 ```
 
-> 边界：`wave3`/`wave3_portfolio` 组合字段随扫描池规模变化（快照取全市场口径 vs
-> Python 按板块池重算），属组合引擎语义差异；核心个股字段（mystery 9 区/chan/
-> candlestick/score/advice 等）对拍 diff=0。
+> **W501 已消除组合字段残留差异**：bg/top10 落库前调用
+> `recompute_wave3_portfolio`（core `evaluate_portfolio_from_rows`），按当前扫描池
+> 逐票重算 wave3 compact + wave3_portfolio summary（pool_size 从全市场 5585 纠正为
+> 板块 17），与 Python `attach_wave3_to_results` 逐字段 diff=0。核心个股字段
+> （mystery 9 区/chan/candlestick/score/advice 等）亦对拍 diff=0。
 
 ## 四、请求链路示例（扫描报告详情 · 板块分析）
 
@@ -215,6 +220,7 @@ sequenceDiagram
 | patterns 4 大经典形态 | ✅ W491 对拍通过 | 头肩/双重/三角/楔形，5 股 diff=0 |
 | chan 缠论结构（16 字段） | ✅ W497 对拍通过 | czsc-core 1.0.2 `_extract` 等价，1d/1w×5 股 diff=0 |
 | chan bs_flag/divergence 信号 | ✅ W500 对拍通过 | vendor czsc-signals 原生计算，5 股 × 2 freq × 2 字段与金标一致，去快照透传 |
+| wave3/wave3_portfolio 组合引擎 | ✅ W501 对拍通过 | 按扫描池逐票重算 compact+summary，17 只池与 16 候选池逐字段 diff=0，O3 job28 pool_size=17 |
 | sector_scan_panel.py stocks/top10 桥接 | ✅ W498 已去除 | 原生快照编排 + 写库，与个股详情同源 |
 | sector_scan_panel.py bg 桥接 | ✅ W499 已去除 | `--bg-sector` 原生子进程 + 全市场完整快照 + 进度心跳 + 写库终态 |
 | sector_scan_panel.py 整体 | ✅ 可下线 | 三子命令全无 Rust 调用者，脚本仅留作对拍基准 |

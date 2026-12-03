@@ -1,11 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W500（bs_flag/divergence 信号原生化，待提交）
-> 最新工作：W500 去 `chan_signals` 快照透传——vendor 上游 waditu/czsc 1.0.2 的
-> `czsc-signals`/`czsc-ta`/`czsc-signal-macros`（MIT，同源生产 `_native.abi3.so`），
-> 新增 `native_signals` 模块复刻 Python `signal_flags`，5 股 × 2 freq × 2 字段与金标全一致。
-> 历史：W499 bg 后台扫描原生化（去最后一块板块 Python 桥接）；W498 stocks/top10 原生化；
-> W497 chan 16 字段原生化；W496 三页 UI 改造。
+> 更新时间：2026-12-04　当前工作树：W501（wave3 组合引擎按扫描池重算，自测/O3 验证通过）
+> 最新工作：W501 消除 W499/W500 确认的唯一残留差异——bg/top10 落库前按当前扫描池
+> 逐票重算 wave3 compact + wave3_portfolio summary（pool_size 全市场 5585→板块 17），
+> 与 Python `attach_wave3_to_results` 逐字段 diff=0。
+> 历史：W500 bs_flag/divergence 信号原生化（去 chan_signals 透传）；W499 bg 后台扫描原生化；
+> W498 stocks/top10 原生化；W497 chan 16 字段原生化；W496 三页 UI 改造。
 
 ## 一、总体进度
 
@@ -21,6 +21,7 @@
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
 | analyze_payload 编排器 | ✅ 100% | mystery 9 区 + candlestick + chan 16 字段（W497）+ 顶层，全部对拍 diff=0 |
 | chan 信号 bs_flag/divergence | ✅ W500 | vendor czsc-signals 原生计算，5 股 × 2 freq × 2 字段与金标一致，去快照透传 |
+| wave3/wave3_portfolio 组合引擎 | ✅ W501 | 按扫描池逐票重算 compact+summary，17 只池与 16 候选池逐字段 diff=0，去全市场快照口径残留 |
 | sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
 | sector_scan_panel.py bg | ✅ W499 | `--bg-sector` 子进程原生全量扫描 + 进度心跳 + 写库 + 终态，去最后 1 处 Python 调用 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
@@ -29,9 +30,34 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），14 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501）
 
-### W500 bs_flag/divergence 买卖点/背驰信号原生化（最新）
+### W501 wave3/wave3_portfolio 组合引擎按池重算（最新）
+
+- **背景**：W499/W500 确认的唯一残留差异——bg/top10 直接取全市场 `market` 快照，
+  `wave3_portfolio` 是全市场 5585 只算出的组合摘要（portfolio_risk=84635.01 /
+  scale_down=0.7089），未按当前板块池（17 只）重算。Python `attach_wave3_to_results`
+  每次按池逐票 evaluate + 组合，属真实业务口径缺口（板块扫描报告显示错误组合风险）。
+- **方案**：复用 W245 已对拍的 `wave3::evaluate_portfolio` 纯函数，补齐「从裸日 K 出发」编排层。
+  - `mystery-core::wave3` 新增 5 函数：`resample_bars`（W-FRI/ME）、`daily_returns`、
+    `compact`（17 字段）、`portfolio_summary`（15 字段）、`evaluate_portfolio_from_rows`。
+  - **两次 evaluate_portfolio**：首次空 returns 识别候选，再按候选收日收益序列二次重算
+    相关性/风险/缩放，对齐 Python「先逐票 evaluate、只对候选收 returns、再一次组合」语义。
+  - `mystery-server::native_scan` 新增 `wave3_config`/`wave3_full_daily`（全量日 K）/
+    `recompute_wave3_portfolio`，在 `scan_top10_native` 与 `bg_sector_scan` 落库前原地回填
+    `wave3`+`wave3_portfolio`；失败保留快照值（附加策略硬隔离）。
+  - 开关：`MYSTERY_SCAN_WAVE3=0` 跳过；equity/risk_pct/strict 读 env，对齐 Python 默认。
+- **金标**：生产 venv 跑 Python 真实函数导出两份——
+  17 只板块池（candidates=0，scale_down=1）+ 16 只真实候选池（15 候选，
+  portfolio_risk=84635.01，scale_down=0.7089）。
+- **验证**：`w501_wave3_portfolio_gold` 3/3（summary+compacts 逐字段 diff=0）、
+  `wave3_gold` 5/5 无回归、`native_scan` 2/2、`cargo check --workspace` 通过、
+  O3 release 编译通过。**O3 生产实机**：直接跑 `--bg-sector 881167` → job28 n=17，
+  pool_size 从 job27 的 5585 纠正为 17，scanned=17/failed=0/scale_down=1.0，
+  wave3 compact 与 Python 金标 `diff keys: []`。
+- 交付文档：`docs/W501_wave3组合引擎按池重算_自测交付.md`。
+
+### W500 bs_flag/divergence 买卖点/背驰信号原生化
 
 - **背景**：W497/W499 共同边界——`chan.bs_flag/divergence` 属 Python 6C 门控层
   （`czsc_adapter.signal_flags()`），由 `PayloadInput.chan_signals` 快照透传；
@@ -168,6 +194,8 @@
 
 ## 三、测试状态
 
+- **W501 组合引擎对拍**：17 只板块池 + 16 只候选池的 summary/compacts 逐字段 diff=0；
+  O3 job28 pool_size=17（纠正自 job27 的 5585），compact 与金标 diff keys: []。
 - W489/W491 对拍测试：5 股 × (9 mystery 区 + candlestick + 10 顶层) 全部 diff=0（patterns 区 W491 本批纳入）
 - 全量 `cargo test -p mystery-core`：14 个测试二进制全部 ok，0 failed（56 个测试）
 - 全 workspace `cargo check --workspace`：通过（0 error，仅历史 warning）
@@ -181,12 +209,12 @@
 
 ## 四、下一批计划
 
-1. **wave3/wave3_portfolio 组合引擎原生化**：W499/W500 已确认这是 bg 对拍的唯一残留差异
-   （组合风险敞口随扫描池变化），需把三浪组合评估从 Python 迁到 Rust。
-2. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
+1. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
    引用后可删脚本（当前保留作对拍基准）。
-3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
-   - 注：W498/W499/W500 已本地提交，GitHub push 待连接器授权恢复后执行。
+2. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+   - 注：W498/W499/W500 已于 2026-12-04 push 至 GitHub origin/main；W501 本批待提交。
+3. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
+   可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 
 ## 五、铁律清单（贯穿全程）
 

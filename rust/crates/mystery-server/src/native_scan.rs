@@ -287,7 +287,9 @@ pub fn scan_top10_native(sql: &SqlClient, code: &str, name: &str) -> Result<Valu
     if codes.is_empty() {
         return Ok(json!({"ok": false, "error": "板块无成分股（含自动同步仍为空）"}));
     }
-    let rows = build_rows(sql, &codes);
+    let mut rows = build_rows(sql, &codes);
+    // W501：按 top10 池重算 wave3 组合（去快照全市场口径）。
+    recompute_wave3_portfolio(sql, &mut rows);
     let job_id = persist_scan(sql, name, codes.len(), &rows, Some(10))?;
     Ok(json!({
         "ok": true, "code": code, "name": name,
@@ -350,6 +352,99 @@ fn market_snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
     serde_json::from_str::<Value>(&raw).ok()
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// W501：三浪组合引擎按扫描池重算（去快照 wave3_portfolio 全市场口径残留）。
+// 对齐 Python `mystery.services.wave3_scan.attach_wave3_to_results`：
+// 全量日 K → resample 周/月 → 逐票 evaluate → 候选收 returns → 组合风险/缩放 →
+// summary + compact 回填。核心纯函数在 mystery-core::wave3（W501 已对拍 diff=0）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 读 wave3 运行参数（对齐 Python runtime_settings/env 默认）。
+/// MYSTERY_SCAN_WAVE3=0 时跳过重算（保留快照值）。
+fn wave3_config() -> (bool, f64, f64, bool) {
+    let enabled = std::env::var("MYSTERY_SCAN_WAVE3")
+        .ok().map(|s| !matches!(s.trim(), "0" | "false" | "False" | "no"))
+        .unwrap_or(true);
+    let eq = std::env::var("MYSTERY_WAVE3_EQUITY").ok()
+        .and_then(|s| s.parse().ok()).unwrap_or(1_000_000.0);
+    let rp = std::env::var("MYSTERY_WAVE3_RISK_PCT").ok()
+        .and_then(|s| s.parse().ok()).unwrap_or(0.01);
+    let strict = std::env::var("MYSTERY_SCAN_WAVE3_STRICT").ok()
+        .map(|s| matches!(s.trim(), "1" | "true" | "True" | "yes"))
+        .unwrap_or(false);
+    (enabled, eq, rp, strict)
+}
+
+/// 读某 symbol 的全量日 K（wave3 原始输入，不限根数，对齐 Python `_daily_from_db`）。
+fn wave3_full_daily(sql: &SqlClient, symbol: &str) -> Vec<Value> {
+    let dbc = db_code_of(symbol);
+    let rs = match sql.exec_blocking(
+        "SELECT date, open, high, low, close, volume FROM stock_kline_data \
+         WHERE code=? AND period='daily' ORDER BY date ASC",
+        vec![json!(dbc)],
+    ) {
+        Ok(rs) => rs,
+        Err(_) => return Vec::new(),
+    };
+    rs.rows.iter().map(|r| json!({
+        "dt": rs.str_at(r, "date").unwrap_or_default(),
+        "open": rs.f64_at(r, "open").unwrap_or(0.0),
+        "high": rs.f64_at(r, "high").unwrap_or(0.0),
+        "low": rs.f64_at(r, "low").unwrap_or(0.0),
+        "close": rs.f64_at(r, "close").unwrap_or(0.0),
+        "volume": rs.f64_at(r, "volume").unwrap_or(0.0),
+    })).collect()
+}
+
+/// 按当前扫描池重算 wave3 组合，把每只的 `wave3`（compact）与共享
+/// `wave3_portfolio`（summary）回填到 rows（原地）。失败时保留快照原值，
+/// 不影响既有扫描结果（对齐 Python 的附加策略硬隔离）。
+fn recompute_wave3_portfolio(sql: &SqlClient, rows: &mut [Value]) {
+    let (enabled, eq, rp, strict) = wave3_config();
+    if !enabled || rows.is_empty() { return; }
+
+    let mut w3rows: Vec<Value> = Vec::with_capacity(rows.len());
+    let mut idx_by_sym: Vec<usize> = Vec::with_capacity(rows.len());
+    for (i, r) in rows.iter().enumerate() {
+        let sym = r.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+        if sym.is_empty() { continue; }
+        let daily = wave3_full_daily(sql, sym);
+        if daily.len() < 60 { continue; } // Python MIN_BARS=60
+        w3rows.push(json!({
+            "symbol": sym,
+            "name": r.get("name").cloned().unwrap_or_else(|| json!(sym)),
+            "daily": daily,
+        }));
+        idx_by_sym.push(i);
+    }
+    if w3rows.is_empty() { return; }
+
+    let loaded = w3rows.len();
+    let failed = rows.len().saturating_sub(loaded);
+    let pool_meta = json!({
+        "enabled": true, "strict": strict,
+        "requested": rows.len(), "loaded": loaded, "failed": failed,
+        "auto_limited": false, "cap_reason": "none", "cap": Value::Null,
+        "pool_size": rows.len(),
+    });
+    let out = mystery_core::wave3::evaluate_portfolio_from_rows(
+        &w3rows, eq, rp, strict, &pool_meta);
+    let summary = out.get("summary").cloned().unwrap_or(Value::Null);
+    let compacts = match out.get("compacts").and_then(|v| v.as_object()) {
+        Some(c) => c,
+        None => return,
+    };
+    for (i, sym_idx) in idx_by_sym.into_iter().enumerate() {
+        let sym = w3rows[i].get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+        if let Some(compact) = compacts.get(sym) {
+            if let Some(row) = rows.get_mut(sym_idx) {
+                row["wave3"] = compact.clone();
+                row["wave3_portfolio"] = summary.clone();
+            }
+        }
+    }
+}
+
 /// 原生后台全量扫描入口（对齐 sector_scan_panel.py::cmd_bg）。
 ///
 /// 由 `mystery-server --bg-sector CODE NAME TASK_ID` 子进程调用。逐只取
@@ -399,6 +494,9 @@ pub fn bg_sector_scan(sql: &SqlClient, code: &str, name: &str, task_id: &str) ->
         let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
         sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
     });
+
+    // W501：按当前板块池重算 wave3 组合（去全市场快照口径残留）。
+    recompute_wave3_portfolio(sql, &mut rows);
 
     match persist_scan(sql, name, total, &rows, None) {
         Ok(job_id) => {
