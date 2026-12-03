@@ -212,7 +212,7 @@
 1. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
    引用后可删脚本（当前保留作对拍基准）。
 2. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
-   - 注：W498/W499/W500 已于 2026-12-04 push 至 GitHub origin/main；W501 本批待提交。
+   - 注：W498/W499/W500/W501 已于 2026-12-04 push 至 GitHub origin/main（W501 commit `f711e5b`，CI run #65）。
 3. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
    可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 
