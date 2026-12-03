@@ -495,6 +495,8 @@ fn MarketDetailView(data: Value, kind: String) -> impl IntoView {
     let acc = data.get("accumulation").cloned().unwrap_or(Value::Null);
     let acc_label = s("accumulation_level");
     let acc_stage = jstr(&acc, "stage");
+    let acc_ev = jarr(&acc, "evidence");
+    let acc_conclusion = jstr(&acc, "conclusion");
     let related = arr_of(&data, "related");
     let is_sector = kind == "sector";
     view! {
@@ -510,9 +512,32 @@ fn MarketDetailView(data: Value, kind: String) -> impl IntoView {
                     {if is_sector { view! { <td>{num("strength_score")}" "{if data.get("strength_up").and_then(|x|x.as_bool()).unwrap_or(false) {"↑走强"} else {"↓走弱"}}</td> }.into_any() } else { view! { <td>"—"</td> }.into_any() }}
                 </tr>
             </table>
-            <p><strong>"主力吸筹: "</strong>{acc_label}"  阶段: " {acc_stage}</p>
-            <p><strong>"日K形态: "</strong>{s("candle_daily")}</p>
-            <p><strong>"周K形态: "</strong>{s("candle_weekly")}</p>
+
+            // W496：指数/板块与个股「主力吸筹研判」拉齐 —— 四层证据链 + 结论 + 量能/回撤。
+            <details open=if ["strong","medium"].contains(&jstr(&acc,"level").as_str()) { true } else { false }>
+                <summary>"主力建仓 / 吸筹研判：" {acc_label.clone()}</summary>
+                <p class="muted">"阶段 " {acc_stage}" · 四层证据链（位置/量能/筹码/阶段），仅展示不进综合分"</p>
+                <table class="grid">
+                    <tr><th>"回撤%"</th><th>"量能"</th><th>"20日涨跌%"</th><th>"年线"</th><th>"换手20日"</th></tr>
+                    <tr>
+                        <td class="num">{jfmt(&acc,"retrace_pct")}</td>
+                        <td>{jstr(&acc,"vol_state")}</td>
+                        <td class="num">{jfmt(&acc,"chg_20d")}</td>
+                        <td>{match jtri(&acc,"above_year") { Some(true)=>"站上".to_string(), Some(false)=>"跌破".to_string(), None=>"未知".to_string() }}</td>
+                        <td class="num">{jfmt(&acc,"turnover_20")}</td>
+                    </tr>
+                </table>
+                <ul>{acc_ev.into_iter().map(|e| view! { <li>{vstr(&e)}</li> }).collect::<Vec<_>>()}</ul>
+                <p><strong>"结论: "</strong>{acc_conclusion}</p>
+            </details>
+
+            // W496：K 线形态明细（日/周）与个股「典型K线组合」区块对齐。
+            <details>
+                <summary>"典型 K 线组合形态（日K / 周K）"</summary>
+                <p><strong>"日 K: "</strong>{s("candle_daily")}</p>
+                <p><strong>"周 K: "</strong>{s("candle_weekly")}</p>
+            </details>
+
             {if is_sector && !related.is_empty() { view! { <div>
                 <h4>"强相关个股（板块指数 Pearson topN）"</h4>
                 <table class="grid">
@@ -525,6 +550,7 @@ fn MarketDetailView(data: Value, kind: String) -> impl IntoView {
                     }).collect::<Vec<_>>()}
                 </table>
             </div> }.into_any() } else { view! { <span></span> }.into_any() }}
+            <p class="muted">"注：指数/板块无个股财务与缠论结构，研判口径与原版 analyze_index / analyze_sector 一致；个股完整明细请查个股代码。"</p>
         </div>
     }
 }
@@ -647,7 +673,16 @@ fn ScanView() -> impl IntoView {
             match fetch_json("/api/scan/jobs?n=20").await {
                 Ok(v) => {
                     // W242：全市场扫描页只列任务入口，不自动加载详情（详情走"扫描任务台账"单独打开）
-                    set_jobs.set(arr_of(&v, "items"));
+                    let items = arr_of(&v, "items");
+                    // W496：任务列表改为下拉；默认选中最新一个 job 并加载其表格。
+                    if let Some(first) = items.first() {
+                        let id = first.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                        if id > 0 && job_id.get() == 0 {
+                            set_job_id.set(id);
+                            load_table(id, sig_filter.get(), set_columns, set_raw, set_err);
+                        }
+                    }
+                    set_jobs.set(items);
                 }
                 Err(e) => set_err.set(Some(e)),
             }
@@ -701,17 +736,24 @@ fn ScanView() -> impl IntoView {
             <h2>"扫描任务"</h2>
             <button on:click=move |_| load_jobs()>"刷新任务"</button>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
-            <div class="chip-list">
-                {move || jobs.get().into_iter().map(|j| {
-                    let id = j.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
-                    let sel = job_id.get() == id;
-                    let date = j.get("trade_date").and_then(|x| x.as_str()).unwrap_or("");
-                    let nok = j.get("n_ok").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
-                    let nfail = j.get("n_fail").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
-                    let label = format!("job#{} · {} · {} ok/{} fail", id, date, nok, nfail);
-                    view! { <button class=if sel { "chip sel" } else { "chip" }
-                        on:click=move |_| on_job(id)>{label}</button> }
-                }).collect::<Vec<_>>()}
+            // W496：任务列表改为下拉选择，选中即加载该 job 结果表
+            <div class="filter-bar job-select-bar">
+                <label for="scan-job-select">"扫描任务"</label>
+                <select id="scan-job-select" prop:value=move || job_id.get().to_string()
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if let Ok(id) = v.parse::<i64>() { on_job(id); }
+                    }>
+                    {move || jobs.get().into_iter().map(|j| {
+                        let id = j.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                        let date = j.get("trade_date").and_then(|x| x.as_str()).unwrap_or("");
+                        let nok = j.get("n_ok").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                        let nfail = j.get("n_fail").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
+                        let label = format!("#{} · {} · {} ok/{} fail", id, date, nok, nfail);
+                        view! { <option value=id.to_string()>{label}</option> }
+                    }).collect::<Vec<_>>()}
+                </select>
+                <span class="muted">"共 " {move || jobs.get().len()} " 个任务（详情在下方台账单独打开）"</span>
             </div>
             <div class="chip-list">
                 {move || {
@@ -1266,6 +1308,30 @@ fn TaskPanel() -> impl IntoView {
             }
         });
     };
+    // W496：删除台账记录（编排任务 / 历史扫描 job）。
+    let del_task = move |tid: String| {
+        if !confirm_delete("该编排任务记录") { return; }
+        let t = tid.clone();
+        set_msg.set(format!("删除任务 {} …", tid));
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"task_id": t});
+            match fetch_post("/api/task/delete", &body).await {
+                Ok(_) => { set_msg.set("已删除".to_string()); load_tasks(); }
+                Err(e) => set_msg.set(format!("删除失败: {}", e)),
+            }
+        });
+    };
+    let del_job = move |jid: i64| {
+        if !confirm_delete("该历史扫描记录（含结果）") { return; }
+        set_msg.set(format!("删除扫描 job#{} …", jid));
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"job_id": jid});
+            match fetch_post("/api/scan/job/delete", &body).await {
+                Ok(_) => { set_msg.set("已删除".to_string()); load_tasks(); }
+                Err(e) => set_msg.set(format!("删除失败: {}", e)),
+            }
+        });
+    };
 
     load_tasks();
 
@@ -1295,19 +1361,26 @@ fn TaskPanel() -> impl IntoView {
             {move || if msg.get().is_empty() { None }
                 else { Some(view! { <p class="muted">{msg.get()}</p> })}}
             // W242：后台任务编排 + 扫描任务台账合并为一张统一台账表
+            <p class="muted">"序号为自然编号（1,2,3…）；删除会移除整条台账记录，扫描 job 连同其结果一并删除。"</p>
             <div class="table-wrap">
             <table class="grid">
-                <tr><th>任务</th><th>来源</th><th>状态</th><th>进度</th><th>结果</th><th>交易日</th><th>耗时(s)</th><th>更新</th><th>Excel 报告</th><th>操作</th></tr>
+                <tr><th>序号</th><th>任务</th><th>来源</th><th>状态</th><th>进度</th><th>结果</th><th>交易日</th><th>耗时(s)</th><th>更新</th><th>Excel 报告</th><th>操作</th></tr>
                 // ① 后台编排任务（运行中/最近）
-                // W249：编排任务完成时带 job_id → 同样给「详情↗」+ Excel 下载链接，
-                // 与历史扫描 job 一致；运行中/无 job_id 的行才显示「—」。
-                {move || tasks.get().into_iter().map(|t| {
+                // W496：交易日取 created_at 日期；耗时取 created_at→updated_at 秒差；操作列补删除。
+                {move || tasks.get().into_iter().enumerate().map(|(idx, t)| {
                     let id = jstr(&t, "id");
                     let st = jstr(&t, "status");
                     let running = st == "running";
                     let stop_id = id.clone();
+                    let del_id = id.clone();
                     let job_id = jf64(&t, "job_id") as i64; // 0 = 尚无关联 job
                     let jid_detail = job_id;
+                    let created = jstr(&t, "created_at");
+                    let updated = jstr(&t, "updated_at");
+                    let trade_date = iso_date(&created);
+                    let duration = match iso_duration_sec(&created, &updated) {
+                        Some(s) => s.to_string(), None => "—".to_string(),
+                    };
                     // 按 job_id 匹配落盘 Excel 报告
                     let links: Vec<Value> = match_report_links(&reports.get(), job_id);
                     let excel_cell = if links.is_empty() {
@@ -1321,32 +1394,42 @@ fn TaskPanel() -> impl IntoView {
                             }).collect::<Vec<_>>()}
                         </span> }.into_any()
                     };
+                    let task_no = idx + 1;
+                    let id_title = id.clone();
+                    let id_show = id.clone();
                     view! { <tr>
-                        <td>{id}</td>
+                        <td class="num">{task_no}</td>
+                        <td title=id_title><span class="muted">{id_show}</span></td>
                         <td><span class="muted">"编排"</span></td>
                         <td>{st.clone()}</td>
                         <td>{format!("{}/{}", jf64(&t, "done") as i64, jf64(&t, "total") as i64)}</td>
                         <td>{jf64(&t, "n_results") as i64}</td>
-                        <td><span class="muted">"—"</span></td>
-                        <td><span class="muted">"—"</span></td>
-                        <td>{jstr(&t, "updated_at")}</td>
+                        <td>{trade_date}</td>
+                        <td>{duration}</td>
+                        <td>{updated.clone()}</td>
                         <td>{excel_cell}</td>
-                        <td>{if running {
-                            view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
-                        } else if job_id > 0 {
-                            view! { <button class="name-link" on:click=move |_| {
-                                if let Some(w) = web_sys::window() {
-                                    let url = format!("/?scan_job={}", jid_detail);
-                                    let _ = w.open_with_url_and_target(&url, "_blank");
-                                }
-                            }>"详情↗"</button> }.into_any()
-                        } else {
-                            view! { <span class="muted">"—"</span> }.into_any()
-                        }}</td>
+                        <td><span class="op-cell">
+                            {if running {
+                                view! { <button class="danger" on:click=move |_| stop(stop_id.clone())>"终止"</button> }.into_any()
+                            } else if job_id > 0 {
+                                view! { <button class="name-link" on:click=move |_| {
+                                    if let Some(w) = web_sys::window() {
+                                        let url = format!("/?scan_job={}", jid_detail);
+                                        let _ = w.open_with_url_and_target(&url, "_blank");
+                                    }
+                                }>"详情↗"</button> }.into_any()
+                            } else {
+                                view! { <span class="muted">"—"</span> }.into_any()
+                            }}
+                            {if !running { view! { <button class="danger" on:click=move |_| del_task(del_id.clone())>"删除"</button> }.into_any() }
+                             else { view! { <span></span> }.into_any() }}
+                        </span></td>
                     </tr> }
                 }).collect::<Vec<_>>()}
-                // ② 历史扫描 job（详情新标签独立打开 + Excel 下载链接）
-                {move || scan_jobs.get().into_iter().map(|j| {
+                // ② 历史扫描 job（详情新标签独立打开 + Excel 下载链接 + 删除）
+                {move || {
+                    let offset = tasks.get().len();
+                    scan_jobs.get().into_iter().enumerate().map(|(idx, j)| {
                     let id = jf64(&j, "id") as i64;
                     let jid2 = id;
                     // 匹配该 job 的落盘报告（Excel 4 sheet / MACD 明细）
@@ -1362,8 +1445,10 @@ fn TaskPanel() -> impl IntoView {
                             }).collect::<Vec<_>>()}
                         </span> }.into_any()
                     };
+                    let task_no = offset + idx + 1;
                     view! { <tr>
-                        <td>{"job#"}{id}</td>
+                        <td class="num">{task_no}</td>
+                        <td><span class="muted">"job#"{id}</span></td>
                         <td><span class="muted">"扫描"</span></td>
                         <td><span class="ok">"完成"</span></td>
                         <td><span class="muted">"—"</span></td>
@@ -1372,14 +1457,17 @@ fn TaskPanel() -> impl IntoView {
                         <td>{format!("{:.1}", jf64(&j, "duration_sec"))}</td>
                         <td>{jstr(&j, "started_at")}</td>
                         <td>{excel_cell}</td>
-                        <td><button class="name-link" on:click=move |_| {
-                            if let Some(w) = web_sys::window() {
-                                let url = format!("/?scan_job={}", jid2);
-                                let _ = w.open_with_url_and_target(&url, "_blank");
-                            }
-                        }>"详情↗"</button></td>
+                        <td><span class="op-cell">
+                            <button class="name-link" on:click=move |_| {
+                                if let Some(w) = web_sys::window() {
+                                    let url = format!("/?scan_job={}", jid2);
+                                    let _ = w.open_with_url_and_target(&url, "_blank");
+                                }
+                            }>"详情↗"</button>
+                            <button class="danger" on:click=move |_| del_job(id)>"删除"</button>
+                        </span></td>
                     </tr> }
-                }).collect::<Vec<_>>()}
+                }).collect::<Vec<_>>() }}
             </table>
             </div>
         </section>
@@ -3390,6 +3478,12 @@ fn StockFullView() -> impl IntoView {
                     let cs_weekly_hits = jarr(&cs_weekly, "hits");
                     let reasons = jarr(&mw, "判定依据");
                     let macd = jobject(&p, "macd");
+                    // W496：个股与 Excel 报表拉齐 —— 财务 / 250 日线主升浪 / 三浪 / 标签
+                    let fin = jobject(&p, "financial");
+                    let ylw = jobject(&p, "yearline_wave");
+                    let w3 = jobject(&p, "wave3");
+                    let labels = jarr(&p, "labels");
+                    let has_ylw = ylw.get("verdict").is_some();
                     view! {
                         <div class="detail">
                             <h2 class="stock-detail-title">{jstr(&p, "name")}"（"{jstr(&p, "symbol")}"）  " {jstr(&p, "trade_date")}</h2>
@@ -3404,6 +3498,64 @@ fn StockFullView() -> impl IntoView {
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
                             <p><strong>"一级行业板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}</p>
+
+                            // W496：财务信息（与 Excel 报表财务列同源）
+                            <details>
+                                <summary>"财务信息（PE / PB / ROE / 股息率）"</summary>
+                                <p class="muted">"报告期 " {jstr(&fin,"report_date")}"  · 财务数值来源同扫描/Excel 口径，随财报与估值同步更新"</p>
+                                <div class="table-wrap"><table class="grid">
+                                    <tr><th>"PE"</th><th>"PB"</th><th>"ROE%"</th><th>"ROE均%"</th><th>"净利率%"</th><th>"毛利率%"</th><th>"股息率%"</th><th>"每股股息"</th></tr>
+                                    <tr>
+                                        <td class="num">{jfmt(&fin,"PE")}</td>
+                                        <td class="num">{jfmt(&fin,"PB")}</td>
+                                        <td class="num">{jfmt(&fin,"roe")}</td>
+                                        <td class="num">{jfmt(&fin,"roe_avg")}</td>
+                                        <td class="num">{jfmt(&fin,"np_margin")}</td>
+                                        <td class="num">{jfmt(&fin,"gp_margin")}</td>
+                                        <td class="num">{jfmt(&fin,"dividend_yield")}</td>
+                                        <td class="num">{jfmt(&fin,"dividend_per_share")}</td>
+                                    </tr>
+                                </table></div>
+                            </details>
+
+                            // W496：250 日线主升浪（与 Excel「250分析」同源）
+                            <details>
+                                <summary>"250 日线主升浪：" {jstr(&ylw,"verdict")}" · " {jstr(&ylw,"stage_name")}</summary>
+                                {if has_ylw {
+                                    view! { <div>
+                                        <p><strong>"结论: "</strong>{jstr(&ylw,"verdict")}"  " {jstr(&ylw,"verdict_reason")}</p>
+                                        <div class="table-wrap"><table class="grid">
+                                            <tr><th>"阶段"</th><th>"收盘"</th><th>"MA250"</th><th>"距年线%"</th><th>"涨幅%"</th><th>"止损"</th><th>"硬条件"</th><th>"均线多头"</th></tr>
+                                            <tr>
+                                                <td>{jstr(&ylw,"stage_name")}</td>
+                                                <td class="num">{jfmt(&ylw,"close")}</td>
+                                                <td class="num">{jfmt(&ylw,"ma250")}</td>
+                                                <td class="num">{jfmt(&ylw,"d250")}</td>
+                                                <td class="num">{jfmt(&ylw,"gain")}</td>
+                                                <td class="num">{jfmt(&ylw,"stop")}</td>
+                                                <td>{jstr(&ylw,"hard")}</td>
+                                                <td>{yn(jbool(&ylw,"bull_align"))}</td>
+                                            </tr>
+                                        </table></div>
+                                        <p><strong>"六要素（平/粘/翘/穿/踩/涨）: "</strong>
+                                            {format!("{}/{}/{}/{}/{}/{}",
+                                                yn(jbool(&ylw,"平")), yn(jbool(&ylw,"粘")), yn(jbool(&ylw,"翘")),
+                                                yn(jbool(&ylw,"穿")), yn(jbool(&ylw,"踩")), yn(jbool(&ylw,"涨")))}</p>
+                                        <p class="muted">{jstr(&ylw,"disclaimer")}</p>
+                                    </div> }.into_any()
+                                } else {
+                                    view! { <p class="muted">"该标的暂无 250 日线主升浪数据。"</p> }.into_any()
+                                }}
+                            </details>
+
+                            // W496：三浪主升结构（wave3）
+                            <details>
+                                <summary>"三浪主升结构"</summary>
+                                <p><strong>"判定: "</strong>{jstr(&w3,"verdict")}"  阶段: " {jstr(&w3,"stage")}"  置信度: " {jfmt(&w3,"confidence")}</p>
+                                <ul>{jarr(&w3,"reasons").into_iter().map(|r| view! { <li>{vstr(&r)}</li> }).collect::<Vec<_>>()}</ul>
+                                {if !labels.is_empty() { view! { <p class="muted">"标签: " {labels.iter().map(vstr).collect::<Vec<_>>().join("、")}</p> }.into_any() }
+                                 else { view! { <span></span> }.into_any() }}
+                            </details>
 
                             <details open>
                                 <summary>"缠论结构（czsc，仅展示）"</summary>
@@ -3534,7 +3686,7 @@ fn StockFullView() -> impl IntoView {
                                     <tr>
                                         <td>{jfmt(&acc,"retrace_pct")}</td><td>{jstr(&acc,"vol_state")}</td>
                                         <td>{jfmt(&acc,"chg_20d")}</td>
-                                        <td>{if jbool(&acc,"above_year") {"站上"} else if jstr(&acc,"above_year")=="false" {"跌破"} else {"未知"}}</td>
+                                        <td>{match jtri(&acc,"above_year") { Some(true)=>"站上".to_string(), Some(false)=>"跌破".to_string(), None=>"未知".to_string() }}</td>
                                         <td>{jfmt(&acc,"turnover_20")}</td>
                                     </tr>
                                 </table>
@@ -4525,6 +4677,15 @@ fn vstr(v: &Value) -> String {
 fn jf64(v: &Value, k: &str) -> f64 {
     v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)
 }
+/// W496：三态布尔（有 bool/0-1 数字返回真值，缺失返回 None），用于"站上/跌破/未知"。
+fn jtri(v: &Value, k: &str) -> Option<bool> {
+    match v.get(k) {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Number(n)) => Some(n.as_f64().unwrap_or(0.0) != 0.0),
+        _ => None,
+    }
+}
+
 fn jbool(v: &Value, k: &str) -> bool {
     match v.get(k) {
         Some(Value::Bool(b)) => *b,
@@ -4534,6 +4695,27 @@ fn jbool(v: &Value, k: &str) -> bool {
 }
 fn arr_of(v: &Value, k: &str) -> Vec<Value> {
     v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+
+/// W496：从 ISO 时间串取交易日（前 10 位 YYYY-MM-DD）。
+fn iso_date(s: &str) -> String {
+    if s.len() >= 10 { s[..10].to_string() } else { s.to_string() }
+}
+
+/// W496：两个 ISO 时间串的秒差（b - a），供台账「耗时」列展示。
+fn iso_duration_sec(a: &str, b: &str) -> Option<i64> {
+    let ta = js_sys::Date::parse(a);
+    let tb = js_sys::Date::parse(b);
+    if ta.is_nan() || tb.is_nan() { return None; }
+    let d = (tb - ta) / 1000.0;
+    if d < 0.0 { None } else { Some(d.round() as i64) }
+}
+
+/// W496：删除确认弹窗（原生 confirm，避免引入额外依赖）。
+fn confirm_delete(what: &str) -> bool {
+    web_sys::window()
+        .and_then(|w| w.confirm_with_message(&format!("确认删除{}？此操作不可恢复。", what)).ok())
+        .unwrap_or(false)
 }
 
 /// W265：按 job_id 匹配下载报告。优先 job 专属报告（扫描报告_job{id}_*.xlsx）；

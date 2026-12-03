@@ -223,6 +223,8 @@ async fn main() {
         .route("/api/task/start", post(task_start_handler))
         .route("/api/task/stop", post(task_stop_handler))
         .route("/api/task/list", get(task_list_handler))
+        .route("/api/task/delete", post(task_delete_handler))
+        .route("/api/scan/job/delete", post(scan_job_delete_handler))
         // P1-d：数据维护（八类重建，写操作受 MYSTERY_WRITE_ENABLED 保护）
         .route("/api/rebuild/targets", get(rebuild_targets_handler))
         .route("/api/rebuild/start", post(rebuild_start_handler))
@@ -1898,6 +1900,42 @@ async fn task_list_handler(
     let rs = st.sql.scan_tasks(limit).await
         .map_err(|e| { eprintln!("[task/list] {}", e); StatusCode::BAD_GATEWAY })?;
     Ok(Json(json!({"ok": true, "n": rs.rows.len(), "items": rs.as_items()})))
+}
+
+/// W496：删除后台编排台账记录（写操作受写开关保护；拒删运行中任务）。
+#[derive(Debug, Deserialize)]
+struct TaskDeleteReq { task_id: String }
+
+async fn task_delete_handler(
+    State(st): State<AppState>,
+    Json(req): Json<TaskDeleteReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    if !valid_task_id(&req.task_id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let n = st.sql.delete_task(&req.task_id).await
+        .map_err(|e| { eprintln!("[task/delete] {}", e); StatusCode::BAD_GATEWAY })?;
+    Ok(Json(json!({"ok": true, "task_id": req.task_id, "deleted": n})))
+}
+
+/// W496：删除历史扫描 job 及其结果（写操作受写开关保护）。
+#[derive(Debug, Deserialize)]
+struct ScanJobDeleteReq { job_id: i64 }
+
+async fn scan_job_delete_handler(
+    State(st): State<AppState>,
+    Json(req): Json<ScanJobDeleteReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    guard_sql(&st)?;
+    if req.job_id <= 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let n = st.sql.delete_scan_job(req.job_id).await
+        .map_err(|e| { eprintln!("[scan/job/delete] {}", e); StatusCode::BAD_GATEWAY })?;
+    Ok(Json(json!({"ok": true, "job_id": req.job_id, "deleted": n})))
 }
 
 // ===========================================================================

@@ -518,6 +518,28 @@ impl SqlClient {
         Ok(rs.rowcount.max(0) as u64)
     }
 
+    /// W496：删除一条后台编排台账记录（仅允许非 running，防误删在跑任务）。
+    pub async fn delete_task(&self, task_id: &str) -> Result<u64, String> {
+        let rs = self.query(
+            "DELETE FROM bg_task_log WHERE id=? AND status<>'running'",
+            vec![serde_json::json!(task_id)],
+        ).await?;
+        Ok(rs.rowcount.max(0) as u64)
+    }
+
+    /// W496：删除一条历史扫描 job 及其结果（事务由网关 execute 保证）。
+    pub async fn delete_scan_job(&self, job_id: i64) -> Result<u64, String> {
+        self.query(
+            "DELETE FROM scan_results WHERE job_id=?",
+            vec![serde_json::json!(job_id)],
+        ).await?;
+        let rs = self.query(
+            "DELETE FROM scan_jobs WHERE id=?",
+            vec![serde_json::json!(job_id)],
+        ).await?;
+        Ok(rs.rowcount.max(0) as u64)
+    }
+
     /// P0-1 首字母搜索：全市场股票代码+名称（stock_industry_info 5589 行）。
     /// 供 /api/stock/search 在 Rust 侧做中文/代码/拼音首字母匹配，零新增依赖。
     pub async fn stock_candidates(&self) -> Result<RowSet, String> {

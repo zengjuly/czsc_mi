@@ -265,6 +265,10 @@ h2.stock-detail-title { margin: 4px 0 8px; font-size: 20px; color: var(--title-s
 .filter-bar select { padding: 6px 8px; border: 1px solid var(--border-input);
   border-radius: 6px; font-size: 13px; background: var(--card); color: var(--fg); }
 .filter-bar button { padding: 6px 10px; font-size: 12px; }
+/* W496：扫描任务下拉条 + 台账操作列 */
+.job-select-bar select { min-width: 360px; max-width: 100%; }
+.op-cell { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
+.op-cell button.danger { padding: 3px 8px; font-size: 11px; }
 .col-filter { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted-2); }
 .col-filter select { padding: 4px 6px; max-width: 130px; }
 /* P0-3 Excel 报告下载条 */
