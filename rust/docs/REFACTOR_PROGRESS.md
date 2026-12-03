@@ -21,7 +21,7 @@
 
 **代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
 
-## 二、本批完成（W489 + W490）
+## 二、本批完成（W489 + W490 + W491）
 
 ### W489 完整 payload 编排器
 
@@ -76,10 +76,11 @@
 - 全量 `cargo test -p mystery-core`：14 个测试二进制全部 ok，0 failed（56 个测试）
 - 全 workspace `cargo check --workspace`：通过（0 error，仅历史 warning）
 - 本地 HEAD 与 GitHub origin/main 一致
-- **GitHub Actions CI（Rust Build，run #47114295122，sha=7392f73）：全部 success**
-  - Test core（`cargo test -p mystery-core --locked --release`）✓
-  - Build server / Build web wasm / Package / Upload artifact ✓
-  - CI 链接：https://github.com/zengjuly/czsc_mi/actions/runs/47114295122
+- **GitHub Actions CI（Rust Build，run #47130883845，sha=bd0543a）：全部 success**
+  - Test core（含 czsc 缠论原生封装 chan.rs）✓
+  - Build server (native, x86_64) / Install trunk / Build web (wasm32) / Package / Upload artifact ✓
+  - 后续纯文档提交 `31a4c83` 带 `[skip ci]`，不另起 CI；远端 HEAD 与该提交一致。
+  - CI 链接：https://github.com/zengjuly/czsc_mi/actions/runs/47130883845
 - 独立 gold 测试：candlestick_gold / patterns_adv_gold / indicators_gold / score_gold 等全绿
 
 ## 四、下一批计划
