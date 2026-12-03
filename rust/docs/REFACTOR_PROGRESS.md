@@ -258,7 +258,7 @@
   全 ok（0 failed）；`cargo test -p mystery-server` **54 passed / 0 failed**；W504 新增 2 契约测试通过；
   对拍 234→8（96.6% 收敛，600519 零差异）；O3 release + 重启（PID 544569, health 200）；
   HTTP 无快照 source=live（一级行业/小写 financial/chip 趋势/macd 无 cross/turnover round4）、
-  有快照 source=snapshot 42 键零变化。**CI 待提交后校验**。
+  有快照 source=snapshot 42 键零变化。**GitHub Actions CI run #47227056201（sha=7554fee）：success**（build-and-test 全绿，约 10m）。
 - **W503 实时兜底原生化**：`cargo check -p mystery-server` 通过；结构测试 1 passed；
   `cargo test -p mystery-server` **54 passed / 0 failed**；
   5 股金标逐字段 diff 1164→234（核心计算字段对齐，行业源/financial/精度为已知边界）；
