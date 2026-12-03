@@ -106,6 +106,17 @@ struct SeriesResp {
 
 #[tokio::main]
 async fn main() {
+    // W499：bg 后台扫描子进程模式（systemd-run 拉起本二进制，不启 HTTP server）。
+    // 用法：mystery-server --bg-sector <code> <name> <task_id> --bg-task-id <task_id>
+    // 与 `launch_sector_scan` 对齐；--bg-task-id 供 stop_task_process 的 pkill 兜底。
+    if let Some(result) = maybe_run_bg_sector() {
+        match result {
+            Ok(v) => println!("{}", v),
+            Err(e) => { eprintln!("[bg-sector] {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+
     let port: u16 = std::env::var("MYSTERY_RUST_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1125,16 +1136,16 @@ async fn sector_scan_bg_handler(
     st.sql.log_task_start(&task_id, &label, &scan_type, &ts).await
         .map_err(|e| { eprintln!("[sector/scan/bg ledger] {}", e); StatusCode::BAD_GATEWAY })?;
 
-    let py = st.venv_python.clone();
-    let script = st.sector_scan_script.clone();
+    // W499：拉起本二进制的 --bg-sector 子进程（原生全量扫描，去 Python 桥接）。
+    let exe = std::env::current_exe()
+        .map_err(|e| { eprintln!("[sector/scan/bg exe] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
     let dbp = st.db_path.clone();
-    let repo = st.repo_dir.clone();
     let log_dir = st.log_dir.clone();
     let tid = task_id.clone();
     let launch_code = code.clone();
     let name = req.name.clone();
     let launch = tokio::task::spawn_blocking(move || {
-        launch_sector_scan(&py, &script, &launch_code, &name, &dbp, &repo, &log_dir, &tid)
+        launch_sector_scan(&exe, &launch_code, &name, &dbp, &log_dir, &tid)
     }).await.map_err(|e| { eprintln!("[sector/scan/bg join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
     if let Err(e) = &launch {
         eprintln!("[sector/scan/bg launch] {}", e);
@@ -1146,19 +1157,20 @@ async fn sector_scan_bg_handler(
     })))
 }
 
-/// systemd-run 拉起 sector_scan_panel.py bg CODE NAME TASK_ID（对齐 launch_rebuild 模式）。
+/// W499：systemd-run 拉起本二进制的 `--bg-sector` 子进程（原生全量扫描）。
+/// 对齐原 launch_sector_scan 的 unit 命名 / 日志路径 / 环境透传 / pkill 兜底。
 fn launch_sector_scan(
-    py: &str, script: &PathBuf, code: &str, name: &str,
-    dbp: &str, repo: &PathBuf, log_dir: &PathBuf, task_id: &str,
+    exe: &PathBuf, code: &str, name: &str,
+    dbp: &str, log_dir: &PathBuf, task_id: &str,
 ) -> Result<Value, String> {
     use std::process::Command;
     let unit = format!("czsc-mi-scan-{}", task_id);
     let log_file = log_dir.join(format!("scan_sector_{}.log", task_id));
     // 附加 --bg-task-id 标记：让 stop_task_process 的 pkill -f 'bg-task-id {id}'
-    // 兜底能命中脚本进程（systemd unit stop 为主，pkill 为跨进程兜底）。
+    // 兜底能命中本二进制子进程（systemd unit stop 为主，pkill 为跨进程兜底）。
     let inner = format!(
-        "exec {} {} bg {} {} {} --bg-task-id {} >> {} 2>&1",
-        shell_quote(py), shell_quote(&script.to_string_lossy()),
+        "exec {} --bg-sector {} {} {} --bg-task-id {} >> {} 2>&1",
+        shell_quote(&exe.to_string_lossy()),
         shell_quote(code), shell_quote(name), shell_quote(task_id), task_id,
         shell_quote(&log_file.to_string_lossy())
     );
@@ -1167,10 +1179,13 @@ fn launch_sector_scan(
         .arg(format!("--unit={}", unit))
         .arg("--collect")
         .arg(format!("--setenv=MYSTERY_DB_PATH={}", dbp))
-        .arg(format!("--setenv=MYSTERY_REPO_DIR={}", repo.to_string_lossy()))
-        .arg(format!("--property=WorkingDirectory={}", repo.to_string_lossy()))
-        .arg("/bin/bash").arg("-c").arg(&inner);
-    for key in ["MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR"] {
+        // W499：子进程走 SQL 网关写 scan_jobs/scan_results/bg_task_log，
+        // 需显式透传 SQL 连接参数（对齐 server 主进程的 from_env）。
+        .arg("--setenv=MYSTERY_SQL_ENABLED=1");
+    for key in [
+        "MYSTERY_SQL_URL", "MYSTERY_SQL_TOKEN", "MYSTERY_TZ_HOURS",
+        "MYSTERY_SQL_API", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR",
+    ] {
         if let Ok(v) = std::env::var(key) {
             if !v.is_empty() { cmd.arg(format!("--setenv={}={}", key, v)); }
         }
@@ -1178,15 +1193,41 @@ fn launch_sector_scan(
     if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
         cmd.arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{}", libc_getuid()));
     }
+    cmd.arg("/bin/bash").arg("-c").arg(&inner);
     let out = cmd.output().map_err(|e| format!("spawn systemd-run: {}", e))?;
     if !out.status.success() {
         return Err(format!("systemd-run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(json!({
-        "mode": "systemd-run", "unit": unit,
+        "mode": "systemd-run", "unit": unit, "engine": "native-rust",
         "log": log_file.to_string_lossy(),
         "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
     }))
+}
+
+/// W499：解析 `--bg-sector` 子进程参数并执行原生全量扫描。
+/// 返回 None 表示非子进程模式（正常启动 HTTP server）。
+/// 参数：`--bg-sector <code> <name> <task_id> [--bg-task-id <task_id>]`
+fn maybe_run_bg_sector() -> Option<Result<Value, String>> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) != Some("--bg-sector") {
+        return None;
+    }
+    if args.len() < 5 {
+        return Some(Err("usage: --bg-sector <code> <name> <task_id>".into()));
+    }
+    let code = args[2].clone();
+    let name = args[3].clone();
+    let task_id = args[4].clone();
+    // 与 Python cmd_bg 一致：task_id 须为 8 位 hex；--bg-task-id 终止标记一致性校验。
+    if task_id.len() != 8 || !task_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(Err(format!("非法 task_id: {}", task_id)));
+    }
+    if args.len() >= 7 && args[5] == "--bg-task-id" && args[6] != task_id {
+        return Some(Err("task_id 终止标记不一致".into()));
+    }
+    let sql = SqlClient::from_env();
+    Some(native_scan::bg_sector_scan(&sql, &code, &name, &task_id))
 }
 
 /// 自选规则列表（含条件/标的数量 + W226 动态作用域解析）。

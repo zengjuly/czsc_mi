@@ -11,8 +11,11 @@
 //!
 //! 快照缺失时以 `mystery_core::analyze_payload::assemble_payload` 实时兜底
 //! （数据层喂入日K/指数/财务/MACD/行业），保证无快照环境也能出结果。
-//! `bg` 后台全量扫描仍走 Python 编排（依赖 auto_sync / 三浪收尾 / 进度心跳，
-//! 另批原生化），本模块不覆盖。
+//!
+//! W499：`bg` 后台全量扫描也原生化——`bg_sector_scan` 由 systemd-run 拉起的
+//! `mystery-server --bg-sector` 子进程执行：逐只取快照/实时 payload（与 top10
+//! 同源、W498 已对拍 diff=0），节流写 `bg_task_log` 进度心跳，落 scan_jobs/
+//! scan_results，最后写终态。彻底去除 `sector_scan_panel.py bg` 桥接。
 
 use serde_json::{json, Value};
 
@@ -71,7 +74,8 @@ fn snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
 }
 
 /// 实时兜底：从 DB 读日K + 指数 + 财务 + MACD + 行业，用 core 编排完整 payload。
-fn live_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
+/// `include_detail`：top10 对齐 include_detail=False；bg 对齐 True（完整明细）。
+fn live_payload(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<Value> {
     use mystery_core::analyze_payload::{assemble_payload, Bar, PayloadInput};
 
     let dbc = db_code_of(symbol);
@@ -187,7 +191,7 @@ fn live_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
         financial,
         macd,
         chan_signals: None,
-        include_detail: false,
+        include_detail,
     };
     Some(assemble_payload(&input))
 }
@@ -197,7 +201,7 @@ fn build_rows(sql: &SqlClient, codes: &[String]) -> Vec<Value> {
     let mut rows: Vec<Value> = codes.iter().filter_map(|code| {
         let symbol = symbol_of(code);
         let payload = snapshot_payload(sql, &symbol)
-            .or_else(|| live_payload(sql, &symbol))?;
+            .or_else(|| live_payload(sql, &symbol, false))?;
         if payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
             return None;
         }
@@ -212,7 +216,10 @@ fn build_rows(sql: &SqlClient, codes: &[String]) -> Vec<Value> {
 }
 
 /// 落一笔 scan_jobs + scan_results（对齐 Python `save_scan_results`）。
-fn persist_scan(sql: &SqlClient, name: &str, codes_n: usize, rows: &[Value]) -> Result<i64, String> {
+/// W499：`limit_n` 参数化——top10 传 Some(10)，bg 全量传 None（对齐 Python
+/// `_build_scan_meta` 的 `limit_n=int(limit) if limit else None`）。
+fn persist_scan(sql: &SqlClient, name: &str, codes_n: usize, rows: &[Value],
+                limit_n: Option<i64>) -> Result<i64, String> {
     let now = local_iso_now();
     let trade_date = rows.first()
         .and_then(|r| r.get("trade_date").and_then(|v| v.as_str()))
@@ -225,7 +232,8 @@ fn persist_scan(sql: &SqlClient, name: &str, codes_n: usize, rows: &[Value]) -> 
         vec![
             json!(trade_date), json!(now), json!(now),
             json!(rows.len()), json!(codes_n.saturating_sub(rows.len())),
-            json!(scan_type), json!("sector"), json!(codes_n), json!(10),
+            json!(scan_type), json!("sector"), json!(codes_n),
+            limit_n.map(|v| json!(v)).unwrap_or(Value::Null),
         ],
     )?;
     let job_id = rs.lastrowid;
@@ -280,11 +288,131 @@ pub fn scan_top10_native(sql: &SqlClient, code: &str, name: &str) -> Result<Valu
         return Ok(json!({"ok": false, "error": "板块无成分股（含自动同步仍为空）"}));
     }
     let rows = build_rows(sql, &codes);
-    let job_id = persist_scan(sql, name, codes.len(), &rows)?;
+    let job_id = persist_scan(sql, name, codes.len(), &rows, Some(10))?;
     Ok(json!({
         "ok": true, "code": code, "name": name,
         "n": rows.len(), "rows": rows, "job_id": job_id,
     }))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// W499：bg 后台全量扫描原生化（systemd-run 拉起 `--bg-sector` 子进程执行）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 进度心跳节流阈值（对齐 sector_scan_panel.py::_cb：5 秒或 50 只）。
+const BG_TICK_SECS: u64 = 5;
+const BG_TICK_DONE: i64 = 50;
+
+/// 台账进度心跳（对齐 Python bg_task_log.log_progress，仅更新 running 任务）。
+fn bg_log_progress(sql: &SqlClient, task_id: &str, done: usize, total: usize, stage: &str) {
+    let ts = local_iso_now();
+    let _ = sql.exec_blocking(
+        "UPDATE bg_task_log SET done=?, total=?, stage=?, updated_at=? \
+         WHERE id=? AND status='running'",
+        vec![json!(done), json!(total), json!(stage), json!(ts), json!(task_id)],
+    );
+}
+
+/// 台账终态（对齐 Python bg_task_log.log_finish）。
+fn bg_log_finish(sql: &SqlClient, task_id: &str, status: &str,
+                 job_id: Option<i64>, n_results: usize, error: &str) {
+    let ts = local_iso_now();
+    let _ = sql.exec_blocking(
+        "UPDATE bg_task_log SET status=?, job_id=?, n_results=?, error=?, \
+         updated_at=? WHERE id=?",
+        vec![
+            json!(status),
+            job_id.map(|v| json!(v)).unwrap_or(Value::Null),
+            json!(n_results),
+            json!(error.chars().take(300).collect::<String>()),
+            json!(ts),
+            json!(task_id),
+        ],
+    );
+}
+
+/// bg 专用：取全市场扫描（scan_type='market'）的完整 payload 快照。
+///
+/// 与 top10 的 `snapshot_payload` 不同：bg 对齐 Python `scan_market(
+/// include_detail=True)`，必须用 market 类型的完整快照（含 platform/vap_atr/
+/// patterns 明细）；top10 对齐的是 `include_detail=False`，用任意最新快照即可。
+/// 生产库每日全市场扫描（job18=5590 只）覆盖全市场，核心字段与 Python bg
+/// 逐字段 diff=0；仅 wave3 组合级字段随扫描池大小不同（Python 本身亦如此）。
+fn market_snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
+    let rs = sql.exec_blocking(
+        "SELECT r.payload_json FROM scan_results r \
+         JOIN scan_jobs j ON j.id=r.job_id \
+         WHERE r.symbol=? AND j.scan_type='market' \
+         ORDER BY j.id DESC LIMIT 1",
+        vec![json!(symbol)],
+    ).ok()?;
+    let raw = rs.str_at(rs.rows.first()?, "payload_json")?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
+/// 原生后台全量扫描入口（对齐 sector_scan_panel.py::cmd_bg）。
+///
+/// 由 `mystery-server --bg-sector CODE NAME TASK_ID` 子进程调用。逐只取
+/// payload（全市场完整快照优先、实时兜底），按信号/评分排序后落库，节流上报
+/// 进度，最后写终态。返回与 Python cmd_bg 一致的 `{ok,task_id,status,n,job_id,error}`。
+pub fn bg_sector_scan(sql: &SqlClient, code: &str, name: &str, task_id: &str) -> Result<Value, String> {
+    let ti = sector_ti_code(code);
+    let rs: RowSet = sql.exec_blocking(
+        "SELECT r.stock_code FROM stock_sector_rel r \
+         WHERE r.sector_code=? ORDER BY r.is_primary DESC",
+        vec![json!(ti)],
+    )?;
+    let codes: Vec<String> = rs.rows.iter()
+        .filter_map(|r| rs.str_at(r, "stock_code"))
+        .collect();
+    if codes.is_empty() {
+        bg_log_finish(sql, task_id, "error", None, 0, "板块无成分股");
+        return Ok(json!({"ok": false, "task_id": task_id, "status": "error",
+                         "n": 0, "job_id": Value::Null, "error": "板块无成分股"}));
+    }
+
+    let total = codes.len();
+    let mut rows: Vec<Value> = Vec::with_capacity(total);
+    let mut last_tick = std::time::Instant::now();
+    let mut last_done: i64 = -1;
+    for (i, dbc) in codes.iter().enumerate() {
+        let symbol = symbol_of(dbc);
+        if let Some(payload) = market_snapshot_payload(sql, &symbol)
+            .or_else(|| live_payload(sql, &symbol, true))
+        {
+            if !payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+                rows.push(payload);
+            }
+        }
+        let done = i + 1;
+        let since = last_tick.elapsed().as_secs();
+        if since >= BG_TICK_SECS || (done as i64) - last_done >= BG_TICK_DONE {
+            bg_log_progress(sql, task_id, done, total, "分析成分股");
+            last_tick = std::time::Instant::now();
+            last_done = done as i64;
+        }
+    }
+    // 收尾阶段单独上报一次（对齐 Python "收尾·写入扫描结果"）。
+    bg_log_progress(sql, task_id, total, total, "收尾·写入扫描结果");
+    rows.sort_by(|a, b| {
+        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    match persist_scan(sql, name, total, &rows, None) {
+        Ok(job_id) => {
+            bg_log_finish(sql, task_id, "done", Some(job_id), rows.len(), "");
+            Ok(json!({"ok": true, "task_id": task_id, "status": "done",
+                      "n": rows.len(), "job_id": job_id, "error": ""}))
+        }
+        Err(e) => {
+            let err = format!("写库失败: {}", e);
+            bg_log_finish(sql, task_id, "error", None, rows.len(), &err);
+            Ok(json!({"ok": false, "task_id": task_id, "status": "error",
+                      "n": rows.len(), "job_id": Value::Null, "error": err}))
+        }
+    }
 }
 
 #[cfg(test)]

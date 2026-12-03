@@ -1,6 +1,6 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W498（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W499（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
 
 ## 一、总体架构（C4 Container 视角）
@@ -112,7 +112,7 @@ gantt
     chan 缠论结构16字段         :done, 7, 8
     section 桥接原生化
     去 sector_scan_panel.py stocks/top10 :done, 8, 9
-    去 sector_scan_panel.py bg           :active, 9, 10
+    去 sector_scan_panel.py bg           :done, 9, 10
     O3 生产验证                          :10, 11
 ```
 
@@ -139,8 +139,36 @@ sequenceDiagram
     S-->>W: JSON → Top10 表格
 ```
 
-> W498 消除了 `stocks` / `top10` 两处 Python 进程调用；`bg` 后台全量扫描仍走
-> Python 编排（auto_sync / 三浪收尾 / 进度心跳），为下一批原生化目标。
+> W498 消除了 `stocks` / `top10` 两处 Python 进程调用；W499 进一步把 `bg` 后台全量扫描
+> 也切到原生子进程模式，**至此 `sector_scan_panel.py` 三子命令全部无 Rust 调用者**。
+
+**W499 bg 后台全量扫描（原生子进程模式）**：
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant W as mystery-web
+    participant S as mystery-server
+    participant R as mystery-server --bg-sector（子进程）
+    participant DB as sql_server :18610
+
+    U->>W: 点击「后台扫描全部成分股」
+    W->>S: POST /api/sector/scan/bg {code,name}
+    S->>DB: log_task_start（running 台账）
+    S->>R: systemd-run 拉起本二进制 --bg-sector code name task_id
+    Note over S,R: 响应 engine=native-rust；--bg-task-id 供 stop 兜底
+    R->>DB: 读全量成分股（ORDER BY is_primary DESC）
+    loop 每只成分股（节流 5s/50 只写进度）
+        R->>DB: 取全市场完整快照（scan_type='market'，include_detail=true）
+        R->>DB: UPDATE bg_task_log 进度心跳（WHERE status='running'）
+    end
+    R->>DB: 写 scan_jobs + scan_results（limit_n=NULL）
+    R->>DB: log_finish（done/error + job_id + n_results）
+```
+
+> 边界：`wave3`/`wave3_portfolio` 组合字段随扫描池规模变化（快照取全市场口径 vs
+> Python 按板块池重算），属组合引擎语义差异；核心个股字段（mystery 9 区/chan/
+> candlestick/score/advice 等）对拍 diff=0。
 
 ## 四、请求链路示例（扫描报告详情 · 板块分析）
 
@@ -184,5 +212,6 @@ sequenceDiagram
 | patterns 4 大经典形态 | ✅ W491 对拍通过 | 头肩/双重/三角/楔形，5 股 diff=0 |
 | chan 缠论结构（16 字段） | ✅ W497 对拍通过 | czsc-core 1.0.2 `_extract` 等价，1d/1w×5 股 diff=0；bs/divergence 信号由调用方透传 |
 | sector_scan_panel.py stocks/top10 桥接 | ✅ W498 已去除 | 原生快照编排 + 写库，与个股详情同源 |
-| sector_scan_panel.py bg 桥接 | ⏳ 待去除 | 后台全量扫描依赖 auto_sync/三浪收尾/进度心跳，另批原生化 |
+| sector_scan_panel.py bg 桥接 | ✅ W499 已去除 | `--bg-sector` 原生子进程 + 全市场完整快照 + 进度心跳 + 写库终态 |
+| sector_scan_panel.py 整体 | ✅ 可下线 | 三子命令全无 Rust 调用者，脚本仅留作对拍基准 |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

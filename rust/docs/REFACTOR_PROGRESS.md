@@ -1,9 +1,10 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W498（板块扫描 stocks/top10 原生化，待提交）
-> 最新工作：W498 去除 `sector_scan_panel.py` 的 `stocks`/`top10` 两个 Python 桥接——
-> 原生快照编排（与个股详情同源）+ 写 scan_jobs/scan_results，`bg` 暂留 Python。
-> 历史：W497 chan 缠论结构 16 字段原生化（5 股 chan 区 diff=0）；W496 三页 UI 改造；W491 四大经典形态原生化。
+> 更新时间：2026-12-04　当前工作树：W499（板块后台全量扫描 bg 原生化，待提交）
+> 最新工作：W499 去除 `sector_scan_panel.py` 的 `bg` 桥接——`mystery-server --bg-sector`
+> 子进程模式（systemd-run 拉起 Rust 自身）+ 原生全量扫描/进度心跳/写库/终态。
+> **至此 `sector_scan_panel.py` 三个子命令（stocks/top10/bg）全部去 Python 桥接。**
+> 历史：W498 stocks/top10 原生化（完整 payload diff=0）；W497 chan 16 字段原生化；W496 三页 UI 改造。
 
 ## 一、总体进度
 
@@ -19,14 +20,40 @@
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
 | analyze_payload 编排器 | ✅ 100% | mystery 9 区 + candlestick + chan 16 字段（W497）+ 顶层，全部对拍 diff=0 |
 | sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
-| sector_scan_panel.py bg | ⏳ 待去除 | 后台全量扫描，依赖 auto_sync/三浪收尾/进度心跳，另批原生化 |
+| sector_scan_panel.py bg | ✅ W499 | `--bg-sector` 子进程原生全量扫描 + 进度心跳 + 写库 + 终态，去最后 1 处 Python 调用 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
+
+**板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499）**,脚本仅留作对拍基准。
 
 **代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499）
 
-### W498 板块扫描 stocks/top10 原生化（最新）
+### W499 板块后台全量扫描 bg 原生化（最新）
+
+- **背景**：W498 去除 stocks/top10 后，`sector_scan_panel.py bg` 是最后一块板块扫描 Python 桥接
+  （`systemd-run` 拉起 Python 脚本 → `scan_market(include_detail=True, progress_cb, job_holder)`
+  → `bg_task_log` 进度/终态）。
+- **实现**：
+  - `native_scan.rs` 新增 `bg_sector_scan`：`--bg-sector` 子进程执行原生全量扫描，
+    逐只取 **全市场完整快照**（`market_snapshot_payload`，`scan_type='market'`，
+    `include_detail=true` 口径）→ 节流写进度（5 秒/50 只，对齐 Python `_cb`）→ 排序写
+    `scan_jobs`/`scan_results`（`limit_n=NULL`）→ 写终态（done/error + job_id + n_results）。
+  - `persist_scan` 增加 `limit_n: Option<i64>` 参数（top10=Some(10) / bg=None）；
+    `live_payload` 增加 `include_detail` 参数。
+  - `main.rs`：`main()` 前置 `maybe_run_bg_sector()`（8 位 hex 校验 + 终止标记一致性校验），
+    `--bg-sector` 时走子进程模式不启 HTTP server；`sector_scan_bg_handler` 改用
+    `current_exe()` 拉起自身；`launch_sector_scan` 透传 SQL 网关环境，`engine=native-rust`。
+- **口径修正**：首版误用 top10 精简快照（include_detail=false）→ 530 字段差异；
+  改用全市场完整快照后 **非 wave3 字段逐字段 diff=0**。
+- **验证**：`cargo check` / `native_scan` 2 单测 / O3 release 编译全绿；
+  **O3 实机**：子进程直跑 job26 / HTTP 触发 job27（`engine=native-rust`），台账 done/17/17，
+  与 Python bg job25 对拍 17 只 × 全字段，非 wave3 字段 diff=0。
+- **边界**：`wave3`/`wave3_portfolio` 组合字段随扫描池（17 只 vs 全市场 5585 只）不同，
+  属组合引擎语义差异（Python 自身按池重算），非个股口径偏差；原生化列为后续项。
+- 交付文档：`docs/W499_bg后台扫描原生化_自测交付.md`。
+
+### W498 板块扫描 stocks/top10 原生化
 
 - **背景**：`sector_scan_panel.py` 是进度文档「下一批计划」第 1 项（最后一块 Python 桥接）。
   经生产库侦察：`scan_results` 覆盖全市场 5590 只 symbol，板块成分股快照覆盖率 10/10=100%，
@@ -130,10 +157,14 @@
 
 ## 四、下一批计划
 
-1. **去 sector_scan_panel.py bg 桥接**：后台全量扫描原生化——需补齐 auto_sync 行情同步、三浪收尾、
-   进度心跳（`bg_task_log.log_progress`）与 systemd-run 拉起 Rust CLI 的编排链。
-2. **bs_flag/divergence 信号原生化**：czsc-core 的 `signals` 尚是 todo，当前由调用方透传；待 core 补齐或用 Rust 实现 MACD 背驰/买卖点信号后可去透传。
-3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+1. **bs_flag/divergence 信号原生化**：czsc-core 的 `signals` 尚是 todo，当前由调用方从快照透传；
+   待 core 补齐或用 Rust 实现 MACD 背驰/买卖点信号后可去透传（W497/W499 共同边界）。
+2. **wave3/wave3_portfolio 组合引擎原生化**：W499 已确认这是 bg 对拍的唯一残留差异
+   （组合风险敞口随扫描池变化），需把三浪组合评估从 Python 迁到 Rust。
+3. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
+   引用后可删脚本（当前保留作对拍基准）。
+4. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+   - 注：W498/W499 已本地提交（`42bd45c` / 待提交），GitHub push 待连接器授权恢复后执行。
 
 ## 五、铁律清单（贯穿全程）
 
