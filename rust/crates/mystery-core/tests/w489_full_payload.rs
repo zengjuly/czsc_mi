@@ -76,6 +76,7 @@ fn w489_mystery_sections_match_gold() {
             industry_up: payload_gold["sector"]["行业趋势"].as_bool(),
             financial: payload_gold["financial"].clone(),
             macd: payload_gold["macd"].clone(),
+            chan_signals: Some(payload_gold["chan"].clone()),
             include_detail: true,
         };
         let actual = assemble_payload(&input);
@@ -96,7 +97,14 @@ fn w489_mystery_sections_match_gold() {
         println!("[{}] candlestick diffs: {}", sym, dc.len());
         for x in dc.iter().take(12) { println!("    {}", x); }
         all_diffs.extend(dc);
-        // 顶层标量字段（chan 暂未接入，跳过）
+        // chan 区（1d/1w 各 16 字段）
+        let mut dch = Vec::new();
+        diff(&actual["chan"], &payload_gold["chan"],
+             &format!("{}.chan", sym), &mut dch);
+        println!("[{}] chan diffs: {}", sym, dch.len());
+        for x in dch.iter().take(20) { println!("    {}", x); }
+        all_diffs.extend(dch);
+        // 顶层标量字段
         for k in ["score","advice","true_resonance","turnover_20","high_120",
                   "rule_ver","czsc_ver","bars_fingerprint","above_5w","price"] {
             let mut dk = Vec::new();

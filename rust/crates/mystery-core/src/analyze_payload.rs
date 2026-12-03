@@ -9,6 +9,7 @@
 
 use serde_json::{json, Map, Value};
 
+use crate::chan;
 use crate::display::{self, DailyBars};
 use crate::indicators::{enrich, Inputs};
 use crate::main_wave::{self, WaveInputs};
@@ -47,6 +48,9 @@ pub struct PayloadInput {
     pub financial: Value,
     /// 分钟 MACD 状态（30m/60m），由数据层读表喂入。
     pub macd: Value,
+    /// 缠论 6C 门控信号：{"1d":{"bs_flag","divergence"},"1w":{...}}。
+    /// czsc-core 无 signals 实现，由数据层/Python 快照透传；None 时两字段留空。
+    pub chan_signals: Option<Value>,
     /// whether to include detail sections (platform/patterns/technical/stage).
     pub include_detail: bool,
 }
@@ -920,6 +924,43 @@ fn above_5w(weekly: &[Bar]) -> Option<bool> {
     Some(last > ma5)
 }
 
+/// chan 缠论结构区（对齐 Python CzscAdapter._extract 的 16 字段）。
+///
+/// - 日线：直接用 bars；周线：由 bars 按 W-FRI 重采样，日期为周五日历日。
+/// - min_bi_len=7 / max_bi_num=50：与生产 venv 默认一致（CZSC_MIN_BI_LEN=7）。
+/// - signal_flags（bs_flag/divergence）属 Python 6C 门控层，czsc-core 无
+///   signals 实现，由调用方从金标/快照透传；默认 ("","")。
+/// - 输出 `{"1d": <16字段>, "1w": <16字段>}`，对齐 payload["chan"]。
+fn build_chan(
+    bars: &[Bar],
+    flags_1d: Option<(&str, &str)>,
+    flags_1w: Option<(&str, &str)>,
+) -> Value {
+    let to_cb = |src: &[Bar], wfri: bool| -> Vec<chan::ChanBar> {
+        src.iter().map(|b| {
+            let mut dt = b.date.clone();
+            if wfri {
+                // 周线日期改写为 W-FRI 日历日（同 candlestick 口径）。
+                if let Some((y, m, d)) = parse_date(&b.date) {
+                    let days = days_from_civil(y, m, d);
+                    let fri = days + (4 - (days + 3).rem_euclid(7));
+                    if let Some(ds) = civil_from_days(fri) { dt = ds; }
+                }
+            }
+            chan::ChanBar {
+                dt, open: b.open, high: b.high, low: b.low, close: b.close,
+                vol: b.volume, amount: b.amount,
+            }
+        }).collect()
+    };
+    let daily_cb = to_cb(bars, false);
+    let weekly_cb = to_cb(&resample_weekly(bars), true);
+    json!({
+        "1d": chan::extract_structure(&daily_cb, "1d", 7, 50, flags_1d),
+        "1w": chan::extract_structure(&weekly_cb, "1w", 7, 50, flags_1w),
+    })
+}
+
 /// candlestick 区（对齐 Python services.candlestick_scan.analyze_candlestick）。
 fn build_candlestick(bars: &[Bar], weekly: &[Bar]) -> Value {
     use crate::candlestick::{self, Bar as CBar};
@@ -1081,6 +1122,16 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
         mystery.insert("technical".into(), tech);
     }
 
+    // chan 6C 门控信号：由调用方透传（czsc-core 无 signals 实现）。
+    let sig = |freq: &str| -> Option<(&str, &str)> {
+        let c = input.chan_signals.as_ref()?.get(freq)?;
+        Some((
+            c.get("bs_flag").and_then(|v| v.as_str()).unwrap_or(""),
+            c.get("divergence").and_then(|v| v.as_str()).unwrap_or(""),
+        ))
+    };
+    let chan = build_chan(bars, sig("1d"), sig("1w"));
+
     // 顶层字段
     json!({
         "symbol": input.symbol,
@@ -1093,7 +1144,7 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
         "turnover_20": turnover_20(bars).map(|v| json!(v)).unwrap_or(Value::Null),
         "high_120": high_n(bars, 120).map(|v| json!(v)).unwrap_or(Value::Null),
         "mystery": Value::Object(mystery),
-        "chan": json!({}),
+        "chan": chan,
         "sector": json!({
             "行业名称": input.industry_name,
             "行业趋势分": f(input.industry_score),

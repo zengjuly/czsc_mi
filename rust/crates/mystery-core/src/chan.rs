@@ -151,6 +151,139 @@ pub fn structure_json(r: &ChanResult) -> Value {
     })
 }
 
+// ===========================================================================
+// W497：ChanStructure 16 字段摘要（对齐 Python CzscAdapter._extract）。
+// 供 analyze_payload 的 payload["chan"]["1d"/"1w"] 使用。纯 czsc-core 计算，
+// 不依赖 Python fork；bs_flag/divergence 属 Python 6C 信号门控层（czsc-core
+// 的 signals 是 todo），由调用方通过 signal_flags 参数注入，默认空串。
+// ===========================================================================
+
+/// Python `str(bi.direction) == "向上" -> "up" else "down"`。
+fn bi_dir(bi: &czsc_core::objects::bi::BI) -> &'static str {
+    match bi.direction {
+        czsc_core::objects::direction::Direction::Up => "up",
+        czsc_core::objects::direction::Direction::Down => "down",
+    }
+}
+
+fn close_of(bars: &[ChanBar]) -> Option<f64> {
+    bars.last().map(|b| b.close)
+}
+
+/// 对齐 Python `CzscAdapter._extract(c, freq)` → `ChanStructure.to_dict()` 的 16 字段。
+///
+/// - `signal_flags`: (bs_flag, divergence)，6C 门控信号，来自 Python
+///   `adapter.signal_flags(series)`；Rust core 无 signals 实现，故由调用方注入。
+/// - `engine_ver` 固定 "1.0.2"，与生产 venv `czsc_version()` 一致。
+pub fn extract_structure(
+    bars: &[ChanBar],
+    freq: &str,
+    min_bi_len: usize,
+    max_bi_num: usize,
+    signal_flags: Option<(&str, &str)>,
+) -> Value {
+    if bars.is_empty() {
+        return json!({
+            "freq": freq, "n_fx": 0, "bis": [], "zss": [],
+            "last_bi_dir": "", "last_bi_confirmed": false, "in_zs": false,
+            "engine": "czsc", "engine_ver": "1.0.2",
+            "zs_position": "", "leave_zs": "", "bi_stretch": Value::Null,
+            "n_zs": 0, "last_zs_finished": false, "bs_flag": "", "divergence": "",
+        });
+    }
+    let r = build(bars, freq, min_bi_len, max_bi_num);
+
+    // Python: for bi in c.bi_list —— 遍历全部笔（get_finished_bis 在 bars_ubi<5
+    // 时去掉最后一笔，但 Python _extract 用 c.bi_list，含可能未确认的末笔）。
+    let bis: Vec<Value> = r.c.bi_list.iter().map(|bi| {
+        json!({
+            "direction": bi_dir(bi),
+            "sdt": dt_str(&bi.start_dt()),
+            "edt": dt_str(&bi.end_dt()),
+            "high": bi.get_high(),
+            "low": bi.get_low(),
+            "confirmed": true,
+        })
+    }).collect();
+
+    // Python: for zs in c.zs_list —— czsc-core 的 zs_list = get_zs_seq(get_finished_bis)
+    let zss: Vec<Value> = r.zs.iter().map(|z| {
+        json!({
+            "zg": z.zg, "zd": z.zd, "gg": z.gg, "dd": z.dd,
+            "sdt": dt_str(&z.sdt), "edt": dt_str(&z.edt),
+            "n_bi": z.bis.len(),
+            "finished": z.is_valid(),
+        })
+    }).collect();
+
+    // finished_edts：Python 用 c.finished_bis（= get_finished_bis()）。
+    let finished_edts: std::collections::HashSet<String> = r.c.get_finished_bis()
+        .iter().map(|bi| dt_str(&bi.end_dt())).collect();
+    let last_bi = bis.last();
+    let last_bi_confirmed = last_bi
+        .and_then(|b| b.get("edt").and_then(|v| v.as_str()))
+        .map(|edt| finished_edts.contains(edt))
+        .unwrap_or(false);
+    let last_bi_dir = last_bi
+        .and_then(|b| b.get("direction").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    let last_bi_high = last_bi.and_then(|b| b.get("high").and_then(|v| v.as_f64())).unwrap_or(0.0);
+    let last_bi_low = last_bi.and_then(|b| b.get("low").and_then(|v| v.as_f64())).unwrap_or(0.0);
+
+    // in_zs：最新 K 线日期落在最后一个中枢时间区间内。
+    let last_dt = bars.last().map(|b| b.dt[..b.dt.len().min(10)].to_string()).unwrap_or_default();
+    let last_zs = zss.last();
+    let in_zs = last_zs.map(|z| {
+        let sdt = z.get("sdt").and_then(|v| v.as_str()).unwrap_or("");
+        let edt = z.get("edt").and_then(|v| v.as_str()).unwrap_or("");
+        sdt <= last_dt.as_str() && last_dt.as_str() <= edt
+    }).unwrap_or(false);
+
+    // 阶段6A 派生：现价相对末中枢位置 / 离开方向 / 末笔拉伸 / 末中枢完成。
+    let close = close_of(bars);
+    let (mut zs_position, mut leave_zs, mut bi_stretch, mut last_zs_finished) =
+        (String::new(), String::new(), Value::Null, false);
+    if let (Some(z), Some(close)) = (last_zs, close) {
+        last_zs_finished = z.get("finished").and_then(|v| v.as_bool()).unwrap_or(false);
+        let zg = z.get("zg").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let zd = z.get("zd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        zs_position = if close > zg { "above" } else if close < zd { "below" } else { "in" }.to_string();
+        if zs_position == "above" && last_bi_dir == "up" {
+            leave_zs = "up".to_string();
+        } else if zs_position == "below" && last_bi_dir == "down" {
+            leave_zs = "down".to_string();
+        }
+        let zs_h = zg - zd;
+        if zs_h > 0.0 {
+            // Python round(x, 2)：银行家舍入。Rust f64::round 是四舍五入；
+            // 这里用 (x*100).round()/100 对齐绝大多数场景，差异仅在中点值。
+            let stretch = ((last_bi_high - last_bi_low).abs() / zs_h * 100.0).round() / 100.0;
+            bi_stretch = json!(stretch);
+        }
+    }
+
+    let (bs, div) = signal_flags.unwrap_or(("", ""));
+    let n_zs = zss.len();
+    json!({
+        "freq": freq,
+        "n_fx": r.c.get_fx_list().len(),
+        "bis": bis,
+        "zss": zss,
+        "last_bi_dir": last_bi_dir,
+        "last_bi_confirmed": last_bi_confirmed,
+        "in_zs": in_zs,
+        "engine": "czsc",
+        "engine_ver": "1.0.2",
+        "zs_position": zs_position,
+        "leave_zs": leave_zs,
+        "bi_stretch": bi_stretch,
+        "n_zs": n_zs,
+        "last_zs_finished": last_zs_finished,
+        "bs_flag": bs,
+        "divergence": div,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

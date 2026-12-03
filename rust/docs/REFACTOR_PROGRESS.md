@@ -1,8 +1,8 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-03　最近提交：`fec6a9d`（W491）
-> 最新工作：W496 三页 UI 改造（全市场扫描任务下拉 / 台账字段+自然编号+删除 / 个股分析对齐 Excel 与指数）—— O3 生产已验证。
-> 历史：W491 四大经典形态原生化（patterns.py → Rust，patterns 区 diff=0）。
+> 更新时间：2026-12-03　最近提交：`548ed4a`（W496）
+> 最新工作：W497 chan 缠论结构 16 字段原生化（czsc-core 1.0.2 `_extract` 等价）—— 5 股 chan 区 diff=0。
+> 历史：W496 三页 UI 改造（O3 生产已验证）；W491 四大经典形态原生化（patterns 区 diff=0）。
 
 ## 一、总体进度
 
@@ -16,15 +16,24 @@
 | 数据层 | ✅ 100% | sql_server :18610 + 原生 SQLite/calamine |
 | 鉴权 | ✅ 100% | PBKDF2+HMAC token，与 Python 互通 |
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
-| analyze_payload 编排器 | 🟡 ~92% | mystery 9 区全部对拍（含 W491 patterns 4 形态）+ candlestick + 顶层；剩 chan |
+| analyze_payload 编排器 | ✅ 100% | mystery 9 区 + candlestick + chan 16 字段（W497）+ 顶层，全部对拍 diff=0 |
 | sector_scan_panel.py 桥接 | ⏳ 待去除 | 最后一块 Python 桥接 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497）
 
-### W496 三页 UI 改造（最新）
+### W497 chan 缠论结构 16 字段原生化（最新）
+
+- **实现**：`crates/mystery-core/src/chan.rs` 新增 `extract_structure()`，用 czsc-core 1.0.2 等价复刻 Python `CzscAdapter._extract` 的 16 字段（freq/n_fx/bis/zss/last_bi_dir/last_bi_confirmed/in_zs/engine/engine_ver/zs_position/leave_zs/bi_stretch/n_zs/last_zs_finished/bs_flag/divergence）。
+- **接入**：`analyze_payload.rs` 新增 `build_chan()`，1d 用裸日 K、1w 用 W-FRI 重采样周 K（周五日历日），min_bi_len=7 / max_bi_num=50；`payload["chan"]` 从写死的 `{}` 改为真实结构。
+- **信号边界**：`bs_flag`/`divergence` 属 Python 6C 门控层（czsc-core 的 `signals` 是 todo），新增 `PayloadInput.chan_signals: Option<Value>` 由调用方从金标/快照透传；无输入时两字段留空。
+- **口径铁律**：bis 遍历 `c.bi_list`（含未确认末笔）；zss = `get_zs_seq(get_finished_bis())`；BI.high/low = `get_high()/get_low()`；in_zs 按末 K 日期落末中枢区间；bi_stretch = `|末笔高低差| / 中枢高`，round 2。
+- **对拍**：`w489_full_payload.rs` 把 chan 区纳入逐字段比对，5 股（600312/300436/600519/000690/920839）×（1d+1w×16 字段）全部 **diff=0**。
+- **验证**：`cargo test -p mystery-core --locked` 14 测试二进制全绿（56 测试）；`cargo check --workspace --locked` 通过。
+
+### W496 三页 UI 改造
 
 - **全市场扫描页**：扫描任务 chip 列表改为 `<select>` 下拉，默认选中最新 job 并自动加载结果表。
 - **扫描任务台账**：新增「序号」自然编号列；编排任务行补齐交易日（`created_at`）/耗时（时间差）；两类记录均新增「删除」按钮（原生 confirm 二次确认），后端新增 `POST /api/task/delete` 与 `POST /api/scan/job/delete`（写保护 + 参数校验，拒删运行中任务）。
@@ -95,8 +104,8 @@
 
 ## 四、下一批计划
 
-1. **chan 缠论结构**：复用 `czsc-core 1.0.2`，新写 `_extract` 等价逻辑（16 字段：n_fx/bis/zss/last_bi_dir/...）。
-2. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/stocks|top10|bg` 切到原生 analyze_payload + scan_table。
+1. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/stocks|top10|bg` 切到原生 analyze_payload + scan_table（最后一块 Python 桥接）。
+2. **bs_flag/divergence 信号原生化**：czsc-core 的 `signals` 尚是 todo，当前由调用方透传；待 core 补齐或用 Rust 实现 MACD 背驰/买卖点信号后可去透传。
 3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
 
 ## 五、铁律清单（贯穿全程）

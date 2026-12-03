@@ -1,6 +1,6 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W491（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W497（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
 
 ## 一、总体架构（C4 Container 视角）
@@ -107,12 +107,12 @@ gantt
     signal / resonance          :done, 3, 4
     technical / stage.detail    :done, 4, 5
     candlestick / 10顶层字段    :done, 5, 6
-    section 剩余（下一批）
+    section 已对拍通过（续）
     patterns 4大经典形态        :done, 6, 7
-    chan 缠论结构               :active, 6, 7
+    chan 缠论结构16字段         :done, 7, 8
     section 收尾
-    去 sector_scan_panel.py 桥接 :7, 8
-    O3 生产验证                  :8, 9
+    去 sector_scan_panel.py 桥接 :active, 8, 9
+    O3 生产验证                  :9, 10
 ```
 
 ## 四、请求链路示例（扫描报告详情 · 板块分析）
@@ -153,8 +153,8 @@ sequenceDiagram
 |---|---|---|
 | 数据层 / API / CLI / 前端 / 定时 / 飞书 | ✅ 已 Rust 化 | 三 crate 承载，71 API |
 | scan_market 纯计算模块 | ✅ 已完成 W241–W255 | 16 模块 |
-| analyze_payload 编排器 9 区 + candlestick + 顶层 | ✅ W489/W491 对拍通过 | 5 股 diff=0 |
+| analyze_payload 编排器 9 区 + candlestick + 顶层 | ✅ W489/W491/W497 对拍通过 | 5 股 diff=0 |
 | patterns 4 大经典形态 | ✅ W491 对拍通过 | 头肩/双重/三角/楔形，5 股 diff=0 |
-| chan 缠论结构（16 字段） | ⏳ 待移植 | 复用 czsc-core，需新写 extract |
+| chan 缠论结构（16 字段） | ✅ W497 对拍通过 | czsc-core 1.0.2 `_extract` 等价，1d/1w×5 股 diff=0；bs/divergence 信号由调用方透传 |
 | sector_scan_panel.py 桥接 | ⏳ 待去除 | W223 桥接点最后替换 |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |
