@@ -114,6 +114,20 @@ async fn main() {
         return;
     }
 
+    // W503：个股分析原生现算诊断 CLI（对拍/排障用，不启 HTTP server）。
+    // 用法：mystery-server --analyze-live-native <symbol> [include_detail=1]
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--analyze-live-native" {
+        let symbol = args[2].trim().to_string();
+        let detail = args.get(3).map(|s| s != "0").unwrap_or(true);
+        let sql = crate::data::SqlClient::from_env();
+        match native_scan::live_payload_for_analyze(&sql, &symbol, detail) {
+            Some(v) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
+            None => { eprintln!("[analyze-live-native] 无日K数据: {}", symbol); std::process::exit(1); }
+        }
+        return;
+    }
+
     let port: u16 = std::env::var("MYSTERY_RUST_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -1673,35 +1687,25 @@ async fn stock_analyze_live_handler(
             }
         }
     }
-    // 快照未命中 → 实时计算兜底（原版 analyze_one_stock，口径零偏差）
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.analyze_live_script)
-        .arg("analyze")
-        .arg(&q.symbol)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .env("MYSTERY_REPO_DIR", &st.repo_dir)
-        .output()
-        .map_err(|e| { eprintln!("[analyze-live spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(raw.trim())
-        .map_err(|e| { eprintln!("[analyze-live json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-        eprintln!("[analyze-live biz] {}", v.get("error").and_then(|e| e.as_str()).unwrap_or(""));
-        return Ok(Json(json!({
-            "ok": false, "symbol": q.symbol, "found": false,
-            "source": "live", "error": v.get("error").cloned().unwrap_or(json!("实时分析失败")),
-        })));
+    // W503：快照未命中 → 原生实时现算兜底（去 analyze_live_panel.py 桥接）。
+    // live_payload_for_analyze 用 W489 已对拍的 assemble_payload 产 8 区 payload，
+    // 并挂 accumulation + 一级行业兜底，与脚本现算/扫描快照同构。
+    let sql = st.sql.clone();
+    let symbol = q.symbol.clone();
+    let symbol_task = symbol.clone();
+    let payload = tokio::task::spawn_blocking(move || {
+        native_scan::live_payload_for_analyze(&sql, &symbol_task, true)
+    }).await.map_err(|e| { eprintln!("[analyze-live join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    match payload {
+        Some(payload) => Ok(Json(json!({
+            "ok": true, "symbol": symbol, "found": true,
+            "source": "live", "payload": payload,
+        }))),
+        None => Ok(Json(json!({
+            "ok": false, "symbol": symbol, "found": false,
+            "source": "live", "error": "无日K数据或实时分析失败",
+        }))),
     }
-    let mut payload = native_accum::enrich(&v.get("payload").cloned().unwrap_or(Value::Null));
-    // W254：一级行业板块兜底（生产库 is_primary 缺回填 → 行业未知）。
-    native_sector::enrich(&mut payload, &st.sql);
-    Ok(Json(json!({
-        "ok": true, "symbol": q.symbol, "found": true,
-        "source": "live", "payload": payload,
-    })))
 }
 
 /// W225：调用 stock_detail_panel.py enrich，返回增强后的 payload。

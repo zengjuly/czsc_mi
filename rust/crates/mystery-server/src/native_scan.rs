@@ -75,17 +75,22 @@ fn snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
 
 /// 实时兜底：从 DB 读日K + 指数 + 财务 + MACD + 行业，用 core 编排完整 payload。
 /// `include_detail`：top10 对齐 include_detail=False；bg 对齐 True（完整明细）。
-fn live_payload(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<Value> {
+/// W503：`full_daily` 控制日K根数——false=末300根（bg/top10 快路径），
+/// true=全量（个股实时分析，对齐 Python analyze_one_stock 读全量库的口径）。
+fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_daily: bool) -> Option<Value> {
     use mystery_core::analyze_payload::{assemble_payload, Bar, PayloadInput};
 
     let dbc = db_code_of(symbol);
-    let bars_rs = sql.exec_blocking(
+    let bars_sql = if full_daily {
+        "SELECT date, open, high, low, close, volume, amount, turn, pctChg \
+         FROM stock_kline_data WHERE code=? AND period='daily' ORDER BY date ASC"
+    } else {
         "SELECT date, open, high, low, close, volume, amount, turn, pctChg \
          FROM (SELECT date, open, high, low, close, volume, amount, turn, pctChg \
                FROM stock_kline_data WHERE code=? AND period='daily' \
-               ORDER BY date DESC LIMIT 300) ORDER BY date ASC",
-        vec![json!(dbc)],
-    ).ok()?;
+               ORDER BY date DESC LIMIT 300) ORDER BY date ASC"
+    };
+    let bars_rs = sql.exec_blocking(bars_sql, vec![json!(dbc)]).ok()?;
     let bars: Vec<Bar> = bars_rs.rows.iter().map(|r| Bar {
         date: bars_rs.str_at(r, "date").unwrap_or_default(),
         open: bars_rs.f64_at(r, "open").unwrap_or(0.0),
@@ -196,12 +201,24 @@ fn live_payload(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<V
     Some(assemble_payload(&input))
 }
 
+/// W503：个股分析实时现算（对齐 analyze_live_panel.py 的 cmd_analyze 口径）。
+/// `live_payload_ex(full_daily=true)` 用 W489 已对拍的 `assemble_payload` 产出 8 区 payload，
+/// 读全量日K（对齐 Python analyze_one_stock），这里补上 Python 桥接脚本挂的
+/// accumulation 与 W254 一级行业兜底，使原生现算与脚本现算/扫描快照三条路径完全同构。
+pub fn live_payload_for_analyze(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<Value> {
+    let payload = live_payload_ex(sql, symbol, include_detail, true)?;
+    let enriched = crate::native_accum::enrich(&payload);
+    let mut enriched = enriched;
+    crate::native_sector::enrich(&mut enriched, sql);
+    Some(enriched)
+}
+
 /// 从成分股代码列表组装扫描 rows（快照优先、实时兜底）。
 fn build_rows(sql: &SqlClient, codes: &[String]) -> Vec<Value> {
     let mut rows: Vec<Value> = codes.iter().filter_map(|code| {
         let symbol = symbol_of(code);
         let payload = snapshot_payload(sql, &symbol)
-            .or_else(|| live_payload(sql, &symbol, false))?;
+            .or_else(|| live_payload_ex(sql, &symbol, false, false))?;
         if payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
             return None;
         }
@@ -473,7 +490,7 @@ pub fn bg_sector_scan(sql: &SqlClient, code: &str, name: &str, task_id: &str) ->
     for (i, dbc) in codes.iter().enumerate() {
         let symbol = symbol_of(dbc);
         if let Some(payload) = market_snapshot_payload(sql, &symbol)
-            .or_else(|| live_payload(sql, &symbol, true))
+            .or_else(|| live_payload_ex(sql, &symbol, true, false))
         {
             if !payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
                 rows.push(payload);

@@ -1,11 +1,12 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W502（下线 sector_scan_panel.py 桥接残留）
-> 最新工作：W502 删除板块扫描遗留的 Python 桥接脚本 `scripts/sector_scan_panel.py`
-> 与 Rust 侧 `run_sector_scan_script` 死代码（字段/初始化/构造/函数 4 处），
-> 板块扫描链路（stocks/top10/bg）全量去 Python 桥接完成。
-> 历史：W501 wave3 组合引擎按池重算；W500 bs_flag/divergence 信号原生化（去 chan_signals 透传）；
-> W499 bg 后台扫描原生化；W498 stocks/top10 原生化；W497 chan 16 字段原生化；W496 三页 UI 改造。
+> 更新时间：2026-12-04　当前工作树：W503（个股分析实时兜底原生化）
+> 最新工作：W503 把 `/api/stock/analyze-live` 快照未命中时的实时兜底从
+> `analyze_live_panel.py` Python 子进程切到原生 `live_payload_for_analyze`
+> （全量日K + W489 assemble_payload + accum + sector enrich），去个股分析链路最后一块 Python 桥接。
+> 历史：W502 下线 sector_scan_panel.py 脚本；W501 wave3 组合引擎按池重算；
+> W500 bs_flag/divergence 信号原生化（去 chan_signals 透传）；W499 bg 后台扫描原生化；
+> W498 stocks/top10 原生化；W497 chan 16 字段原生化；W496 三页 UI 改造。
 
 ## 一、总体进度
 
@@ -25,16 +26,37 @@
 | sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
 | sector_scan_panel.py bg | ✅ W499 | `--bg-sector` 子进程原生全量扫描 + 进度心跳 + 写库 + 终态，去最后 1 处 Python 调用 |
 | sector_scan_panel.py 脚本下线 | ✅ W502 | 删除脚本 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
+| analyze_live 实时兜底 | ✅ W503 | 去 `analyze_live_panel.py` 桥接，原生 `live_payload_for_analyze` 全量日K现算；核心计算字段对齐金标，行业源/financial 结构差异为已知边界 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
 对拍基准已固化为 `fixtures/w501_*.json` 金标，不依赖脚本在线。
+**个股分析实时兜底已原生化（W503）**：HTTP 无快照股 source=live、21 顶层键、accum 齐全。
 
-**代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），14 个对拍测试文件。
+**代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503）
 
-### W502 下线 sector_scan_panel.py 桥接残留（最新）
+### W503 个股分析实时兜底原生化（最新）
+
+- **背景**：`/api/stock/analyze-live` 快照路径已原生，但快照未命中时仍调
+  `analyze_live_panel.py` Python 子进程（`analyze_one_stock` 现算）——个股分析链路最后一块桥接。
+- **侦察发现**：Python `analyze_one_stock` 现算读**全量日K**（生产快照 n_bars≈2400），
+  而 Rust `live_payload`（W498 bg 快路径）用 `LIMIT 300`。直接切换会导致 candlestick/chan/
+  platform 全部派生字段错位——这是首版对拍 1164 差异的根因。
+- **方案**：`live_payload_ex(full_daily)` 参数化——bg/top10 保持 300 根（零变化），
+  实时兜底用全量；`live_payload_for_analyze` = 全量现算 + accum + sector enrich，三路径同构。
+  handler 实时兜底改 `spawn_blocking(live_payload_for_analyze)`；新增诊断 CLI。
+- **对拍**：生产桥接现算 5 股金标（21 顶层字段，148K fixture），逐字段 diff 从 1164→234。
+  **核心计算字段（mystery 9 区核心/chan/candlestick/score 引擎/turnover）已对齐**。
+  剩余 234 为输入数据源差异：行业源 80（Python 网络概念板块 vs Rust 行业表 W254）、
+  financial 结构 90（ths 补齐小写键 vs 快照大写键）、精度/格式 64。
+- **验证**：cargo check 通过；结构测试 1 passed；O3 release + 重启（PID 529370, health 200）；
+  HTTP 无快照股 sh.600000 source=live/21 键/accum 齐全，有快照股 source=snapshot 零变化。
+- 交付文档：`docs/W503_个股分析实时兜底原生化_自测交付.md`；对拍资产
+  `fixtures/w503_analyze_live_gold.json` + `scripts/_verify/`。
+
+### W502 下线 sector_scan_panel.py 桥接残留
 
 - **背景**：W498/W499 已把板块扫描 `stocks`/`top10`/`bg` 三子命令全部迁到原生
   `native_scan`，`sector_scan_panel.py` 与 Rust 侧 `run_sector_scan_script` 成为死代码。
@@ -208,6 +230,10 @@
 
 ## 三、测试状态
 
+- **W503 实时兜底原生化**：`cargo check -p mystery-server` 通过；结构测试 1 passed；
+  `cargo test -p mystery-server` **54 passed / 0 failed**；
+  5 股金标逐字段 diff 1164→234（核心计算字段对齐，行业源/financial/精度为已知边界）；
+  O3 release + HTTP 实机（无快照 source=live 21 键，有快照 source=snapshot 零变化）。
 - **W502 桥接下线**：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；
   `cargo test -p mystery-server` **54 passed / 0 failed**；grep 残留引用 0。O3 新二进制 bg 子进程
   job29 n=17 ok，W501 组合重算回归 pool_size=17。
@@ -227,14 +253,18 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**：
-   主设计文档已补 W501 条目，六处副本待逐一同步校验。
-   - 注：W498/W499/W500/W501 已于 2026-12-04 push 至 GitHub origin/main（W501 commit `f711e5b`，CI run #65 **success**，12m32s，产物 czsc-mi-rust）；W502 本批提交。
-2. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
-   可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
-3. **其余 Python 面板桥接原生化**：watchlist/watch_rules/comment/stock_detail/
-   report_context/analyze_live/market_detail/config 仍为 Rust→Python 子进程桥接，
+1. **W503 已知边界精修**：
+   - 实时兜底行业源对齐 `sector.get_industry`（网络优先），与快照路径 W254 兜底策略分离；
+   - financial 字段结构统一（补 ths 在线小写字键 + report_date）；
+   - 精度对齐（turnover_20 round 4、macd.cross 空串）。
+2. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**：
+   主设计文档已补 W501/W502/W503 条目，六处副本待逐一同步校验。
+   - 注：W498/W499/W500/W501/W502 已 push 至 GitHub origin/main（W501 CI run #65 success、W502 CI run #66 success）；W503 本批提交。
+3. **其余 Python 面板桥接原生化**：watchlist/watch_rules/comment/config/market_detail
+   仍为 Rust→Python 子进程桥接（stock_detail/report_context 已原生化、脚本成死代码可下线），
    属其他功能域，可按域分批原生化。
+4. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
+   可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 
 ## 五、铁律清单（贯穿全程）
 
