@@ -531,6 +531,129 @@ pub fn analyze_stage(bars: &DailyBars, code: &str) -> StageResult {
     }
 }
 
+/// 突破质量判定（对齐 Python stage._eval_breakout + compute_vap_series）。
+/// 基于近 120 根 VAP-ATR 全序列（close/platform_upper/is_breakout），
+/// 取近 60 根内最后一次突破，判定 回踩确认/假突破/直接突破/无。
+pub fn analyze_breakout(bars: &DailyBars, code: &str) -> serde_json::Value {
+    use serde_json::{json, Value};
+    let no = || json!({
+        "has_breakout": false, "quality": "无",
+        "detail": ["无突破信号"], "support": Value::Null, "breakout_idx": Value::Null,
+    });
+    let len = bars.close.len();
+    if len < 30 { return no(); }
+
+    // 取 tail(120)
+    let start = len - 120.min(len);
+    // Python compute_vap_series 用 tail(120) 的 turnover 算 adaptive_lookback
+    let turn_tail = &bars.turnover[start..];
+    let (adaptive_n, avg_turnover, _) = adaptive_lookback(turn_tail);
+    let n = adaptive_n.max(1);
+    let atr_m = (n as f64 / 4.0).round_ties_even().min(14.0).max(10.0) as usize;
+    // Python compute_vap_series：k = 2.2 if (at and at>=10) else (1.8 if (at and at>=3) else 1.5)
+    // at=None 时两个条件都 falsy → k=1.5（与 analyze_adaptive_platform 的 None=>1.8 不同）
+    let k = match avg_turnover {
+        Some(at) if at >= 10.0 => 2.2,
+        Some(at) if at >= 3.0 => 1.8,
+        _ => 1.5,
+    };
+    let digits: String = code.chars().filter(|c| c.is_ascii_digit()).take(6).collect();
+    let limit_ratio = if digits.starts_with("300") || digits.starts_with("301") || digits.starts_with("688") {
+        0.2
+    } else { 0.1 };
+
+    let cl = &bars.close[start..];
+    let op = &bars.open[start..];
+    let hi = &bars.high[start..];
+    let lo = &bars.low[start..];
+    let vol = &bars.volume[start..];
+    let m = cl.len();
+    let nn = n.min(m);
+
+    // TR / 涨停 / matr / gravity / pcore（与 analyze_platform 同口径）
+    let mut raw_tr = vec![None; m];
+    let mut is_limit_up = vec![false; m];
+    for i in 0..m {
+        let prev = if i == 0 { None } else { Some(cl[i - 1]) };
+        if let Some(pc) = prev {
+            let a = (hi[i] - lo[i]).abs();
+            let b = (hi[i] - pc).abs();
+            let c = (lo[i] - pc).abs();
+            raw_tr[i] = Some(a.max(b).max(c));
+            let thr = round_n(pc * (1.0 + limit_ratio), 2);
+            is_limit_up[i] = cl[i] >= thr;
+        }
+    }
+    let ma_tr = rolling_mean_minp(&raw_tr, atr_m, 1);
+    let mtr: Vec<Option<f64>> = (0..m).map(|i| if is_limit_up[i] { ma_tr[i] } else { raw_tr[i] }).collect();
+    let matr = rolling_mean_pub_opt(&mtr, atr_m);
+    let mut gravity = vec![0.0f64; m];
+    let mut pcore = vec![0.0f64; m];
+    for i in 0..m {
+        let rng = hi[i] - lo[i];
+        let adj = if rng == 0.0 { 0.001 } else { rng };
+        gravity[i] = (cl[i] - lo[i]) / adj;
+        pcore[i] = lo[i] + gravity[i] * (hi[i] - lo[i]);
+    }
+    // 逐日 poc / platform_upper / is_breakout
+    let mut is_breakout = vec![false; m];
+    let mut upper = vec![None; m];
+    for i in (nn - 1)..m {
+        let poc = cn_poc(&pcore[i + 1 - nn..=i], &vol[i + 1 - nn..=i]);
+        let ma = matr[i];
+        if let (Some(p), Some(a)) = (poc, ma) {
+            if a.is_finite() {
+                let up = p + k * a;
+                upper[i] = Some(up);
+                let prev_limit = if i > 0 { is_limit_up[i - 1] } else { false };
+                is_breakout[i] = cl[i] > up && cl[i] > op[i] && gravity[i] > 0.5 && !prev_limit;
+            }
+        }
+    }
+
+    // 近 60 根内最后一次突破
+    let lookback = 60usize.min(m);
+    let lo_i = m - lookback;
+    let idxs: Vec<usize> = (lo_i..m).filter(|&i| is_breakout[i]).collect();
+    if idxs.is_empty() {
+        return json!({
+            "has_breakout": false, "quality": "无",
+            "detail": ["近期无 VAP-ATR 突破"], "support": Value::Null, "breakout_idx": Value::Null,
+        });
+    }
+    let bi = *idxs.last().unwrap();
+    let support = upper[bi];
+    let current = cl[m - 1];
+    let r2 = |x: f64| round_n(x, 2);
+    let sup = match support { Some(s) if s.is_finite() => s, _ => {
+        return json!({"has_breakout": true, "quality": "直接突破",
+            "detail": ["刚突破上轨，尚未回踩确认"], "support": Value::Null,
+            "breakout_idx": bi as i64});
+    }};
+    if bi + 1 >= m {
+        return json!({"has_breakout": true, "quality": "直接突破",
+            "detail": ["刚突破上轨，尚未回踩确认"], "support": r2(sup), "breakout_idx": bi as i64});
+    }
+    let post = &cl[bi + 1..];
+    let min_post = post.iter().copied().fold(f64::INFINITY, f64::min);
+    let false_break = current < sup * 0.985 || min_post < sup * 0.985;
+    if false_break {
+        return json!({"has_breakout": true, "quality": "假突破",
+            "detail": ["突破后回落跌破上轨支撑，疑似假突破"],
+            "support": r2(sup), "breakout_idx": bi as i64});
+    }
+    let pullback = min_post <= sup * 1.02;
+    let held = current >= sup * 0.985;
+    if pullback && held {
+        return json!({"has_breakout": true, "quality": "回踩确认",
+            "detail": ["突破后回踩上轨不破并企稳，回踩确认可进"],
+            "support": r2(sup), "breakout_idx": bi as i64});
+    }
+    json!({"has_breakout": true, "quality": "直接突破",
+        "detail": ["突破后维持上轨上方，待回踩确认"],
+        "support": r2(sup), "breakout_idx": bi as i64})
+}
+
 #[cfg(test)]
 mod unit_tests {
     use super::*;

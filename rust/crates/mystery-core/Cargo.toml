@@ -10,6 +10,7 @@ license.workspace = true
 czsc-core = "=1.0.2"
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+sha1 = "0.10"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }

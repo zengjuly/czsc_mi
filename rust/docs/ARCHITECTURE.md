@@ -1,0 +1,158 @@
+# czsc_mi Rust 重构后架构图
+
+> 版本：W490（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
+
+## 一、总体架构（C4 Container 视角）
+
+```mermaid
+flowchart TB
+    subgraph 用户层
+        U["用户浏览器 / 飞书"]
+    end
+
+    subgraph RustWorkspace["Rust Workspace（本仓）"]
+        WEB["mystery-web<br/>Leptos + WASM<br/>13 功能页 / 71 API 消费"]
+        SRV["mystery-server<br/>Axum + Tokio<br/>71 REST API / 鉴权 / 定时 / 桥接"]
+        CORE["mystery-core<br/>纯计算内核（零 IO）<br/>16 模块"]
+        WEB -->|HTTP JSON| SRV
+        SRV -->|直接调用| CORE
+    end
+
+    subgraph 数据层
+        SQL["sql_server.py :18610<br/>SQLite 只读查询层"]
+        DB[("mystery_cache.db<br/>日K / 板块 / payload / job")]
+        CACHE["watchlist.json<br/>watch_rules.json<br/>web_auth.json"]
+        XLSX["output/*.xlsx<br/>日报 / 扫描报告"]
+    end
+
+    subgraph 外部数据源
+        TDXAPI["tdx_api（行情）<br/>个股/指数/板块 K线"]
+        TDXLOCAL["tdx_local（元数据）<br/>板块/指数清单"]
+        NET["网络（同花顺/财报）<br/>板块信息优先 / 财务补齐"]
+    end
+
+    subgraph 生产基础设施
+        NGINX["nginx<br/>静态 wasm + /reports/"]
+        CRON["定时任务<br/>sync / daily / scan / minute-macd"]
+        FEISHU["飞书机器人<br/>扫描/日报通知"]
+        CI["GitHub Actions CI<br/>cargo test + clippy"]
+    end
+
+    U -->|HTTPS| NGINX
+    NGINX --> WEB
+    NGINX -->|/api/| SRV
+    NGINX -->|/reports/| XLSX
+    SRV -->|HTTP| SQL
+    SQL --> DB
+    SRV --> CACHE
+    SRV --> XLSX
+    CRON -->|写| DB
+    CRON -->|写| XLSX
+    CRON --> FEISHU
+    SRV --> TDXAPI
+    SRV --> TDXLOCAL
+    SRV --> NET
+    CI -.->|push main| SRV
+```
+
+## 二、mystery-core 计算内核（16 模块）
+
+```mermaid
+flowchart LR
+    subgraph 数据输入
+        BARS["裸日K Bar[]"] --> IND["indicators<br/>MA/MACD/RSI/量价/换手"]
+    end
+
+    subgraph 评分与信号
+        IND --> SCORE["scoring<br/>年线滤网/多周期/评分"]
+        SCORE --> SIG["scan_signals<br/>信号筛查"]
+        SCORE --> NAT["native_analyze<br/>原生分析入口"]
+    end
+
+    subgraph 形态与结构
+        IND --> CW["candlestick<br/>14 种K线组合"]
+        IND --> PA["patterns_adv<br/>反包/缺口/低位地量"]
+        IND --> CHAN["chan（czsc-core 1.0.2）<br/>分型/笔/中枢"]
+        IND --> W3["wave3 / yearline_wave<br/>主升浪/年线波段"]
+        IND --> PB["platform_breakthrough<br/>平台突破/VAP-ATR"]
+    end
+
+    subgraph 编排与展示
+        SCORE --> AP["analyze_payload<br/>★完整 payload 编排器（W489）"]
+        CW --> AP
+        PA --> AP
+        W3 --> AP
+        PB --> AP
+        AP --> DISP["display<br/>analyze_stage / analyze_breakout"]
+        AP --> SEC["sector_strength<br/>板块强度"]
+        AP --> WATCH["watch_eval<br/>观测条件"]
+    end
+
+    AP ==>|"完整 AnalysisResult payload<br/>9 mystery 区 + 顶层字段"| OUT["输出 JSON"]
+```
+
+## 三、scan_market 原生化进度（W489 编排器）
+
+```mermaid
+gantt
+    title payload 编排器对拍进度（金标 5 股逐字段 diff=0）
+    dateFormat X
+    axisFormat %s
+    section 已对拍通过
+    main_wave / checklist8      :done, 1, 2
+    platform / vap_atr          :done, 2, 3
+    signal / resonance          :done, 3, 4
+    technical / stage.detail    :done, 4, 5
+    candlestick / 10顶层字段    :done, 5, 6
+    section 剩余（下一批）
+    patterns 4大经典形态        :active, 6, 7
+    chan 缠论结构               :active, 6, 7
+    section 收尾
+    去 sector_scan_panel.py 桥接 :7, 8
+    O3 生产验证                  :8, 9
+```
+
+## 四、请求链路示例（扫描报告详情 · 板块分析）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant W as mystery-web (WASM)
+    participant S as mystery-server
+    participant N as native_report
+    participant X as 日报 xlsx
+
+    U->>W: 打开 ?scan_job=17
+    W->>S: GET /api/scan/report-context?job_id=17
+    S->>N: context(17)（spawn_blocking）
+    N->>X: calamine 读「各大指数/行业板块/三振诊断」sheet
+    X-->>N: 三区块表格
+    N-->>S: {indexes, sectors, related, diag}
+    S-->>W: JSON
+    W->>W: 渲染板块分析区块（与 Excel 同源）
+    W->>S: GET /api/scan/table?job_id=17
+    S-->>W: 结果表（含「所属板块」列）
+```
+
+## 五、数据口径铁律（不可违背）
+
+1. **指数和板块代码不通用**：板块/指数信息优先网络获取，tdx_local 兜底；行情一律走 tdx_api。
+2. **板块主行业口径**：`stock_sector_rel` 中 881/884 行业板块 `is_primary=1`，885/886 概念板块 `=0`（W490 修复）。
+3. **Excel 报告必须含板块分析**：日报须有「行业板块」sheet，Web 板块分析与其同源。
+4. **涨跌幅口径**：取行情源 `pct_chg`，不可由 close 反推（checklist8 依赖）。
+5. **周/月重采样**：pandas W-FRI / ME 口径，high=max / low=min / close=last / volume/amount/turnover=sum。
+   - 注意：candlestick 周线日期用 W-FRI 日历日（休市也照打），其余区用最后交易日。
+6. **自选自持**：自选股支持持仓标记、子目录、搜索、排序筛选统计；板块/指数支持加入自选与观测条件。
+
+## 六、剩余 Rust 化清单
+
+| 项 | 状态 | 说明 |
+|---|---|---|
+| 数据层 / API / CLI / 前端 / 定时 / 飞书 | ✅ 已 Rust 化 | 三 crate 承载，71 API |
+| scan_market 纯计算模块 | ✅ 已完成 W241–W255 | 16 模块 |
+| analyze_payload 编排器 8 区 + candlestick + 顶层 | ✅ W489 对拍通过 | 5 股 diff=0 |
+| patterns 4 大经典形态 | ⏳ 待移植 | 头肩/双重/三角/楔形 |
+| chan 缠论结构（16 字段） | ⏳ 待移植 | 复用 czsc-core，需新写 extract |
+| sector_scan_panel.py 桥接 | ⏳ 待去除 | W223 桥接点最后替换 |
+| 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

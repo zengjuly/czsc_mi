@@ -1,0 +1,87 @@
+# czsc_mi → Rust 全量重构进度报告
+
+> 更新时间：2026-12-03　当前 HEAD（O3/GitHub）：`507335d`（W267）
+> 本批工作：W489 完整 payload 编排器推进 + W490 板块分析根因修复（生产已验证）。
+
+## 一、总体进度
+
+| 层面 | 状态 | 说明 |
+|---|---|---|
+| Rust workspace 三 crate | ✅ 100% | mystery-core / mystery-server / mystery-web |
+| 前端（Web/WASM） | ✅ 100% | Leptos 13 功能页，替换原 Streamlit |
+| 后端 API | ✅ 100% | Axum 71 REST API，替换原 Flask |
+| CLI / 定时任务 | ✅ 100% | 原生 cron + CLI，替换原 Python 脚本 |
+| 飞书通知 | ✅ 100% | 原生 HTTP 卡片 |
+| 数据层 | ✅ 100% | sql_server :18610 + 原生 SQLite/calamine |
+| 鉴权 | ✅ 100% | PBKDF2+HMAC token，与 Python 互通 |
+| scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
+| analyze_payload 编排器 | 🟡 ~85% | mystery 9 区已对拍 8 区 + candlestick + 顶层；剩 patterns 4 形态 / chan |
+| sector_scan_panel.py 桥接 | ⏳ 待去除 | 最后一块 Python 桥接 |
+| 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
+
+**代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
+
+## 二、本批完成（W489 + W490）
+
+### W489 完整 payload 编排器
+
+金标：`w489_full_payload_gold.json`（O3 生产 venv 导出，5 只股票 × 完整 payload + 原始日K + 指数K）。
+对拍方式：逐字段递归 diff，浮点容差 1e-6。
+
+| 区 | 字段数 | 状态 |
+|---|---|---|
+| signal | 18 | ✅ diff=0 |
+| resonance | 17 | ✅ diff=0 |
+| main_wave | — | ✅ diff=0 |
+| checklist8 | — | ✅ diff=0 |
+| platform | — | ✅ diff=0 |
+| vap_atr | — | ✅ diff=0 |
+| technical（6 子块） | — | ✅ diff=0 |
+| stage（含 detail） | — | ✅ diff=0 |
+| candlestick（11 字段） | — | ✅ diff=0（本批新增） |
+| 顶层 10 标量 | — | ✅ diff=0（本批新增） |
+| patterns 4 大经典形态 | — | ⏳ 待移植 |
+| chan 缠论结构（16 字段） | — | ⏳ 待移植 |
+
+本批新增实现：
+- `bars_fingerprint8`：SHA1 指纹前 8 位（对齐 `mystery.store.cache.bars_fingerprint`）
+- `high_n` / `turnover_20` / `above_5w`：顶层派生字段
+- `build_candlestick`：复用 `candlestick::detect_combo_patterns`，组装 daily/weekly/summary/focus/direction/n_hits
+- **周线日期口径修复**：candlestick 周线用 W-FRI 日历日（休市也照打），其余区用最后交易日，二者不可混用
+
+关键口径修正历史（前置批次）：
+- 涨跌幅用 `pct_chg` 而非 close 反推（checklist8）
+- 周/月重采样 W-FRI/ME，high=max/low=min/close=last/volume=sum（platform）
+- VAP-ATR `k=None=>1.5`（breakout）
+- bool 文本 `True/False`、errors 只取前 3 条、否决票含 `共振建议`（signal 详情）
+
+### W490 板块分析根因修复（生产热修）
+
+现象：Web 报告详情 / Excel 无板块分析，股票所属板块"未知"。
+根因链：`sync.py` 把 `is_primary` 写死 0 → 主行业查不到 → auto 关注板块解析空 → 日报无「行业板块」sheet → 板块分析全空。
+
+修复：回填 5572 只股票主行业（14→5586）+ 修 `sync.py` 根因 + 重生成日报 + 回填 job17 payload。
+验证：context API indexes 8 / sectors 30 / related 240 行；Web UI 公网截图 JS 错误 0。
+详见 `W490_板块分析与所属板块缺失_根因修复报告.md`。
+
+## 三、测试状态
+
+- W489 对拍测试：5 股 × (8 mystery 区 + candlestick + 10 顶层) 全部 diff=0
+- 全量 `cargo test -p mystery-core`：14 个测试二进制（待本批最终确认）
+- 独立 gold 测试：candlestick_gold / patterns_adv_gold / indicators_gold / score_gold 等全绿
+
+## 四、下一批计划
+
+1. **patterns 4 大经典形态**：移植 `mystery/core/patterns.py::recognize_all_patterns`（头肩/双重/三角/楔形），对拍金标 patterns 区。
+2. **chan 缠论结构**：复用 `czsc-core 1.0.2`，新写 `_extract` 等价逻辑（16 字段：n_fx/bis/zss/last_bi_dir/...）。
+3. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/top10`、`/api/sector/scan/bg` 切到原生 analyze_payload。
+4. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+
+## 五、铁律清单（贯穿全程）
+
+1. 指数和板块代码不通用；板块/指数信息优先网络获取，tdx_local 兜底；行情走 tdx_api。
+2. 网上能拿到板块信息就不用 tdx_local。
+3. Excel 报告必须有板块分析。
+4. 自选股支持持仓标记、子目录、搜索、排序筛选统计。
+5. 板块和指数支持加入自选与观测条件。
+6. 功能对齐、自测通过、六处设计文档一致、main 提交走 CI、O3 生产验证。
