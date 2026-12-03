@@ -31,7 +31,8 @@
 - **信号边界**：`bs_flag`/`divergence` 属 Python 6C 门控层（czsc-core 的 `signals` 是 todo），新增 `PayloadInput.chan_signals: Option<Value>` 由调用方从金标/快照透传；无输入时两字段留空。
 - **口径铁律**：bis 遍历 `c.bi_list`（含未确认末笔）；zss = `get_zs_seq(get_finished_bis())`；BI.high/low = `get_high()/get_low()`；in_zs 按末 K 日期落末中枢区间；bi_stretch = `|末笔高低差| / 中枢高`，round 2。
 - **对拍**：`w489_full_payload.rs` 把 chan 区纳入逐字段比对，5 股（600312/300436/600519/000690/920839）×（1d+1w×16 字段）全部 **diff=0**。
-- **验证**：`cargo test -p mystery-core --locked` 14 测试二进制全绿（56 测试）；`cargo check --workspace --locked` 通过。
+- **验证**：`cargo test -p mystery-core --locked` 14 测试二进制全绿（56 测试）；`cargo check --workspace --locked` 通过；O3 `cargo build --release -p mystery-server --locked` 通过。
+- **CI**：GitHub Actions `build-and-test` run **#47156329828**（sha `8faef58`）：Test core / Build server / Build web wasm / Package / Upload artifact **全部 success**。
 
 ### W496 三页 UI 改造
 
