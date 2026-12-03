@@ -42,8 +42,12 @@
 |---|---|
 | `cargo check -p mystery-server --locked` | 通过（0 error，仅历史 warning，无新增） |
 | `cargo test -p mystery-server --locked` | **54 passed / 0 failed** |
-| O3 release 编译 + 服务健康 | 待填入（后台编译中） |
+| O3 release 编译 | 通过（02m27s，`target/release/mystery-server` 新二进制 04:10:37） |
+| O3 服务重启 + 健康 | 通过（health 200，新进程 522048） |
+| bg 子进程实机（去脚本后核心路径） | **job29 / n=17 / ok=true / status=done** |
+| W501 组合重算回归（新二进制） | pool_size=17 / scanned=17 / scale_down=1.0（未被破坏） |
 | 脚本/桥接残留引用 | 0（grep 确认） |
+| GitHub Actions CI run #66（74b7f45） | **Success**（build-and-test 全绿，约 12m09s）|
 
 ## 四、影响面
 

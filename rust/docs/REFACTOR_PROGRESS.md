@@ -209,7 +209,9 @@
 ## 三、测试状态
 
 - **W502 桥接下线**：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；
-  `cargo test -p mystery-server` **54 passed / 0 failed**；grep 残留引用 0。
+  `cargo test -p mystery-server` **54 passed / 0 failed**；grep 残留引用 0。O3 新二进制 bg 子进程
+  job29 n=17 ok，W501 组合重算回归 pool_size=17。
+  **GitHub Actions CI run #66（sha=74b7f45）：success**（build-and-test 全绿，约 12m09s）。
 - **W501 组合引擎对拍**：17 只板块池 + 16 只候选池的 summary/compacts 逐字段 diff=0；
   O3 job28 pool_size=17（纠正自 job27 的 5585），compact 与金标 diff keys: []。
 - W489/W491 对拍测试：5 股 × (9 mystery 区 + candlestick + 10 顶层) 全部 diff=0（patterns 区 W491 本批纳入）
