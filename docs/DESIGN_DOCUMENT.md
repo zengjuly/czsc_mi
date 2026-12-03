@@ -699,7 +699,16 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W266）（58 份）
+## 十三、全栈 Rust 重构（W195–W267）（59 份）
+
+> **W267（2026-12-03）· 板块/指数支持加入自选与观测条件（可检测）**：
+> - 触发：用户「板块和指数 支持加入自选和观测条件」；确认口径：加入+可检测、板块用通达信 tdx_880xxx。
+> - 诊断：观测条件前端虽已支持 stock/index/sector/etf 四种 sec_type，但联想走 `/api/stock/search`（仅个股）且选中硬编码 `|stock`；检测引擎 `closes_for` 只读个股表，板块 K 线在 `sector_kline`（sector_code=tdx_880xxx，trade_date 列）取不到。自选股 `normalize_symbol` 只认 6 位 A 股数字，拒绝 tdx_ 与指数代码。
+> - 修复：①`native_watchlist` 新增 `symbol_kind()`（对齐前端 detect_kind：板块 tdx_881/884 与 tdx_880 前缀、指数 sh.0/sh.3/sz.39），`normalize_symbol` 保留板块 tdx_880xxx 与指数 sh.000001 原格式不误转 A 股，load_items/add 输出并写 `sec_type`；②`native_watch_check::closes_for` 板块分流查 `sector_kline`（daily 直读、weekly 按自然周 strftime('%Y-%W') 取周末收盘、30m/60m 板块无数据返回空），指数走现有 stock_kline_data（sh.000001 已有 735 根）；③前端观测联想切 `/api/search/all` 并按 item.kind 写 sec_type（板块/指数保留 code 原格式），指数/板块分析区新增「加入自选」按钮复用 on_toggle_watch。
+> - 自测：`cargo test -p mystery-server --release w267` 1/1 PASS（板块/指数/个股归一与类型判定、平安银行000001.SZ不误判为指数）；全量 workspace 测试全绿（mystery-server 50 项）；wasm check 通过。生产验证见交付文档。
+> - 口径：指数 sh.000001 与个股表同表，检测零改动即取到；板块 tdx_880xxx 按通达信二级行业 34 个（W262b 口径），30m 板块无数据属设计边界。交付 `W267_板块指数加入自选与观测条件_自测交付.md`。
+
+
 
 > **W266（2026-12-03）· 自选股持仓/子目录写开关恢复 + 子目录读兜底修复 + 30m K 完整性核查**：
 > - 触发：用户「自选股支持标记持仓，支持建立子目录，检查板块和自选股的 30k 完整性」。
