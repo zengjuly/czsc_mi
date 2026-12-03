@@ -210,25 +210,69 @@ fn watch_symbols(_c: &SqlClient) -> Vec<String> {
     out
 }
 
+/// W266：从 watchlist 条目数组按 board 字段反查 {板块名: [成分symbol]}。
+/// O3 无 tdx_boards.json 快照时，board 字段是子目录的真实来源（对齐 W226 Python
+/// watch_service._board_symbols 的兜底语义）。抽成纯函数便于单测。
+fn boards_from_items(arr: &[Value]) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for it in arr {
+        let sym = match it.get("symbol").and_then(|x| x.as_str()) {
+            Some(s) => s.to_string(), None => continue,
+        };
+        let boards = match it.get("board").and_then(|x| x.as_array()) {
+            Some(b) => b, None => continue,
+        };
+        for b in boards {
+            if let Some(name) = b.as_str() {
+                if !name.is_empty() {
+                    out.entry(name.to_string()).or_default().push(sym.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// W266：读 watchlist.json，按 board 字段反查子目录成分。
+fn boards_from_watchlist() -> std::collections::HashMap<String, Vec<String>> {
+    let p = std::env::var("MYSTERY_WATCHLIST")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".into());
+    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return Default::default() };
+    let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return Default::default() };
+    match data.as_array() {
+        Some(a) => boards_from_items(a),
+        None => Default::default(),
+    }
+}
+
 /// 读 tdx_boards.json → {板块名: [成分symbol]}（对齐 watchlist.codes_of_board 快照路径）。
+/// W266 修复：快照缺失或目录成分为空时，回退到 watchlist.json 的 board 字段反查，
+/// 补齐 W233 原生重构时漏掉的 W226 兜底（否则 O3 子目录 chips/动态作用域为空）。
 fn board_symbols_map(_c: &SqlClient) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out = std::collections::HashMap::new();
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let p = std::env::var("MYSTERY_TDX_BOARDS")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into());
-    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return out };
-    let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return out };
-    // 兼容 {board: [codes]} 或 {board: {"codes":[..]}} 或 {board:{"stocks":[..]}}
-    if let Some(obj) = data.as_object() {
-        for (name, v) in obj {
-            let codes = if let Some(a) = v.as_array() {
-                a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
-            } else if let Some(a) = v.get("codes").and_then(|x| x.as_array()) {
-                a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
-            } else if let Some(a) = v.get("stocks").and_then(|x| x.as_array()) {
-                a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
-            } else { Vec::new() };
-            out.insert(name.clone(), codes);
+    if let Ok(text) = std::fs::read_to_string(&p) {
+        if let Ok(data) = serde_json::from_str::<Value>(&text) {
+            // 兼容 {board: [codes]} 或 {board: {"codes":[..]}} 或 {board:{"stocks":[..]}}
+            if let Some(obj) = data.as_object() {
+                for (name, v) in obj {
+                    let codes = if let Some(a) = v.as_array() {
+                        a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
+                    } else if let Some(a) = v.get("codes").and_then(|x| x.as_array()) {
+                        a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
+                    } else if let Some(a) = v.get("stocks").and_then(|x| x.as_array()) {
+                        a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<_>>()
+                    } else { Vec::new() };
+                    out.insert(name.clone(), codes);
+                }
+            }
         }
+    }
+    // W266 兜底：快照里成分为空的目录，用 watchlist.json 的 board 字段补齐。
+    for (name, syms) in boards_from_watchlist() {
+        let e = out.entry(name).or_insert_with(Vec::new);
+        if e.is_empty() { *e = syms; }
     }
     out
 }
@@ -440,5 +484,39 @@ pub fn run_watch_rules(c: &SqlClient, args: &[&str]) -> Result<Value, String> {
             watch_rule_delete(c, rid, args[2])
         }
         other => Err(format!("unknown cmd: {}", other)),
+    }
+}
+
+#[cfg(test)]
+mod w266_tests {
+    use super::*;
+
+    #[test]
+    fn w266_boards_from_items_groups_by_board() {
+        let items = vec![
+            json!({"symbol": "600872.SH", "board": ["关注", "核心"]}),
+            json!({"symbol": "000001.SZ", "board": ["关注"]}),
+            json!({"symbol": "300750.SZ", "board": []}),
+            json!({"name": "no symbol", "board": ["关注"]}),
+        ];
+        let m = boards_from_items(&items);
+        assert_eq!(m.get("关注").unwrap().len(), 2, "关注应有2只");
+        assert_eq!(m.get("核心").unwrap(), &vec!["600872.SH".to_string()], "核心应1只");
+        assert!(!m.contains_key(""), "空目录名应被忽略");
+        assert_eq!(m.len(), 2, "空board条目不应产生目录");
+    }
+
+    #[test]
+    fn w266_boards_from_items_empty_input() {
+        let m = boards_from_items(&[]);
+        assert!(m.is_empty(), "空输入应返回空映射");
+    }
+
+    #[test]
+    fn w266_boards_from_items_board_as_non_array() {
+        // board 字段为字符串（非数组）时忽略，不 panic
+        let items = vec![json!({"symbol": "600872.SH", "board": "关注"})];
+        let m = boards_from_items(&items);
+        assert!(m.is_empty(), "非数组 board 应被忽略");
     }
 }
