@@ -43,7 +43,34 @@ fn minute_code(symbol: &str) -> String {
 }
 
 /// 取某标的某周期的收盘序列（对齐 watch_service._bars）。
+/// W267：板块（tdx_880xxx）走 sector_kline 表；指数（sh.000001）与个股共用 stock_kline_data。
 fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
+    // W267：板块 K 线在 sector_kline（sector_code=tdx_880xxx，trade_date 列），
+    // 只有日线；weekly 由日线按周重采样，30m/60m 板块无数据返回空。
+    if symbol.trim().to_ascii_lowercase().starts_with("tdx_") {
+        if matches!(period, "30m" | "60m") { return Vec::new(); }
+        let daily = match sql(c,
+            "SELECT close FROM sector_kline WHERE sector_code=? ORDER BY trade_date ASC LIMIT 400",
+            vec![json!(symbol.trim())]) {
+            Ok(rs) => rs.rows.iter().filter_map(|r| r.first().and_then(|v| v.as_f64())
+                .or_else(|| r.first().and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()))).collect::<Vec<_>>(),
+            Err(_) => Vec::new(),
+        };
+        if period == "weekly" {
+            // sector_kline 无独立周线：按自然周取每周最后交易日收盘（对齐原版 _weekly_from_daily 的 W-FRI 重采样）。
+            let rs = match sql(c,
+                "SELECT close FROM (SELECT close, trade_date, \
+                 ROW_NUMBER() OVER (PARTITION BY strftime('%Y-%W', trade_date) ORDER BY trade_date DESC) rn \
+                 FROM sector_kline WHERE sector_code=?) WHERE rn=1 ORDER BY trade_date ASC",
+                vec![json!(symbol.trim())]) {
+                Ok(v) => v,
+                Err(_) => return Vec::new(),
+            };
+            return rs.rows.iter().filter_map(|r| r.first().and_then(|v| v.as_f64())
+                .or_else(|| r.first().and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()))).collect();
+        }
+        return daily;
+    }
     let sqlstr = match period {
         "30m" | "60m" => {
             // min30 表按 period 聚合出 30m/60m；原版 _minute_df 读 stock_kline_min30

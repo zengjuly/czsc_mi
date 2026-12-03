@@ -1980,7 +1980,8 @@ fn WatchRulesView() -> impl IntoView {
         }
         set_show_tgt.set(true);
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/stock/search?q={}&limit=8", urlencode(v.trim()));
+            // W267：统一搜索（含指数/板块），供观测条件标的选用。
+            let url = format!("/api/search/all?q={}&limit=8", urlencode(v.trim()));
             if let Ok(res) = fetch_json(&url).await {
                 set_tgt_items.set(arr_of(&res, "items"));
             }
@@ -2221,10 +2222,16 @@ fn WatchRulesView() -> impl IntoView {
                                         let nm = jstr(&s, "name");
                                         let cd = jstr(&s, "code");
                                         let py = jstr(&s, "initials");
-                                        let label = format!("{}（{}） · {}", nm, cd, py);
+                                        let kd = jstr(&s, "kind");
+                                        let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", _ => "个股" };
+                                        let label = format!("[{}] {}（{}） · {}", tag, nm, cd, py);
                                         view! { <button class="suggest-item" on:click=move |_| {
                                             let cur = f_targets.get();
-                                            let line = format!("{}|{}|stock", market_code(&cd), nm);
+                                            // W267：按 kind 写 sec_type；板块/指数保留 code 原格式（tdx_880xxx / sh.000001），
+                                            // market_code 仅用于个股 sh.000690→000690.SH 规范化。
+                                            let st = if matches!(kd.as_str(), "index"|"sector"|"etf") { kd.as_str() } else { "stock" };
+                                            let sym = if st == "stock" { market_code(&cd) } else { cd.clone() };
+                                            let line = format!("{}|{}|{}", sym, nm, st);
                                             let next = if cur.trim().is_empty() { line } else { format!("{}\n{}", cur, line) };
                                             set_f_targets.set(next);
                                             set_show_tgt.set(false);
@@ -2235,7 +2242,7 @@ fn WatchRulesView() -> impl IntoView {
                         </div> })
                     } else { None }}
                     {move || if scope.get() == "explicit" {
-                        Some(view! { <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省）"
+                        Some(view! { <label class="wr-label">"标的（每行一个：代码|名称|类型，类型 stock/index/sector/etf 可省；支持板块 tdx_880xxx / 指数 sh.000001）"
                             <textarea rows="3" prop:value=f_targets on:input=move |ev| set_f_targets.set(event_target_value(&ev)) placeholder="600872.SH|中炬高新|stock"></textarea>
                         </label> })
                     } else { None }}
@@ -3326,6 +3333,14 @@ fn StockFullView() -> impl IntoView {
                 let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
                 Some(view! { <div class="analysis-box">
                     <h3>{format!("实时技术分析（{} · {}）", tag, code.get())}</h3>
+                    // W267：指数/板块加入自选（与个股同款按钮，复用 on_toggle_watch）
+                    <div class="wl-actions">
+                        <button class=if in_watch.get() {"chip"} else {"chip sel"}
+                            on:click=on_toggle_watch.clone()>
+                            {if in_watch.get() {"⭐ 已自选 · 点击移出"} else {"☆ 加入自选"}}
+                        </button>
+                        <span class="muted">{move || watch_msg.get()}</span>
+                    </div>
                     {move || if ana_loading.get() {
                         view! { <p class="muted">"计算中…"</p> }.into_any()
                     } else {

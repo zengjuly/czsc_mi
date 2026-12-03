@@ -35,9 +35,42 @@ fn norm_priority(v: &Value) -> i64 {
 }
 
 /// normalize_symbol：sh600519/600519.SH/SH600519/sh.600519/600519/bj920002 → 600519.SH。
+/// W267：标的类型判定（对齐前端 detect_kind）。板块 tdx_880xxx / 881xxx / 884xxx；
+/// 指数 sh.000xxx / sh.300xxx / sz.399xxx（保留小写前缀点分格式，与 K 线表一致）。
+pub fn symbol_kind(sym: &str) -> &'static str {
+    let s = sym.trim();
+    let low = s.to_ascii_lowercase();
+    if low.starts_with("tdx_") { return "sector"; }
+    let base = low.split('.').next().unwrap_or("");
+    if base.len() == 6 && base.chars().all(|c| c.is_ascii_digit())
+        && (base.starts_with("881") || base.starts_with("884")) { return "sector"; }
+    if low.starts_with("sh.0") || low.starts_with("sh.3") || low.starts_with("sz.39") {
+        return "index";
+    }
+    "stock"
+}
+
 fn normalize_symbol(s: &str) -> Result<String, String> {
     let s = s.trim();
     let up = s.to_ascii_uppercase();
+    let low = s.to_ascii_lowercase();
+    // W267：通达信板块指数代码 tdx_880xxx（与 sector_kline.sector_code 一致）。
+    // 板块不是 6 位 A 股，保留 tdx_ 前缀，绝不转成 NNNNNN.SH。
+    if low.starts_with("tdx_") {
+        let digits = &low[4..];
+        if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(format!("tdx_{}", digits));
+        }
+    }
+    // W267：指数保留 sh.000001 / sz.399006 原始格式（K 线表即此格式），
+    // 避免被下面的 A 股规则转成 000001.SH 而与检测 db_code 口径脱节。
+    if symbol_kind(s) == "index" {
+        let parts: Vec<&str> = s.split('.').collect();
+        if parts.len() == 2 && parts[0].len() == 2 && parts[1].len() == 6
+            && parts[1].chars().all(|c| c.is_ascii_digit()) {
+            return Ok(format!("{}.{}", parts[0].to_ascii_lowercase(), parts[1]));
+        }
+    }
     // 内部格式 600519.SH
     let parts: Vec<&str> = s.split('.').collect();
     if parts.len() == 2 && parts[0].len() == 6 && parts[0].chars().all(|c| c.is_ascii_digit()) {
@@ -85,6 +118,10 @@ pub fn load_items() -> Vec<Value> {
         let src = it.get("source").and_then(|x| x.as_str()).unwrap_or("manual");
         let src = if SOURCES.contains(&src) { src } else { "manual" };
         let board = it.get("board").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+        // W267：sec_type 优先读存储值，缺失时按 symbol 前缀推断（板块/指数/个股）。
+        let sec_type = it.get("sec_type").and_then(|x| x.as_str())
+            .filter(|t| matches!(*t, "stock"|"index"|"sector"|"etf"))
+            .unwrap_or_else(|| symbol_kind(&norm)).to_string();
         out.push(json!({
             "symbol": norm,
             "name": it.get("name").and_then(|x| x.as_str()).unwrap_or(""),
@@ -94,6 +131,7 @@ pub fn load_items() -> Vec<Value> {
             "added_at": it.get("added_at").and_then(|x| x.as_str()).unwrap_or(""),
             "held": it.get("held").and_then(|x| x.as_bool()).unwrap_or(false),
             "priority": norm_priority(it.get("priority").unwrap_or(&json!(9))),
+            "sec_type": sec_type,
         }));
     }
     out
@@ -333,8 +371,9 @@ pub fn add(code: &str, name: &str, source: &str, bkdir: &str) -> Result<Value, S
     let exists = items.iter().any(|it| it.get("symbol").and_then(|x|x.as_str())==Some(&sym));
     if !exists {
         let src = if SOURCES.contains(&source) { source } else { "manual" };
+        let sec_type = symbol_kind(&sym);
         items.push(json!({"symbol":sym,"name":name,"source":src,"source_file":"","board":[],
-            "added_at":today(),"held":false,"priority":DEFAULT_PRIORITY}));
+            "added_at":today(),"held":false,"priority":DEFAULT_PRIORITY,"sec_type":sec_type}));
         write_items(&items, bkdir)?;
     }
     Ok(json!({"ok":true,"data":{"total":items.len(),"symbol":sym},"backup":[],"error":""}))
@@ -629,5 +668,28 @@ mod tests {
             assert_eq!(normalize_symbol(inp).unwrap(), want, "input={}", inp);
         }
         assert!(normalize_symbol("abc.000690").is_err());
+    }
+
+    /// W267：板块 tdx_880xxx 与指数 sh.000001 保留原格式，不误转 A 股。
+    #[test]
+    fn w267_normalize_and_kind_for_sector_index() {
+        let cases = [
+            ("tdx_880330", "tdx_880330", "sector"),
+            ("TDX_880330", "tdx_880330", "sector"),
+            ("sh.000001", "sh.000001", "index"),
+            ("sz.399006", "sz.399006", "index"),
+            ("sh.000300", "sh.000300", "index"),
+            // 个股不受影响
+            ("000690.SZ", "000690.SZ", "stock"),
+            ("600519.SH", "600519.SH", "stock"),
+        ];
+        for (inp, want_sym, want_kind) in cases {
+            assert_eq!(normalize_symbol(inp).unwrap(), want_sym, "normalize input={}", inp);
+            assert_eq!(symbol_kind(want_sym), want_kind, "kind input={}", inp);
+        }
+        // 板块代码不会被转成 A 股格式
+        assert!(normalize_symbol("tdx_880330").unwrap().starts_with("tdx_"));
+        // 平安银行 000001.SZ 仍是个股（后缀 SZ，不与上证指数 sh.000001 混）
+        assert_eq!(symbol_kind("000001.SZ"), "stock");
     }
 }
