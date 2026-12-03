@@ -31,6 +31,7 @@ mod native_watch_check;
 mod native_report;
 mod native_accum;
 mod native_sector;
+mod native_scan;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -1042,6 +1043,8 @@ fn valid_sector_name(name: &str) -> bool {
 }
 
 /// 同步调用 sector_scan_panel.py，捕获 stdout JSON。
+/// W498：stocks/top10 已原生化，此桥接仅保留供 bg 后台扫描未来原生化参考。
+#[allow(dead_code)]
 fn run_sector_scan_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
     use std::process::Command;
     let out = Command::new(&st.venv_python)
@@ -1076,8 +1079,10 @@ async fn sector_scan_stocks_handler(
 ) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     let code = normalize_sector_code(&q.code).ok_or(StatusCode::BAD_REQUEST)?;
+    // W498：原生读板块成分股（去 sector_scan_panel.py stocks 桥接）。
     let v = tokio::task::spawn_blocking(move || {
-        run_sector_scan_script(&st, &["stocks", &code])
+        native_scan::sector_stocks_native(&st.sql, &code)
+            .map_err(|e| { eprintln!("[sector/scan/stocks native] {}", e); StatusCode::BAD_GATEWAY })
     }).await.map_err(|e| { eprintln!("[sector/scan/stocks join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
@@ -1093,8 +1098,11 @@ async fn sector_scan_top10_handler(
     }
     let code = normalize_sector_code(&req.code).ok_or(StatusCode::BAD_REQUEST)?;
     let name = req.name.clone();
+    // W498：原生快照编排（去 sector_scan_panel.py top10 桥接）。
+    // 用最新 payload 快照组装 rows，与个股详情同源；写 scan_jobs/scan_results 台账。
     let v = tokio::task::spawn_blocking(move || {
-        run_sector_scan_script(&st, &["top10", &code, &name])
+        native_scan::scan_top10_native(&st.sql, &code, &name)
+            .map_err(|e| { eprintln!("[sector/scan/top10 native] {}", e); StatusCode::BAD_GATEWAY })
     }).await.map_err(|e| { eprintln!("[sector/scan/top10 join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }

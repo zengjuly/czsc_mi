@@ -1,6 +1,6 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W497（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W498（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
 
 ## 一、总体架构（C4 Container 视角）
@@ -110,10 +110,37 @@ gantt
     section 已对拍通过（续）
     patterns 4大经典形态        :done, 6, 7
     chan 缠论结构16字段         :done, 7, 8
-    section 收尾
-    去 sector_scan_panel.py 桥接 :active, 8, 9
-    O3 生产验证                  :9, 10
+    section 桥接原生化
+    去 sector_scan_panel.py stocks/top10 :done, 8, 9
+    去 sector_scan_panel.py bg           :active, 9, 10
+    O3 生产验证                          :10, 11
 ```
+
+## 三·B、板块扫描原生化（W498）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant W as mystery-web
+    participant S as mystery-server
+    participant N as native_scan（Rust）
+    participant DB as sql_server :18610
+
+    U->>W: 点击「分析板块成分股 Top10」
+    W->>S: POST /api/sector/scan/top10 {code,name}
+    S->>N: scan_top10_native(sql, code, name)
+    N->>DB: 读 stock_sector_rel 前 10 只成分股
+    loop 每只成分股
+        N->>DB: 取最新 payload 快照（scan_results）
+        Note over N: 快照缺失时用 assemble_payload 实时兜底
+    end
+    N->>DB: 写 scan_jobs + scan_results（sector:{name}）
+    N-->>S: {ok,n,rows,job_id}（按 score 降序）
+    S-->>W: JSON → Top10 表格
+```
+
+> W498 消除了 `stocks` / `top10` 两处 Python 进程调用；`bg` 后台全量扫描仍走
+> Python 编排（auto_sync / 三浪收尾 / 进度心跳），为下一批原生化目标。
 
 ## 四、请求链路示例（扫描报告详情 · 板块分析）
 
@@ -156,5 +183,6 @@ sequenceDiagram
 | analyze_payload 编排器 9 区 + candlestick + 顶层 | ✅ W489/W491/W497 对拍通过 | 5 股 diff=0 |
 | patterns 4 大经典形态 | ✅ W491 对拍通过 | 头肩/双重/三角/楔形，5 股 diff=0 |
 | chan 缠论结构（16 字段） | ✅ W497 对拍通过 | czsc-core 1.0.2 `_extract` 等价，1d/1w×5 股 diff=0；bs/divergence 信号由调用方透传 |
-| sector_scan_panel.py 桥接 | ⏳ 待去除 | W223 桥接点最后替换 |
+| sector_scan_panel.py stocks/top10 桥接 | ✅ W498 已去除 | 原生快照编排 + 写库，与个股详情同源 |
+| sector_scan_panel.py bg 桥接 | ⏳ 待去除 | 后台全量扫描依赖 auto_sync/三浪收尾/进度心跳，另批原生化 |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

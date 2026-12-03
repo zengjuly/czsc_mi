@@ -1,8 +1,9 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-03　最近提交：`548ed4a`（W496）
-> 最新工作：W497 chan 缠论结构 16 字段原生化（czsc-core 1.0.2 `_extract` 等价）—— 5 股 chan 区 diff=0。
-> 历史：W496 三页 UI 改造（O3 生产已验证）；W491 四大经典形态原生化（patterns 区 diff=0）。
+> 更新时间：2026-12-04　当前工作树：W498（板块扫描 stocks/top10 原生化，待提交）
+> 最新工作：W498 去除 `sector_scan_panel.py` 的 `stocks`/`top10` 两个 Python 桥接——
+> 原生快照编排（与个股详情同源）+ 写 scan_jobs/scan_results，`bg` 暂留 Python。
+> 历史：W497 chan 缠论结构 16 字段原生化（5 股 chan 区 diff=0）；W496 三页 UI 改造；W491 四大经典形态原生化。
 
 ## 一、总体进度
 
@@ -17,14 +18,38 @@
 | 鉴权 | ✅ 100% | PBKDF2+HMAC token，与 Python 互通 |
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
 | analyze_payload 编排器 | ✅ 100% | mystery 9 区 + candlestick + chan 16 字段（W497）+ 顶层，全部对拍 diff=0 |
-| sector_scan_panel.py 桥接 | ⏳ 待去除 | 最后一块 Python 桥接 |
+| sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
+| sector_scan_panel.py bg | ⏳ 待去除 | 后台全量扫描，依赖 auto_sync/三浪收尾/进度心跳，另批原生化 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **代码规模**：约 21,260 行 Rust（core 8,496 / server 8,075 / web 4,689），13 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498）
 
-### W497 chan 缠论结构 16 字段原生化（最新）
+### W498 板块扫描 stocks/top10 原生化（最新）
+
+- **背景**：`sector_scan_panel.py` 是进度文档「下一批计划」第 1 项（最后一块 Python 桥接）。
+  经生产库侦察：`scan_results` 覆盖全市场 5590 只 symbol，板块成分股快照覆盖率 10/10=100%，
+  快照即 `AnalysisResult.to_dict()` 全字段，与个股详情 `/api/stock/analyze-live` 同源。
+- **实现**：新增 `mystery-server::native_scan`：
+  - `sector_stocks_native`：只读 `stock_sector_rel`，回 Python 契约 `{ok,code,n,stocks}`。
+  - `scan_top10_native`：取前 10 成分股 → 逐只取最新 payload 快照（缺失则
+    `assemble_payload` 实时兜底）→ 按 score 降序 → 写 `scan_jobs`+`scan_results`
+    （`scan_type=sector:{name}`、scope=sector、limit_n=10、同类型保留最新 5 份，对齐 Python）。
+  - `symbol_of`：`sh.600519` ↔ `600519.SH` 互转；`live_payload` 从 DB 喂日K(pctChg)/指数/财务/MACD/行业给 core。
+- **接线**：`sector_scan_stocks_handler` / `sector_scan_top10_handler` 从 Python 子进程调用切到原生；
+  `run_sector_scan_script` 保留供 bg 未来原生化参考。
+- **验证**：`cargo check -p mystery-server` 通过（native_scan 零 warning）；
+  `cargo test -p mystery-server native_scan` 2 单测全绿；O3 release 编译通过；
+  **生产实机 Rust vs Python 原版 top10 完整 payload 全字段递归 diff=0**（10 只 × 全字段）；
+  写库台账 `sector:{name}` + scope/universe_n/n_ok 正确。
+- **发现修复**：成分股代码 6 位↔.TI 归一化（`sector_ti_code`）；成分股排序严格对齐 Python
+  `ORDER BY is_primary DESC`（无二级排序，否则 BJ 股排前选错 top10）。
+- **边界**：`bg` 后台全量扫描仍走 Python（auto_sync/三浪收尾/进度心跳），为下一批目标；
+  `bs_flag/divergence` 快照路径完整保留，实时兜底留空（W497 边界）。
+- 交付文档：`docs/W498_板块扫描stocks与top10原生化_自测交付.md`。
+
+### W497 chan 缠论结构 16 字段原生化
 
 - **实现**：`crates/mystery-core/src/chan.rs` 新增 `extract_structure()`，用 czsc-core 1.0.2 等价复刻 Python `CzscAdapter._extract` 的 16 字段（freq/n_fx/bis/zss/last_bi_dir/last_bi_confirmed/in_zs/engine/engine_ver/zs_position/leave_zs/bi_stretch/n_zs/last_zs_finished/bs_flag/divergence）。
 - **接入**：`analyze_payload.rs` 新增 `build_chan()`，1d 用裸日 K、1w 用 W-FRI 重采样周 K（周五日历日），min_bi_len=7 / max_bi_num=50；`payload["chan"]` 从写死的 `{}` 改为真实结构。
@@ -105,7 +130,8 @@
 
 ## 四、下一批计划
 
-1. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/stocks|top10|bg` 切到原生 analyze_payload + scan_table（最后一块 Python 桥接）。
+1. **去 sector_scan_panel.py bg 桥接**：后台全量扫描原生化——需补齐 auto_sync 行情同步、三浪收尾、
+   进度心跳（`bg_task_log.log_progress`）与 systemd-run 拉起 Rust CLI 的编排链。
 2. **bs_flag/divergence 信号原生化**：czsc-core 的 `signals` 尚是 todo，当前由调用方透传；待 core 补齐或用 Rust 实现 MACD 背驰/买卖点信号后可去透传。
 3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
 
