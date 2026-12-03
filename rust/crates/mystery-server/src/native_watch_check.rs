@@ -21,13 +21,21 @@ fn today() -> String {
 
 fn db_code(symbol: &str) -> String {
     // 原版 db_code_of：600150.SH → sh.600150；000001.SZ → sz.000001
+    // W267：指数 sh.000001 / sz.399006 已是库内格式，原样返回（否则会被误转成 sh.sh）。
     let s = symbol.trim();
     if s.contains('.') {
-        let (code, mkt) = s.split_once('.').unwrap();
-        let p = match mkt.to_ascii_uppercase().as_str() {
-            "SH" => "sh", "SZ" => "sz", "BJ" => "bj", _ => "sh",
+        let (a, b) = s.split_once('.').unwrap();
+        let a_low = a.to_ascii_lowercase();
+        let b_low = b.to_ascii_lowercase();
+        // 前缀在左：sh.000001 → sh.000001（库内格式，原样）
+        if matches!(a_low.as_str(), "sh" | "sz" | "bj") && b.chars().all(|c| c.is_ascii_digit()) {
+            return format!("{}.{}", a_low, b);
+        }
+        // 前缀在右：600150.SH → sh.600150
+        let p = match b_low.as_str() {
+            "sh" => "sh", "sz" => "sz", "bj" => "bj", _ => "sh",
         };
-        format!("{}.{}", p, code)
+        format!("{}.{}", p, a)
     } else {
         s.to_string()
     }
@@ -36,7 +44,12 @@ fn db_code(symbol: &str) -> String {
 fn minute_code(symbol: &str) -> String {
     // min30 表内部 code 用纯 6 位数字（Min30Repo 口径）
     let s = symbol.trim();
-    if let Some((code, _)) = s.split_once('.') { code.to_string() }
+    if let Some((a, b)) = s.split_once('.') {
+        // sh.000001 → 000001（前缀在左）；600150.SH → 600150（前缀在右）
+        if a.len() == 6 && a.chars().all(|c| c.is_ascii_digit()) { return a.to_string(); }
+        if b.len() == 6 && b.chars().all(|c| c.is_ascii_digit()) { return b.to_string(); }
+        a.to_string()
+    }
     else if s.starts_with("sh") || s.starts_with("sz") || s.starts_with("bj") {
         s[2..].to_string()
     } else { s.to_string() }
@@ -224,4 +237,29 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
         }
     }
     Ok(json!({"ok": true, "data": {"n_rules": rows.len(), "notified": notified, "rows": rows}}))
+}
+
+#[cfg(test)]
+mod w267_tests {
+    use super::*;
+
+    #[test]
+    fn w267_db_code_both_prefix_positions() {
+        // 前缀在右（A 股内部格式）
+        assert_eq!(db_code("600150.SH"), "sh.600150");
+        assert_eq!(db_code("000001.SZ"), "sz.000001");
+        assert_eq!(db_code("430047.BJ"), "bj.430047");
+        // 前缀在左（指数库内格式）：W267 修复点
+        assert_eq!(db_code("sh.000001"), "sh.000001");
+        assert_eq!(db_code("sz.399006"), "sz.399006");
+        assert_eq!(db_code("sh.000300"), "sh.000300");
+    }
+
+    #[test]
+    fn w267_minute_code_both_prefix_positions() {
+        assert_eq!(minute_code("600150.SH"), "600150");
+        assert_eq!(minute_code("sh.000001"), "000001");
+        assert_eq!(minute_code("000001.SZ"), "000001");
+        assert_eq!(minute_code("sh600519"), "600519");
+    }
 }
