@@ -234,6 +234,7 @@
   `cargo test -p mystery-server` **54 passed / 0 failed**；
   5 股金标逐字段 diff 1164→234（核心计算字段对齐，行业源/financial/精度为已知边界）；
   O3 release + HTTP 实机（无快照 source=live 21 键，有快照 source=snapshot 零变化）。
+  **GitHub Actions CI run #67（sha=c052ae6）：success**（build-and-test 全绿，约 10m11s）。
 - **W502 桥接下线**：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；
   `cargo test -p mystery-server` **54 passed / 0 failed**；grep 残留引用 0。O3 新二进制 bg 子进程
   job29 n=17 ok，W501 组合重算回归 pool_size=17。
