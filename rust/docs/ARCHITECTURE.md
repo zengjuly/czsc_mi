@@ -1,10 +1,12 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W503（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W504（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
+> W504 新增：实时兜底三项精修——行业源（概念板块→`is_primary=1` 一级行业 + score/up）、
+> financial（中文键→Python 小写键，修复前端展示空）、精度（turnover_20 round4 / macd.cross 空串），
+> 并补 chip 筹码趋势 + 换手率 NULL 口径；对拍 234→8（96.6%），快照/bg/top10 路径零变化。
 > W503 新增：`live_payload_ex(full_daily)` 参数化 + `live_payload_for_analyze`，个股分析实时兜底
-> 去 `analyze_live_panel.py` 桥接（全量日K现算 + accum + sector enrich）；核心计算字段对齐金标，
-> 行业源/financial 结构/精度差异为已知边界（详见 W503 交付文档）。
+> 去 `analyze_live_panel.py` 桥接（全量日K现算 + accum + sector enrich）。
 > W502 新增：下线 `sector_scan_panel.py` 脚本本体 + Rust 侧 `run_sector_scan_script` 死代码，
 > 板块扫描链路（stocks/top10/bg）全量去 Python 桥接。
 > W501 新增：`wave3::evaluate_portfolio_from_rows` 编排层，bg/top10 落库前按当前扫描池逐票重算

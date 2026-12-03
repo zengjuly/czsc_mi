@@ -124,25 +124,47 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
         pct_chg: idx_rs.f64_at(r, "pctChg").unwrap_or(0.0),
     }).collect();
 
-    // 财务（原样透传给 payload.financial，前端只读展示）。
+    // 财务（透传给 payload.financial，前端只读展示）。
+    // W504：full_daily=true（个股实时兜底）改为 Python get_financial 的小写键契约
+    // （report_date/roe/roe_avg/...），与前端 jfmt("roe") 及金标逐字段对齐；
+    // full_daily=false（bg/top10 快路径）保留原中文键，行为零变化。
     let fin_rs = sql.exec_blocking(
-        "SELECT report_date, roe, roe_avg, np_margin, gp_margin, eps_ttm, \
-         PB, PE, dividend_yield, dividend_per_share \
+        "SELECT report_date, roe, roe_avg, np_margin, gp_margin, net_profit, eps_ttm, \
+         PB, PE, divid_cash, dividend_yield, dividend_per_share \
          FROM stock_financial_data WHERE code=? ORDER BY report_date DESC LIMIT 1",
         vec![json!(dbc)],
     ).ok();
-    let financial = fin_rs.and_then(|rs| rs.rows.first().map(|r| json!({
-        "报告期": rs.str_at(r, "report_date").unwrap_or_default(),
-        "ROE": rs.f64_at(r, "roe"),
-        "ROE均值": rs.f64_at(r, "roe_avg"),
-        "净利率": rs.f64_at(r, "np_margin"),
-        "毛利率": rs.f64_at(r, "gp_margin"),
-        "EPS_TTM": rs.f64_at(r, "eps_ttm"),
-        "PB": rs.f64_at(r, "PB"),
-        "PE": rs.f64_at(r, "PE"),
-        "股息率": rs.f64_at(r, "dividend_yield"),
-        "每股股息": rs.f64_at(r, "dividend_per_share"),
-    }))).unwrap_or_else(|| json!({}));
+    let financial = fin_rs.and_then(|rs| rs.rows.first().map(|r| {
+        if full_daily {
+            json!({
+                "report_date": rs.str_at(r, "report_date").unwrap_or_default(),
+                "roe": rs.f64_at(r, "roe"),
+                "roe_avg": rs.f64_at(r, "roe_avg"),
+                "np_margin": rs.f64_at(r, "np_margin"),
+                "gp_margin": rs.f64_at(r, "gp_margin"),
+                "net_profit": rs.f64_at(r, "net_profit"),
+                "eps_ttm": rs.f64_at(r, "eps_ttm"),
+                "PB": rs.f64_at(r, "PB"),
+                "PE": rs.f64_at(r, "PE"),
+                "divid_cash": rs.f64_at(r, "divid_cash"),
+                "dividend_yield": rs.f64_at(r, "dividend_yield"),
+                "dividend_per_share": rs.f64_at(r, "dividend_per_share"),
+            })
+        } else {
+            json!({
+                "报告期": rs.str_at(r, "report_date").unwrap_or_default(),
+                "ROE": rs.f64_at(r, "roe"),
+                "ROE均值": rs.f64_at(r, "roe_avg"),
+                "净利率": rs.f64_at(r, "np_margin"),
+                "毛利率": rs.f64_at(r, "gp_margin"),
+                "EPS_TTM": rs.f64_at(r, "eps_ttm"),
+                "PB": rs.f64_at(r, "PB"),
+                "PE": rs.f64_at(r, "PE"),
+                "股息率": rs.f64_at(r, "dividend_yield"),
+                "每股股息": rs.f64_at(r, "dividend_per_share"),
+            })
+        }
+    })).unwrap_or_else(|| json!({}));
 
     // 分钟 MACD（原样透传）。
     let macd_rs = sql.exec_blocking(
@@ -155,14 +177,20 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
             let mut m = serde_json::Map::new();
             for row in &rs.rows {
                 let freq = rs.str_at(row, "freq").unwrap_or_default();
-                m.insert(freq, json!({
+                let cross = rs.str_at(row, "cross").unwrap_or_default();
+                let mut obj = json!({
                     "state": rs.str_at(row, "state").unwrap_or_default(),
-                    "cross": rs.str_at(row, "cross").unwrap_or_default(),
                     "dif": rs.f64_at(row, "dif"),
                     "dea": rs.f64_at(row, "dea"),
                     "hist": rs.f64_at(row, "hist"),
                     "ts": rs.str_at(row, "ts").unwrap_or_default(),
-                }));
+                });
+                // W504：full_daily=true（个股实时兜底）对齐 Python macd_state dict——
+                // cross 为空时不带该键（Python 只在有值时写入）；bg/top10 保留原空串零变化。
+                if !(full_daily && cross.is_empty()) {
+                    obj["cross"] = json!(cross);
+                }
+                m.insert(freq, obj);
             }
             Value::Object(m)
         }
@@ -185,14 +213,29 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
         None => (String::new(), symbol.to_string()),
     };
 
+    // W504：full_daily=true（个股实时兜底）行业源对齐 Python build_market_context →
+    // sector.get_industry（is_primary=1 一级行业 + 行业趋势分/趋势）。stock_industry_info
+    // 存的是概念板块名（如「一带一路」），与 Python 一级行业口径不一致，导致 mystery 区
+    // resonance/checklist8/signal 的「行业趋势」判断连锁差异。改用 resolve_primary_industry
+    // （W254 已对拍口径：881 一级行业优先 + industry_score 0~25 + >12.5 向上）。
+    // full_daily=false（bg/top10 快路径）保留原行业名 + score/up=None，行为零变化。
+    let (industry_name, industry_score, industry_up) = if full_daily {
+        match crate::native_sector::resolve_primary_industry(sql, symbol) {
+            Some((_code, ind_name, score, up)) => (ind_name, Some(score), Some(up)),
+            None => (industry_name, None, None),
+        }
+    } else {
+        (industry_name, None, None)
+    };
+
     let input = PayloadInput {
         symbol: symbol.to_string(),
         name,
         bars,
         index,
         industry_name,
-        industry_score: None,
-        industry_up: None,
+        industry_score,
+        industry_up,
         financial,
         macd,
         chan_signals: None,
@@ -206,7 +249,13 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
 /// 读全量日K（对齐 Python analyze_one_stock），这里补上 Python 桥接脚本挂的
 /// accumulation 与 W254 一级行业兜底，使原生现算与脚本现算/扫描快照三条路径完全同构。
 pub fn live_payload_for_analyze(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<Value> {
-    let payload = live_payload_ex(sql, symbol, include_detail, true)?;
+    let mut payload = live_payload_ex(sql, symbol, include_detail, true)?;
+    // W504：顶层 turnover_20 round 4，对齐 Python `_avg_turnover_20` 的 `round(x, 4)`。
+    // 必须在 accum::enrich 之前——accum 区 turnover_20 直接读顶层值（native_accum:52），
+    // 顶层先 round 则两处同时对齐。仅 analyze 路径生效，bg/top10/快照零变化。
+    if let Some(tv) = payload.get("turnover_20").and_then(|v| v.as_f64()) {
+        payload["turnover_20"] = json!((tv * 10000.0).round() / 10000.0);
+    }
     let enriched = crate::native_accum::enrich(&payload);
     let mut enriched = enriched;
     crate::native_sector::enrich(&mut enriched, sql);

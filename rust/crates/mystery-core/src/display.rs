@@ -282,7 +282,11 @@ fn cn_poc(pcore: &[f64], vol: &[f64]) -> Option<f64> {
 fn adaptive_lookback(turnover: &[f64]) -> (usize, Option<f64>, Option<f64>) {
     if turnover.len() < 20 { return (30, None, None); }
     let tail = &turnover[turnover.len() - 20..];
-    let valid: Vec<f64> = tail.iter().copied().filter(|x| x.is_finite()).collect();
+    // W504：Rust 数据层把 K 线 turn 的 NULL 洗成 0.0，而 Python pandas mean 会跳过
+    // NaN。全 0（如 W489 金标换手缺失）仍走 default 30，已对拍口径不变；
+    // 生产库末尾一根 turn 缺失（0.0）时排除它，避免均值被拉低（920839：
+    // 1.21→1.28，adaptive_n 58→55，与 Python 对齐）。有效换手口径 >0。
+    let valid: Vec<f64> = tail.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
     if valid.is_empty() { return (30, None, None); }
     let avg = valid.iter().sum::<f64>() / valid.len() as f64;
     if !(avg > 0.0) { return (30, None, None); }

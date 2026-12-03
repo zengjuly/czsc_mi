@@ -38,7 +38,9 @@ fn priority(code: &str) -> u8 {
 }
 
 /// 兜底解析个股主行业：计算行业趋势分并回填所需数据。
-fn resolve_primary_industry(sql: &SqlClient, symbol: &str) -> Option<(String, String, f64, bool)> {
+/// W504：`pub(crate)` 供 native_scan 个股实时兜底路径取一级行业 name/score/up
+/// 注入 PayloadInput（对齐 Python build_market_context → sector.get_industry 口径）。
+pub(crate) fn resolve_primary_industry(sql: &SqlClient, symbol: &str) -> Option<(String, String, f64, bool)> {
     if !sql.enabled() { return None; }
     let db_code = db_code_of(symbol);
     // 主板块优先（is_primary DESC），取有 sector_name 的 881/884 行业。

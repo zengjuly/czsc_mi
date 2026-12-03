@@ -158,7 +158,10 @@ fn build_series(bars: &[Bar]) -> Value {
         "最高价": bars.iter().map(|b| f(Some(b.high))).collect::<Vec<_>>(),
         "最低价": bars.iter().map(|b| f(Some(b.low))).collect::<Vec<_>>(),
         "成交量": volume.iter().map(|x| f(Some(*x))).collect::<Vec<_>>(),
-        "换手率": bars.iter().map(|b| f(Some(b.turn))).collect::<Vec<_>>(),
+        // W504：turn<=0（Rust 数据层把 NULL 洗成 0）对齐 Python pandas NaN——
+        // series 换手率列置 null，rolling MA 遇 NaN 得 None（920839 末尾缺失根），
+        // 与其派生（platform/chip/technical.turnover）口径统一。W489 全 0 仍全 null 不变。
+        "换手率": bars.iter().map(|b| if b.turn > 0.0 && b.turn.is_finite() { json!(b.turn) } else { Value::Null }).collect::<Vec<_>>(),
         "涨跌幅": pct.iter().map(|x| f(*x)).collect::<Vec<_>>(),
         "MA5": g("MA5"), "MA10": g("MA10"), "MA20": g("MA20"),
         "MA60": g("MA60"), "MA250": g("MA250"),
@@ -573,14 +576,37 @@ fn build_technical(series: &Value, bars: &[Bar], weekly: &[Bar], monthly: &[Bar]
     // ---- chip（筹码集中度：换手率有效值口径）----
     let turn_all: Vec<f64> = bars.iter().map(|b| b.turn).collect();
     let start20 = n.saturating_sub(20);
-    let recent20: Vec<f64> = turn_all[start20..].iter().cloned().filter(|t| t.is_finite()).collect();
+    // W504：排除 turn=0（Rust 数据层把 K 线 turn 的 NULL 洗成 0.0，Python pandas
+    // 换手率有效口径 >0）。W489 金标换手全 0 → 走 else「数据缺失」分支，已对拍不变；
+    // 920839 末尾一根 turn 缺失时排除它，avg 1.21→1.28 与 Python 对齐。
+    let recent20: Vec<f64> = turn_all[start20..].iter().cloned().filter(|t| t.is_finite() && *t > 0.0).collect();
     let avg_turn = if recent20.is_empty() { 0.0 } else { mean(&recent20) };
     let chip = if avg_turn > 0.0 {
         let (level, detail) = if avg_turn < 2.0 { ("高度集中", format!("筹码高度集中（近20日平均换手率{:.2}%<2%）", avg_turn)) }
             else if avg_turn < 5.0 { ("相对集中", format!("筹码相对集中（近20日平均换手率{:.2}%，2-5%）", avg_turn)) }
             else if avg_turn < 10.0 { ("分散", format!("筹码分散（近20日平均换手率{:.2}%，5-10%）", avg_turn)) }
             else { ("高度分散", format!("筹码高度分散（近20日平均换手率{:.2}%>10%）", avg_turn)) };
-        json!({"破五反五": false, "筹码集中度": level, "筹码集中度数值": py_round(avg_turn, 2), "筹码趋势": "未知", "详情": [detail]})
+        let mut details = vec![detail];
+        // W504：筹码趋势（对齐 Python mystery_rules.check_shakeout_chip）。
+        // 近20根里后10日换手均值 < 前10日 → 趋于集中；>= → 趋于分散。
+        // W489 金标 bars 换手全 0 走 else 分支（趋势仍「未知」）不受影响；
+        // W503 实时兜底生产换手有值，补出真实趋势，消除 chip 区 10 处差异。
+        let win = &turn_all[start20..];
+        let (trend, extra) = if win.len() >= 10 {
+            let m = win.len();
+            // 近10/前10 按位置切分后排除 0（NULL 洗成 0），对齐 pandas mean 跳 NaN。
+            let r10v: Vec<f64> = win[m - 10..].iter().copied().filter(|t| *t > 0.0).collect();
+            let e10v: Vec<f64> = win[..10].iter().copied().filter(|t| *t > 0.0).collect();
+            let r10 = if r10v.is_empty() { 0.0 } else { mean(&r10v) };
+            let e10 = if e10v.is_empty() { 0.0 } else { mean(&e10v) };
+            if r10 < e10 {
+                ("趋于集中", Some(format!("筹码呈集中趋势（近10日换手{:.2}%<前10日{:.2}%）", r10, e10)))
+            } else {
+                ("趋于分散", Some(format!("筹码呈分散趋势（近10日换手{:.2}%>=前10日{:.2}%）", r10, e10)))
+            }
+        } else { ("未知", None) };
+        if let Some(x) = extra { details.push(x); }
+        json!({"破五反五": false, "筹码集中度": level, "筹码集中度数值": py_round(avg_turn, 2), "筹码趋势": trend, "详情": details})
     } else {
         json!({"破五反五": false, "筹码集中度": "数据缺失", "筹码集中度数值": Value::Null, "筹码趋势": "未知", "详情": ["换手率数据缺失，筹码集中度无法判定（不伪造）"]})
     };
@@ -1183,5 +1209,61 @@ mod tests {
     fn assemble_empty_safe() {
         let v = assemble_payload(&PayloadInput::default());
         assert_eq!(v.get("ok"), Some(&json!(false)));
+    }
+
+    /// W504：筹码趋势口径（对齐 Python mystery_rules.check_shakeout_chip）。
+    /// 近10日换手均值 < 前10日 → 趋于集中；>= → 趋于分散。
+    /// 末尾一根 turn=0（Rust 数据层 NULL 洗成 0）应排除，不拉低均值。
+    #[test]
+    fn w504_chip_trend_excludes_zero_turn() {
+        let mk = |turns: &[f64]| -> Vec<Bar> {
+            turns.iter().enumerate().map(|(i, t)| Bar {
+                date: format!("2026-01-{:02}", (i % 28) + 1),
+                open: 10.0, high: 11.0, low: 9.0, close: 10.5,
+                volume: 1000.0, amount: 10000.0, turn: *t, pct_chg: 0.0,
+            }).collect()
+        };
+        // 前10日换手 3.0（高）→ 后10日 1.0（低），末根 0 排除：趋于集中。
+        let mut turns = vec![3.0; 10];
+        turns.extend(vec![1.0; 10]);
+        turns.push(0.0); // NULL 洗成 0 的缺失根
+        let v = assemble_payload(&PayloadInput {
+            symbol: "TEST".into(), bars: mk(&turns), include_detail: true,
+            ..Default::default()
+        });
+        let chip = &v["mystery"]["technical"]["chip"];
+        assert_eq!(chip["筹码趋势"], json!("趋于集中"), "chip={}", chip);
+        // 窗口为后20根（跳过首根）：9个3.0 + 10个1.0 + 末根0(排除) → 19根均值≈1.95
+        assert_eq!(chip["筹码集中度数值"], json!(1.95), "chip={}", chip);
+        // 详情 2 条：集中度 + 趋势
+        assert_eq!(chip["详情"].as_array().map(|a| a.len()), Some(2), "chip={}", chip);
+
+        // 全部 turn=0（W489 金标场景）→ 数据缺失、趋势未知，不受 W504 影响。
+        let v0 = assemble_payload(&PayloadInput {
+            symbol: "TEST".into(), bars: mk(&vec![0.0; 21]), include_detail: true,
+            ..Default::default()
+        });
+        let chip0 = &v0["mystery"]["technical"]["chip"];
+        assert_eq!(chip0["筹码集中度"], json!("数据缺失"));
+        assert_eq!(chip0["筹码趋势"], json!("未知"));
+        assert_eq!(chip0["详情"].as_array().map(|a| a.len()), Some(1));
+    }
+
+    /// W504：series 换手率列把 turn<=0 置 null，technical.turnover 派生走 None。
+    #[test]
+    fn w504_series_turnover_null_for_zero() {
+        let turns: Vec<f64> = vec![2.0; 19];
+        let mut turns = turns;
+        turns.push(0.0); // 末根缺失
+        let bars: Vec<Bar> = turns.iter().enumerate().map(|(i, t)| Bar {
+            date: format!("2026-01-{:02}", (i % 28) + 1),
+            open: 10.0, high: 11.0, low: 9.0, close: 10.5,
+            volume: 1000.0, amount: 10000.0, turn: *t, pct_chg: 0.0,
+        }).collect();
+        let series = build_series(&bars);
+        let arr = series["换手率"].as_array().unwrap();
+        assert_eq!(arr.len(), 20);
+        assert_eq!(arr[19], Value::Null, "末根 turn=0 应为 null");
+        assert_eq!(arr[18], json!(2.0));
     }
 }
