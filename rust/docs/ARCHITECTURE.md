@@ -1,6 +1,6 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W490（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W491（2026-12-03）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
 
 ## 一、总体架构（C4 Container 视角）
@@ -14,7 +14,7 @@ flowchart TB
     subgraph RustWorkspace["Rust Workspace（本仓）"]
         WEB["mystery-web<br/>Leptos + WASM<br/>13 功能页 / 71 API 消费"]
         SRV["mystery-server<br/>Axum + Tokio<br/>71 REST API / 鉴权 / 定时 / 桥接"]
-        CORE["mystery-core<br/>纯计算内核（零 IO）<br/>16 模块"]
+        CORE["mystery-core<br/>纯计算内核（零 IO）<br/>17 模块"]
         WEB -->|HTTP JSON| SRV
         SRV -->|直接调用| CORE
     end
@@ -73,6 +73,7 @@ flowchart LR
     subgraph 形态与结构
         IND --> CW["candlestick<br/>14 种K线组合"]
         IND --> PA["patterns_adv<br/>反包/缺口/低位地量"]
+        IND --> PC["patterns_classic<br/>头肩/双重/三角/楔形"]
         IND --> CHAN["chan（czsc-core 1.0.2）<br/>分型/笔/中枢"]
         IND --> W3["wave3 / yearline_wave<br/>主升浪/年线波段"]
         IND --> PB["platform_breakthrough<br/>平台突破/VAP-ATR"]
@@ -82,6 +83,7 @@ flowchart LR
         SCORE --> AP["analyze_payload<br/>★完整 payload 编排器（W489）"]
         CW --> AP
         PA --> AP
+        PC --> AP
         W3 --> AP
         PB --> AP
         AP --> DISP["display<br/>analyze_stage / analyze_breakout"]
@@ -106,7 +108,7 @@ gantt
     technical / stage.detail    :done, 4, 5
     candlestick / 10顶层字段    :done, 5, 6
     section 剩余（下一批）
-    patterns 4大经典形态        :active, 6, 7
+    patterns 4大经典形态        :done, 6, 7
     chan 缠论结构               :active, 6, 7
     section 收尾
     去 sector_scan_panel.py 桥接 :7, 8
@@ -151,8 +153,8 @@ sequenceDiagram
 |---|---|---|
 | 数据层 / API / CLI / 前端 / 定时 / 飞书 | ✅ 已 Rust 化 | 三 crate 承载，71 API |
 | scan_market 纯计算模块 | ✅ 已完成 W241–W255 | 16 模块 |
-| analyze_payload 编排器 8 区 + candlestick + 顶层 | ✅ W489 对拍通过 | 5 股 diff=0 |
-| patterns 4 大经典形态 | ⏳ 待移植 | 头肩/双重/三角/楔形 |
+| analyze_payload 编排器 9 区 + candlestick + 顶层 | ✅ W489/W491 对拍通过 | 5 股 diff=0 |
+| patterns 4 大经典形态 | ✅ W491 对拍通过 | 头肩/双重/三角/楔形，5 股 diff=0 |
 | chan 缠论结构（16 字段） | ⏳ 待移植 | 复用 czsc-core，需新写 extract |
 | sector_scan_panel.py 桥接 | ⏳ 待去除 | W223 桥接点最后替换 |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

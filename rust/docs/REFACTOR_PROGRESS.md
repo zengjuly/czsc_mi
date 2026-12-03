@@ -1,7 +1,7 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-03　当前 HEAD（O3/GitHub）：`507335d`（W267）
-> 本批工作：W489 完整 payload 编排器推进 + W490 板块分析根因修复（生产已验证）。
+> 更新时间：2026-12-03　基线 HEAD（本批提交前）：`55cec50`（W489/W490）
+> 本批工作：W491 四大经典形态原生化（patterns.py → Rust，patterns 区 diff=0）。
 
 ## 一、总体进度
 
@@ -15,7 +15,7 @@
 | 数据层 | ✅ 100% | sql_server :18610 + 原生 SQLite/calamine |
 | 鉴权 | ✅ 100% | PBKDF2+HMAC token，与 Python 互通 |
 | scan_market 纯计算模块 | ✅ 100% | W241–W255 共 16 模块 |
-| analyze_payload 编排器 | 🟡 ~85% | mystery 9 区已对拍 8 区 + candlestick + 顶层；剩 patterns 4 形态 / chan |
+| analyze_payload 编排器 | 🟡 ~92% | mystery 9 区全部对拍（含 W491 patterns 4 形态）+ candlestick + 顶层；剩 chan |
 | sector_scan_panel.py 桥接 | ⏳ 待去除 | 最后一块 Python 桥接 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
@@ -40,7 +40,7 @@
 | stage（含 detail） | — | ✅ diff=0 |
 | candlestick（11 字段） | — | ✅ diff=0（本批新增） |
 | 顶层 10 标量 | — | ✅ diff=0（本批新增） |
-| patterns 4 大经典形态 | — | ⏳ 待移植 |
+| patterns 4 大经典形态 | 7 字段 | ✅ diff=0（W491 本批新增） |
 | chan 缠论结构（16 字段） | — | ⏳ 待移植 |
 
 本批新增实现：
@@ -55,6 +55,12 @@
 - VAP-ATR `k=None=>1.5`（breakout）
 - bool 文本 `True/False`、errors 只取前 3 条、否决票含 `共振建议`（signal 详情）
 
+### W491 四大经典形态原生化
+
+新增 `mystery-core::patterns_classic`，纯函数移植 `mystery/core/patterns.py::PatternRecognition`：头肩 / 双重 / 三角 / 楔形 + 主要形态 / 形态置信度 / 详情。按 Python pipeline 顺序并入 `mystery.patterns`，与 W489 已实现的 adv 三函数合并。
+
+关键口径：头肩 `tail(60)` 且双肩间距 `>5`；双重 `tail(40)` 且间距 `5..15`、价差 `<5%`；三角 `tail(30)` 波动率 `<15%` 且后半振幅收敛；楔形 `tail(25)` 最小二乘斜率对齐 `numpy.polyfit`，可靠性 `min(|hs-ls|*1000, 80)`。详见 `W491_四大经典形态原生化_自测交付.md`。
+
 ### W490 板块分析根因修复（生产热修）
 
 现象：Web 报告详情 / Excel 无板块分析，股票所属板块"未知"。
@@ -66,8 +72,8 @@
 
 ## 三、测试状态
 
-- W489 对拍测试：5 股 × (8 mystery 区 + candlestick + 10 顶层) 全部 diff=0
-- 全量 `cargo test -p mystery-core`：14 个测试二进制全部 ok，0 failed（51 个测试）
+- W489/W491 对拍测试：5 股 × (9 mystery 区 + candlestick + 10 顶层) 全部 diff=0（patterns 区 W491 本批纳入）
+- 全量 `cargo test -p mystery-core`：14 个测试二进制全部 ok，0 failed（56 个测试）
 - 全 workspace `cargo check --workspace`：通过（0 error，仅历史 warning）
 - 本地 HEAD 与 GitHub origin/main 一致
 - **GitHub Actions CI（Rust Build，run #47114295122，sha=7392f73）：全部 success**
@@ -78,10 +84,9 @@
 
 ## 四、下一批计划
 
-1. **patterns 4 大经典形态**：移植 `mystery/core/patterns.py::recognize_all_patterns`（头肩/双重/三角/楔形），对拍金标 patterns 区。
-2. **chan 缠论结构**：复用 `czsc-core 1.0.2`，新写 `_extract` 等价逻辑（16 字段：n_fx/bis/zss/last_bi_dir/...）。
-3. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/top10`、`/api/sector/scan/bg` 切到原生 analyze_payload。
-4. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
+1. **chan 缠论结构**：复用 `czsc-core 1.0.2`，新写 `_extract` 等价逻辑（16 字段：n_fx/bis/zss/last_bi_dir/...）。
+2. **去 sector_scan_panel.py 桥接**：把 `/api/sector/scan/stocks|top10|bg` 切到原生 analyze_payload + scan_table。
+3. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
 
 ## 五、铁律清单（贯穿全程）
 

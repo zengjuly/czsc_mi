@@ -81,7 +81,7 @@ fn w489_mystery_sections_match_gold() {
         let actual = assemble_payload(&input);
 
         // 逐区对比已实现的区
-        for sec in ["signal", "resonance", "main_wave", "checklist8", "platform", "vap_atr", "technical", "stage"] {
+        for sec in ["signal", "resonance", "main_wave", "checklist8", "platform", "vap_atr", "patterns", "technical", "stage"] {
             let mut d = Vec::new();
             diff(&actual["mystery"][sec], &payload_gold["mystery"][sec],
                  &format!("{}.mystery.{}", sym, sec), &mut d);
@@ -96,7 +96,7 @@ fn w489_mystery_sections_match_gold() {
         println!("[{}] candlestick diffs: {}", sym, dc.len());
         for x in dc.iter().take(12) { println!("    {}", x); }
         all_diffs.extend(dc);
-        // 顶层标量字段（chan/patterns 四形态暂未接入，跳过）
+        // 顶层标量字段（chan 暂未接入，跳过）
         for k in ["score","advice","true_resonance","turnover_20","high_120",
                   "rule_ver","czsc_ver","bars_fingerprint","above_5w","price"] {
             let mut dk = Vec::new();

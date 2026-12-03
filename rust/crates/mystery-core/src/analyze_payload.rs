@@ -13,6 +13,7 @@ use crate::display::{self, DailyBars};
 use crate::indicators::{enrich, Inputs};
 use crate::main_wave::{self, WaveInputs};
 use crate::patterns_adv;
+use crate::patterns_classic;
 use crate::platform_breakthrough;
 use crate::scoring;
 
@@ -1040,6 +1041,13 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
     let gap = patterns_adv::detect_gap(&pbars);
     let low = patterns_adv::detect_low_ground_volume(&pbars);
     let mut patterns = Map::new();
+    // W491：四大经典形态（对齐 Python pipeline: bd.patterns = recognize_all_patterns(daily_df)）
+    let highs: Vec<f64> = bars.iter().map(|b| b.high).collect();
+    let lows: Vec<f64> = bars.iter().map(|b| b.low).collect();
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    if let Value::Object(m) = patterns_classic::recognize_all(&highs, &lows, &closes) {
+        for (k, v) in m { patterns.insert(k, v); }
+    }
     patterns.insert("强势反包阳".into(), eng.clone());
     patterns.insert("缺口".into(), gap.clone());
     patterns.insert("低位地量".into(), low.clone());
