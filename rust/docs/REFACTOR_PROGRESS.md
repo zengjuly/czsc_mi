@@ -1,11 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W501（wave3 组合引擎按扫描池重算，自测/O3 验证通过）
-> 最新工作：W501 消除 W499/W500 确认的唯一残留差异——bg/top10 落库前按当前扫描池
-> 逐票重算 wave3 compact + wave3_portfolio summary（pool_size 全市场 5585→板块 17），
-> 与 Python `attach_wave3_to_results` 逐字段 diff=0。
-> 历史：W500 bs_flag/divergence 信号原生化（去 chan_signals 透传）；W499 bg 后台扫描原生化；
-> W498 stocks/top10 原生化；W497 chan 16 字段原生化；W496 三页 UI 改造。
+> 更新时间：2026-12-04　当前工作树：W502（下线 sector_scan_panel.py 桥接残留）
+> 最新工作：W502 删除板块扫描遗留的 Python 桥接脚本 `scripts/sector_scan_panel.py`
+> 与 Rust 侧 `run_sector_scan_script` 死代码（字段/初始化/构造/函数 4 处），
+> 板块扫描链路（stocks/top10/bg）全量去 Python 桥接完成。
+> 历史：W501 wave3 组合引擎按池重算；W500 bs_flag/divergence 信号原生化（去 chan_signals 透传）；
+> W499 bg 后台扫描原生化；W498 stocks/top10 原生化；W497 chan 16 字段原生化；W496 三页 UI 改造。
 
 ## 一、总体进度
 
@@ -24,15 +24,29 @@
 | wave3/wave3_portfolio 组合引擎 | ✅ W501 | 按扫描池逐票重算 compact+summary，17 只池与 16 候选池逐字段 diff=0，去全市场快照口径残留 |
 | sector_scan_panel.py stocks/top10 | ✅ W498 | 原生快照编排 + 写库，去 2 处 Python 调用 |
 | sector_scan_panel.py bg | ✅ W499 | `--bg-sector` 子进程原生全量扫描 + 进度心跳 + 写库 + 终态，去最后 1 处 Python 调用 |
+| sector_scan_panel.py 脚本下线 | ✅ W502 | 删除脚本 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
-**板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499）**,脚本仅留作对拍基准。
+**板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
+对拍基准已固化为 `fixtures/w501_*.json` 金标，不依赖脚本在线。
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），14 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502）
 
-### W501 wave3/wave3_portfolio 组合引擎按池重算（最新）
+### W502 下线 sector_scan_panel.py 桥接残留（最新）
+
+- **背景**：W498/W499 已把板块扫描 `stocks`/`top10`/`bg` 三子命令全部迁到原生
+  `native_scan`，`sector_scan_panel.py` 与 Rust 侧 `run_sector_scan_script` 成为死代码。
+- **侦察**：Rust 侧 `run_sector_scan_script` 零调用者（已标 `#[allow(dead_code)]`）、
+  `sector_scan_script` 字段仅被该死函数使用；Python 仓零引用；生产 crontab/cron.d/systemd
+  timer/unit 零引用；脚本仅 `rust/scripts/` 一份。结论：可安全下线。
+- **实现**：`git rm scripts/sector_scan_panel.py`；`main.rs` 删除 4 处残留（AppState 字段、
+  环境变量初始化、构造字段、`run_sector_scan_script` 函数）。保留仍被使用的 `valid_sector_name`。
+- **验证**：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；grep 残留引用 0。
+- 交付文档：`docs/W502_下线sector_scan_panel桥接_自测交付.md`。
+
+### W501 wave3/wave3_portfolio 组合引擎按池重算
 
 - **背景**：W499/W500 确认的唯一残留差异——bg/top10 直接取全市场 `market` 快照，
   `wave3_portfolio` 是全市场 5585 只算出的组合摘要（portfolio_risk=84635.01 /
@@ -194,6 +208,8 @@
 
 ## 三、测试状态
 
+- **W502 桥接下线**：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；
+  `cargo test -p mystery-server` **54 passed / 0 failed**；grep 残留引用 0。
 - **W501 组合引擎对拍**：17 只板块池 + 16 只候选池的 summary/compacts 逐字段 diff=0；
   O3 job28 pool_size=17（纠正自 job27 的 5585），compact 与金标 diff keys: []。
 - W489/W491 对拍测试：5 股 × (9 mystery 区 + candlestick + 10 顶层) 全部 diff=0（patterns 区 W491 本批纳入）
@@ -209,12 +225,14 @@
 
 ## 四、下一批计划
 
-1. **下线 sector_scan_panel.py**：stocks/top10/bg 三子命令已全无 Rust 调用者，确认无其他
-   引用后可删脚本（当前保留作对拍基准）。
-2. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**。
-   - 注：W498/W499/W500/W501 已于 2026-12-04 push 至 GitHub origin/main（W501 commit `f711e5b`，CI run #65 **success**，12m32s，产物 czsc-mi-rust）。
-3. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
+1. **六处 DESIGN_DOCUMENT.md 同步 + CI + O3 部署验证**：
+   主设计文档已补 W501 条目，六处副本待逐一同步校验。
+   - 注：W498/W499/W500/W501 已于 2026-12-04 push 至 GitHub origin/main（W501 commit `f711e5b`，CI run #65 **success**，12m32s，产物 czsc-mi-rust）；W502 本批提交。
+2. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
    可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
+3. **其余 Python 面板桥接原生化**：watchlist/watch_rules/comment/stock_detail/
+   report_context/analyze_live/market_detail/config 仍为 Rust→Python 子进程桥接，
+   属其他功能域，可按域分批原生化。
 
 ## 五、铁律清单（贯穿全程）
 

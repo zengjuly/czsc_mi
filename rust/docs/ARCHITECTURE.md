@@ -1,7 +1,9 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W501（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W502（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
+> W502 新增：下线 `sector_scan_panel.py` 脚本本体 + Rust 侧 `run_sector_scan_script` 死代码，
+> 板块扫描链路（stocks/top10/bg）全量去 Python 桥接。
 > W501 新增：`wave3::evaluate_portfolio_from_rows` 编排层，bg/top10 落库前按当前扫描池逐票重算
 > wave3 compact + wave3_portfolio summary，消除全市场快照口径残留（pool_size 5585→17）。
 > W500 新增：vendor 上游 `czsc-signals`/`czsc-ta`/`czsc-signal-macros` 三 crate（MIT，同源生产
@@ -119,7 +121,8 @@ gantt
     section 桥接原生化
     去 sector_scan_panel.py stocks/top10 :done, 9, 10
     去 sector_scan_panel.py bg           :done, 10, 11
-    O3 生产验证                          :11, 12
+    下线脚本本体+桥接死代码 W502         :done, 11, 12
+    O3 生产验证                          :12, 13
 ```
 
 ## 三·B、板块扫描原生化（W498）
@@ -223,5 +226,5 @@ sequenceDiagram
 | wave3/wave3_portfolio 组合引擎 | ✅ W501 对拍通过 | 按扫描池逐票重算 compact+summary，17 只池与 16 候选池逐字段 diff=0，O3 job28 pool_size=17 |
 | sector_scan_panel.py stocks/top10 桥接 | ✅ W498 已去除 | 原生快照编排 + 写库，与个股详情同源 |
 | sector_scan_panel.py bg 桥接 | ✅ W499 已去除 | `--bg-sector` 原生子进程 + 全市场完整快照 + 进度心跳 + 写库终态 |
-| sector_scan_panel.py 整体 | ✅ 可下线 | 三子命令全无 Rust 调用者，脚本仅留作对拍基准 |
+| sector_scan_panel.py 整体 | ✅ W502 已下线 | 删脚本本体 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

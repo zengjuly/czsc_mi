@@ -64,9 +64,6 @@ struct AppState {
     watch_rules_script: PathBuf,
     /// W222：comment_panel 桥接脚本路径（个股评论 CRUD，复用原版 MysteryDB）。
     comment_script: PathBuf,
-    /// W223：sector_scan_panel 桥接脚本路径（板块成分股 Top10/后台扫描，
-    /// 复用原版 scan_market(universe=行业板块成分股, scan_type=sector:{name})）。
-    sector_scan_script: PathBuf,
     /// W225：stock_detail_panel 桥接脚本路径（个股完整明细增强：复用原版
     /// accumulation_from_result 纯函数现算吸筹研判，挂到 payload）。
     stock_detail_script: PathBuf,
@@ -153,9 +150,6 @@ async fn main() {
     // W222：comment_panel 桥接脚本（与 watch_rules 同目录）。
     let comment_script = PathBuf::from(std::env::var("MYSTERY_COMMENT_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/comment_panel.py".to_string()));
-    // W223：sector_scan_panel 桥接脚本（与 comment_script 同目录）。
-    let sector_scan_script = PathBuf::from(std::env::var("MYSTERY_SECTOR_SCAN_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/sector_scan_panel.py".to_string()));
     // W225：stock_detail_panel 桥接脚本（与 sector_scan 同目录）。
     let stock_detail_script = PathBuf::from(std::env::var("MYSTERY_STOCK_DETAIL_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/stock_detail_panel.py".to_string()));
@@ -182,7 +176,6 @@ async fn main() {
         watchlist_script,
         watch_rules_script,
         comment_script,
-        sector_scan_script,
         stock_detail_script,
         report_context_script,
         analyze_live_script,
@@ -1051,31 +1044,6 @@ fn valid_sector_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= 40
         && !name.chars().any(|c| c == '\r' || c == '\n' || c == '\t')
-}
-
-/// 同步调用 sector_scan_panel.py，捕获 stdout JSON。
-/// W498：stocks/top10 已原生化，此桥接仅保留供 bg 后台扫描未来原生化参考。
-#[allow(dead_code)]
-fn run_sector_scan_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.sector_scan_script)
-        .args(args)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .env("MYSTERY_REPO_DIR", &st.repo_dir)
-        .output()
-        .map_err(|e| { eprintln!("[sector-scan script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let parsed = serde_json::from_str::<Value>(raw.trim()).ok();
-    if out.status.success() {
-        return parsed.ok_or(StatusCode::INTERNAL_SERVER_ERROR);
-    }
-    eprintln!("[sector-scan script exit] {} stderr={}",
-        raw.trim(), String::from_utf8_lossy(&out.stderr).trim());
-    // 业务失败（如无成分股）脚本返回 ok:false 且非 0 退出码，回传给前端展示。
-    parsed.filter(|v| v.get("error").is_some()).ok_or(StatusCode::BAD_GATEWAY)
 }
 
 #[derive(Debug, Deserialize)]
