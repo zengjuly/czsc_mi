@@ -3,7 +3,8 @@
 > 更新时间：2026-12-04　当前工作树：W510（观测条件通知开关类型修复）
 > 最新工作：W510 修复 W509 后「还是没生效」——检测层规则级通知开关只认 `as_bool()`，
 > 但 SQL 返回 `notify=1`（整数），导致所有规则都不发飞书。新增 `rule_notify_enabled`
-> 兼容 int/bool；O3 PID 591090，真实检测 `notified=3`（修复前 0），3 条动态规则均投递成功。
+> 兼容 int/bool；O3 PID 591090，真实检测 `notified=3`（修复前 0），3 条动态规则均投递成功；
+> **GitHub Actions CI run `47277054845`（sha=`b219093`）：success**。
 > W509 复验用 `notify=false` 仍写 `last_hit_date` 造成当日去重假象，已在文档中说明。
 > 历史最新工作：W509 修复 O3 观测条件动态标的「都没成立」——检测层误查不存在的 SQL
 > `watchlist` 表，改为与展示层共用 `native_data::watchlist_items/board_symbols_map`，
@@ -76,8 +77,8 @@
   `notify && rule_notify_enabled(&rule) && first_of_day`；新增契约测试（1/true/0/false/缺失）。
 - **验证**：server **59 passed**；release 编译通过；O3 PID 591090，health 200；
   重置动态规则当日状态后真实检测 `n_rules=784`、命中 138、**`notified=3`**（修复前 0），
-  规则 2/12/13 各发 1 条飞书且 `last_hit_date` 落库；详见
-  `docs/W510_观测条件通知开关类型修复_自测交付.md`。
+  规则 2/12/13 各发 1 条飞书且 `last_hit_date` 落库；**CI run `47277054845`（sha=`b219093`）：success**；
+  详见 `docs/W510_观测条件通知开关类型修复_自测交付.md`。
 
 ### W509 观测条件动态标的检测修复
 
@@ -417,9 +418,9 @@
 
 ## 四、下一批计划
 
-1. **W510 提交 + CI + 六处 DESIGN_DOCUMENT.md 同步校验**：本批代码与 `docs/W510_...` 走 main，
-   CI run 待回填；六处副本 md5 一致性待校验。
-   - 注：W498~W509 已 push 至 GitHub origin/main（W509 CI run `47270047099` success）。
+1. **六处 DESIGN_DOCUMENT.md 同步校验**：W510 代码 `b219093` 与 CI run `47277054845`（success）
+   已落 main；六处副本 md5 一致性待校验。
+   - 注：W498~W510 已 push 至 GitHub origin/main。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
