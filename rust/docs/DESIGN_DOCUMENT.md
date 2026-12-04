@@ -2246,3 +2246,4 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 - 根因：W516 切 Rust 后扫描未调 `wave3`/`yearline_wave` 策略模块，payload 无对应字段；sector 只有名称无代码；缺强相关个股明细区。
 - 核心：W517 `native_bg_scan::attach_strategies` 读日K调 `wave3::evaluate_portfolio_from_rows` + `yearline_wave::evaluate` 写 payload（逐字段对拍 Python 零差异）；W518 行业名称反查 `ths_` 代码；W519 吸筹结论用完整 conclusion；W520 行业板块 sheet 对齐 Python 14 列 + 240 强相关个股明细行。
 - 验证：job38 全量扫描（255只）三浪/250 空0/255、行业板块273行、Web report-context related 240行；cargo test 69 passed；engine=native-rust。
+- 提交：sha `8786af4`，CI run `47350270708` success；设计文档回填（[skip ci]）

@@ -488,6 +488,7 @@
 - W520：行业板块 sheet 对齐 Python 14 列 + 强相关个股明细区（修复 Web related=0）
 - 验证：job38 三浪/250 空0/255、行业板块273行（含240明细）、Web related 240行、69 tests passed
 - 文档：`docs/W517_扫描报告空字段修复_自测交付.md`
+- 提交/CI：`8786af4`，CI run `47350270708` success
 
 ## 五、铁律清单（贯穿全程）
 
