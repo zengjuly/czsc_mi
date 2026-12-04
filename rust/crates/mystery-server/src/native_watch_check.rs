@@ -199,6 +199,14 @@ fn send_watch(text: &str, prefix: &str) -> bool {
     }
 }
 
+/// 规则级通知开关：SQL 层返回整数 1/0，Python/手写规则可能是 bool，两者都要认。
+/// W510：原实现只认 `as_bool()`，导致 `notify=1` 的规则永远不发飞书。
+fn rule_notify_enabled(rule: &Value) -> bool {
+    let v = rule.get("notify");
+    v.and_then(|x| x.as_bool()).unwrap_or(false)
+        || v.and_then(|x| x.as_i64()).unwrap_or(0) == 1
+}
+
 /// 执行全部启用规则的检测。notify=true 时发飞书。返回与原版 evaluate_all 一致的摘要。
 pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
     let tdy = today();
@@ -261,7 +269,7 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
             let _ = sql(c,
                 "UPDATE watch_rule SET last_hit_date=?,hit_count=hit_count+1,updated_at=? WHERE id=?",
                 vec![json!(tdy), json!(sql_now()), json!(rid)]);
-            if notify && rule.get("notify").and_then(|v| v.as_bool()).unwrap_or(false) && first_of_day {
+            if notify && rule_notify_enabled(&rule) && first_of_day {
                 let text = format!("📌 观测条件成立｜{}\n命中标的（{}）：{}\n条件（{}）：{}\n观测理由：{}",
                     rule.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| rid.to_string()),
                     hit_symbols.len(), hit_symbols.join("；"),
@@ -359,5 +367,19 @@ mod w509_tests {
         let recs = expand_target_records(&legacy, &items, &board_map);
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].get("symbol").and_then(|v| v.as_str()), Some("sh600150"));
+    }
+}
+
+#[cfg(test)]
+mod w510_tests {
+    use super::*;
+
+    #[test]
+    fn w510_notify_flag_accepts_sql_int_and_json_bool() {
+        assert!(rule_notify_enabled(&json!({"notify": 1})));
+        assert!(rule_notify_enabled(&json!({"notify": true})));
+        assert!(!rule_notify_enabled(&json!({"notify": 0})));
+        assert!(!rule_notify_enabled(&json!({"notify": false})));
+        assert!(!rule_notify_enabled(&json!({})));
     }
 }

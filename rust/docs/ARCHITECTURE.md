@@ -124,6 +124,10 @@ flowchart LR
 > `native_data::watchlist_items()` / `native_data::board_symbols_map()` 取数，逐字对齐 Python
 > `watch_service._target_records`。修复前检测层误查 O3 不存在的 SQL `watchlist` 表，动态规则展开为 0；
 > 修复后 O3 实测 `n_rules` 507 → 784（规则 12=257、13=10、2=10）。
+>
+> **W510 通知开关**：规则级 `notify` 在 SQL 中是整数 `1/0`，在 Python/手写规则中可能是 bool；
+> `evaluate_all` 统一走 `rule_notify_enabled()`（`as_bool()` 或 `as_i64()==1`），
+> 否则动态标的虽展开命中、飞书仍永不发送。O3 真实检测 `notified=3` 实证投递成功。
 
 ## 三、scan_market 原生化进度（W489 编排器）
 

@@ -1,7 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W509（观测条件动态标的检测修复）
-> 最新工作：W509 修复 O3 观测条件动态标的「都没成立」——检测层误查不存在的 SQL
+> 更新时间：2026-12-04　当前工作树：W510（观测条件通知开关类型修复）
+> 最新工作：W510 修复 W509 后「还是没生效」——检测层规则级通知开关只认 `as_bool()`，
+> 但 SQL 返回 `notify=1`（整数），导致所有规则都不发飞书。新增 `rule_notify_enabled`
+> 兼容 int/bool；O3 PID 591090，真实检测 `notified=3`（修复前 0），3 条动态规则均投递成功。
+> W509 复验用 `notify=false` 仍写 `last_hit_date` 造成当日去重假象，已在文档中说明。
+> 历史最新工作：W509 修复 O3 观测条件动态标的「都没成立」——检测层误查不存在的 SQL
 > `watchlist` 表，改为与展示层共用 `native_data::watchlist_items/board_symbols_map`，
 > 逐字对齐 Python `_target_records`。修复前 n_rules=507（动态规则 0 行），修复后
 > 784（规则 12=257/命中125、规则 13=10/命中6、规则 2=10/命中6）；O3 release 重启
@@ -51,6 +55,7 @@
 | market_detail 指数/板块研判 | ✅ W506 | 去最后一块活跃桥接 `market_detail_panel.py`，原生裸K线吸筹 + 指数/板块研判编排（年线/MA/形态/强度分/Pearson相关股），4 指数+3 板块全字段 diff=0 |
 | Python 业务桥接 | ✅ 100% 全下线 | W508 后 `scripts/` 无 .py 业务脚本，全栈纯 Rust |
 | 观测条件动态标的检测 | ✅ W509 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复动态规则零展开，O3 实测 784 行 |
+| 观测条件通知开关 | ✅ W510 | `rule_notify_enabled` 兼容 SQL 整数 `1` 与 JSON `true`；O3 真实检测 `notified=3`，飞书投递成功 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
@@ -59,9 +64,22 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508 + W509）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508 + W509 + W510）
 
-### W509 观测条件动态标的检测修复（最新）
+### W510 观测条件通知开关类型修复（最新）
+
+- **现象**：W509 后检测已展开 784 行（动态规则命中 137 行），但用户仍反馈「没生效」——飞书无通知。
+- **根因叠加**：① W509 复验用 `notify=false` 仍写 `last_hit_date`，造成当日通知去重假象；
+  ② 真实缺陷：`evaluate_all` 用 `as_bool()` 判断规则级 `notify`，而 SQL 返回整数 `1`
+  （`/api/watch/rules` 实测全部为 `"notify": 1`），导致所有规则永不发通知。
+- **修复**：新增 `rule_notify_enabled()` 兼容 `as_bool()` 与 `as_i64()==1`；通知条件改为
+  `notify && rule_notify_enabled(&rule) && first_of_day`；新增契约测试（1/true/0/false/缺失）。
+- **验证**：server **59 passed**；release 编译通过；O3 PID 591090，health 200；
+  重置动态规则当日状态后真实检测 `n_rules=784`、命中 138、**`notified=3`**（修复前 0），
+  规则 2/12/13 各发 1 条飞书且 `last_hit_date` 落库；详见
+  `docs/W510_观测条件通知开关类型修复_自测交付.md`。
+
+### W509 观测条件动态标的检测修复
 
 - **现象**：O3 用户反馈「标的为动态的都没成立」。带鉴权复现：修复前 `n_rules=507`，
   只有静态规则 4/5/3 展开（253+253+1）；动态规则 12（`ALL_WATCHLIST`）、13/2（`BOARD_DIR 持仓`）展开 0 行。
@@ -399,9 +417,9 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步校验**：W509 代码 `00c385b` 与 CI run `47270047099`（success）
-   已落 main；六处副本 md5 一致性待校验。
-   - 注：W498~W509 已 push 至 GitHub origin/main。
+1. **W510 提交 + CI + 六处 DESIGN_DOCUMENT.md 同步校验**：本批代码与 `docs/W510_...` 走 main，
+   CI run 待回填；六处副本 md5 一致性待校验。
+   - 注：W498~W509 已 push 至 GitHub origin/main（W509 CI run `47270047099` success）。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。

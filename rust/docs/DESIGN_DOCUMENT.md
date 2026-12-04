@@ -2209,3 +2209,10 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
   三、修复（native_data 公共入口 + native_watch_check::expand_target_records） /
   四、自测（server 58 / core 35） / 五、O3 验证（507→784，动态命中 125/6/6） /
   六、CI/提交/文档（CI run `47270047099` success，sha `00c385b`）
+
+#### W510 · 观测条件通知开关类型修复（W509 后续）
+- 产物：`docs/W510_观测条件通知开关类型修复_自测交付.md`
+- 核心：规则级 `notify` 在 SQL 中是整数 `1/0`，原 `as_bool()` 判断恒 false 导致飞书永不发送；
+  新增 `rule_notify_enabled()` 兼容 int/bool。
+- 结构：一、两层问题（验证副作用 + 真实类型缺陷） / 二、修复 / 三、自测（server 59） /
+  四、O3 验证（PID 591090，`notified=3`） / 五、周期心跳口径 / 六、提交/CI/文档
