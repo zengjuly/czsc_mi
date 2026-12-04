@@ -699,7 +699,102 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W267）（59 份）
+## 十三、全栈 Rust 重构（W195–W506）
+
+> **W506（2026-12-04）· market_detail 指数/板块研判原生化（最后一块活跃业务桥接下线）**：
+> - 背景：W505 确认 `market_detail_panel.py`（指数 `analyze_index` + 板块 `analyze_sector`）是最后一块
+>   活跃业务桥接。Rust 已有形态/强度分/年线能力，但缺「裸K线吸筹」（已有 `native_accum` 是基于个股
+>   payload 的 result 推导，两套不同入口）。
+> - 实现：
+>   1. 新增 `mystery-core::accumulation`：逐字复刻 Python `analyze_accumulation`（`_series` 独立正有限过滤、
+>      区间相对位置/回撤、vol_trend 25 根口径、amp20、纯价格阶段推断、`_grade` 打分、年线降级、
+>      evidence/conclusion 文案逐字对齐、py_round 半进位偶）；3 契约测试。
+>   2. 新增 `mystery-server::native_market_detail`：`analyze_index_native`（指数日K全量→年线/MA/涨跌/
+>      日周K形态/吸筹）、`analyze_sector_native`（板块K线→价格面+强度分+形态+吸筹+强相关个股 Pearson topN）。
+>      关键口径：板块周K `resample("W-FRI")` 保留任意根数周、指数周K过滤短周（`keep_short` 区分），
+>      形态周线日期按 W-FRI 周五日历日改写。
+>   3. handler 从 Python 子进程切 `spawn_blocking(native_market_detail::market_detail)`；加诊断 CLI；
+>      删 AppState `market_detail_script`；`git rm scripts/market_detail_panel.py`。
+> - 验证：金标 4 指数+3 板块（`fixtures/w506_*.json`，14/17 键）逐字段 diff=0（首轮板块 881101
+>   周K 1 处差异经短周口径修复归零）；`cargo check -p mystery-server` 通过、core --lib 35 passed、
+>   server bin 54 passed；O3 release 编译 + 干净重启（PID 564765，health 200）、HTTP index/sector
+>   两链路实机一致，相邻 API 无回归。**至此 Python 业务桥接 100% 全部下线**。
+>   产物：`docs/W506_market_detail指数板块研判原生化_自测交付.md`。
+
+> **W505（2026-12-04）· 下线已原生化死桥接**：全仓逐函数侦察确认进度文档"桥接清单"描述过时——
+> config 走 `native_config`、watch_rules/comment 走 `native_data::run_*`、stock_detail/report_context/
+> analyze_live 桥接函数已不存在，6 脚本均为确定死代码（无 Rust 调用、无 cron/systemd 引用）。
+> 下线 6 脚本 + 4 Rust 死函数（`run_stock_detail_script`/`run_config_script`/
+> `run_watch_rules_script`/`run_comment_script`）+ 6 AppState 死字段，零功能变化（活跃 handler 未动）。
+> 真实剩余活跃业务桥接 = `market_detail_panel.py`（指数/板块研判）；watchlist 仅 3 外部数据源
+> 子命令理论回退（native_tdx 已覆盖）。`cargo check --workspace` 通过、core 17 二进制/server 54 passed。
+
+> **W504（2026-12-04）· 个股分析实时兜底三项精修（行业源 / financial / 精度）**：
+> - 背景：W503 实时兜底对拍遗留 234 处差异，逐条归类为行业源连锁 112 / financial 结构 90 /
+>   精度 18 / chip+换手率边界 14。发现 financial 中文键是真实生产 bug——前端 W496 已按小写键
+>   `jfmt("roe")` 渲染，实时兜底财务实际显示为空。
+> - 实现（全部仅 `full_daily=true` 实时兜底生效，快照/bg/top10 零变化）：
+>   1. 行业源：`native_sector::resolve_primary_industry` 改 `pub(crate)`，`live_payload_ex` 用
+>      `is_primary=1` 一级行业 name/score/up 注入 PayloadInput，替换概念板块名（消除连锁 112）；
+>   2. financial：SQL 补 `net_profit/divid_cash`，输出 Python `get_financial` 小写键契约（消除 90）；
+>   3. 精度：顶层 `turnover_20` 在 accum 前 round 4、`macd.cross` 空串不输出（消除 18）；
+>   4. chip 趋势补齐：近10/前10 换手均值判趋于集中/分散，详情 1→2 条；W489 全 0 分支不变；
+>   5. 换手率 NULL 口径：`build_series` turn<=0 置 null，`adaptive_lookback`/chip 均值排除 0
+>      （Rust 数据层把 NULL 洗成 0，Python pandas mean 跳 NaN）；920839 avg 1.21→1.28、adaptive_n 58→55。
+> - 对拍：234→**8**（96.6% 收敛），600519 零差异；剩余 8 为 MA20 精度 3 / 000690 周线锚定 1 /
+>   920839 turnover MA 4（浮点 display 边界，非计算引擎错误）。
+> - 验证：cargo check 通过；mystery-core 17 测试二进制全 ok；mystery-server 54 passed；
+>   W504 新增 2 契约测试通过；O3 release + 重启（PID 544569, health 200）；HTTP 无快照 source=live
+>   （一级行业银行/小写 financial/chip 趋势/macd 无 cross/turnover round4）、有快照 source=snapshot 42 键零变化。
+>   产物：`docs/W504_个股分析实时兜底三项精修_自测交付.md`。
+
+> **W503（2026-12-04）· 个股分析实时兜底原生化（去 analyze_live_panel.py 桥接）**：
+> - 背景：`/api/stock/analyze-live` 快照路径已原生，快照未命中时仍调 Python 子进程
+>   `analyze_live_panel.py analyze`（`analyze_one_stock` 现算）——个股分析链路最后一块桥接。
+> - 根因发现：Python 现算读全量日K（n_bars≈2400），Rust `live_payload`（W498 bg 快路径）
+>   用 LIMIT 300，直接切换致 candlestick/chan/platform 派生字段全错位（首版 diff 1164）。
+> - 方案：`live_payload_ex(full_daily)` 参数化（bg/top10=300 零变化，实时兜底=全量）；
+>   `live_payload_for_analyze` = 全量现算 + accum + sector enrich；handler 改 spawn_blocking；
+>   新增诊断 CLI `--analyze-live-native`。
+> - 对拍：生产桥接现算 5 股金标（21 顶层字段，148K fixture），逐字段 diff 1164→234；
+>   核心计算字段（mystery 9 区核心/chan/candlestick/score 引擎/turnover）对齐。
+>   已知边界：行业源 80（Python 网络概念板块 vs Rust 行业表 W254）、financial 结构 90
+>   （ths 小写键 vs 快照大写键）、精度/格式 64。
+> - 验证：cargo check 通过、结构测试 1 passed、O3 release + HTTP 实机（无快照 source=live 21 键、
+>   有快照 source=snapshot 零变化）。产物：`docs/W503_个股分析实时兜底原生化_自测交付.md`、
+>   `fixtures/w503_analyze_live_gold.json`、`scripts/_verify/`。
+
+> **W502（2026-12-04）· 下线 sector_scan_panel.py 桥接残留**：
+> - 背景：W498/W499 已把板块扫描 `stocks`/`top10`/`bg` 三子命令全部迁到原生 `native_scan`，
+>   脚本 `scripts/sector_scan_panel.py` 与 Rust 侧 `run_sector_scan_script` 成为死代码。
+> - 侦察：Rust 侧零调用者（已标 `#[allow(dead_code)]`）、Python 仓零引用、生产 crontab/systemd 零引用、
+>   脚本仅 `rust/scripts/` 一份；结论可安全下线。
+> - 实现：`git rm scripts/sector_scan_panel.py`；`main.rs` 删除 4 处残留（AppState 字段、
+>   `MYSTERY_SECTOR_SCAN_SCRIPT` 初始化、构造字段、`run_sector_scan_script` 函数），
+>   保留仍被 handler+单测使用的 `valid_sector_name`。
+> - 验证：`cargo check -p mystery-server` 通过（0 error，无新增 warning）；残留引用 grep=0。
+> - 产物：`/workspace/docs/W502_下线sector_scan_panel桥接_自测交付.md`。
+>   板块扫描链路全量去 Python 桥接；对拍基准已固化为 `fixtures/w501_*.json` 金标。
+
+> **W501（2026-12-04）· wave3/wave3_portfolio 组合引擎按扫描池重算**：
+> - 背景：W499/W500 确认的唯一残留差异——bg/top10 直接取全市场 `market` 快照，
+>   `wave3_portfolio` 是全市场 5585 只的组合摘要（portfolio_risk=84635.01 /
+>   scale_down=0.7089），未按当前板块池（17 只）重算；Python `attach_wave3_to_results`
+>   每次按池逐票 evaluate + 组合。
+> - 实现：`mystery-core::wave3` 新增 5 函数（`resample_bars` W-FRI/ME、`daily_returns`、
+>   `compact` 17 字段、`portfolio_summary` 15 字段、`evaluate_portfolio_from_rows` 编排入口），
+>   复用 W245 已对拍的 `evaluate_portfolio` 纯函数；两次 evaluate_portfolio（首次空 returns
+>   识别候选、二次按候选收收益序列重算相关性/风险/缩放），对齐 Python W88 流式语义。
+>   `mystery-server::native_scan` 新增 `wave3_config`/`wave3_full_daily`（全量日 K）/
+>   `recompute_wave3_portfolio`，在 `scan_top10_native` 与 `bg_sector_scan` 落库前原地回填
+>   `wave3`+`wave3_portfolio`；`MYSTERY_SCAN_WAVE3=0` 可关闭，失败保留快照值。
+> - 自测：生产 venv 导出两份金标（17 只板块池 candidates=0 + 16 只真实候选池 15 候选、
+>   scale_down=0.7089）；`w501_wave3_portfolio_gold` 3/3 summary+compacts 逐字段 diff=0；
+>   `wave3_gold` 5/5 无回归、`native_scan` 2/2、`cargo check --workspace` 通过、O3 release 编译通过。
+> - O3 生产：跑 `--bg-sector 881167` → job28 n=17，pool_size 从 job27 的 5585 纠正为 17，
+>   scanned=17/failed=0/scale_down=1.0，wave3 compact 与 Python 金标 `diff keys: []`。
+> - 产物：`/workspace/docs/W501_wave3组合引擎按池重算_自测交付.md`、金标
+>   `crates/mystery-core/tests/fixtures/w501_wave3_{sector,candidates}_gold.json`。
 
 > **W267（2026-12-03）· 板块/指数支持加入自选与观测条件（可检测）**：
 > - 触发：用户「板块和指数 支持加入自选和观测条件」；确认口径：加入+可检测、板块用通达信 tdx_880xxx。
