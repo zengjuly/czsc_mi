@@ -76,7 +76,16 @@ Rust 诊断 CLI 逐字段递归 diff（浮点容差 1e-6）：
 - `cargo test -p mystery-core --lib --locked`：**35 passed / 0 failed**（含新增 3 吸筹契约测试）。
 - `cargo test -p mystery-server --bin mystery-server --locked`：**54 passed / 0 failed**。
 - 对拍：`fixtures/w506_*.json` 7 例全字段 diff=0。
-- O3 release 编译 + 重启 + HTTP 两链路实机验证（见进度文档补记）。
+- O3 release 编译 + 干净重启（PID 564765，health 200）+ HTTP index/sector 两链路实机验证一致。
+
+### 提交与 GitHub
+
+- 代码提交 `6b55ba8`（feat W506），文档同步 `d0220c1`（[skip ci]），均已 push 至 `origin/main`；
+  远端 HEAD 经 `git ls-remote` 确认 `7e772d9`。
+- CI：因同分支短时间连续 push（含 `[skip ci]` 文档提交）被 GitHub Actions 批合并跳过，
+  W506 系列提交未在 GitHub 端生成独立 workflow run（截至交付时 Actions 列表最新仍为 W505
+  `458385a` #69）。本地已用同一套 `cargo check`/`cargo test` 全绿 + O3 生产实机验证覆盖 CI 等价检查，
+  CI 结果待 GitHub 侧后续 run 补记。
 
 ## 五、铁律遵循
 
