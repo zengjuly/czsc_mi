@@ -132,6 +132,12 @@ flowchart LR
 > **W511 通知标的名称**：`expand_target_records()` 按 symbol 从 `watchlist.json` 建 `name_by_symbol` 索引，
 > board 子目录展开与静态标的空名均回填真实股票名（原先 board 分支写死空串导致飞书/Web 列表
 > fallback 到规则名）。未知标的保留空串不臆造；通知正文与 Web `rows[].name` 共用同一展开记录。
+>
+> **W512 通知条件图标 + 表格**：`watch_eval::condition_icon` 按 `ok` + `op` 渲染
+> ✅站上/金叉、❌跌破/死叉、⚪不成立；`marked_summary` 逐条件拼 `图标+简述`。
+> `native_watch_check::evaluate_all` 逐命中标的收集 `(symbol, name, marked)`，
+> `watch_table_lines` 产出飞书 post 富文本表格（表头 + 每标的一行 + 理由），
+> `send_watch_table` 以 `msg_type=post` 投递；修复旧版 `last_summary` 错位。
 
 ## 三、scan_market 原生化进度（W489 编排器）
 
@@ -295,5 +301,6 @@ sequenceDiagram
 | watchlist 自选股管理桥接 | ✅ W508 已原生化 | 11 活跃 handler 但 10 子命令已全原生（native_watchlist + native_tdx），Python 桥接为死代码，对拍 12/12 OK；删脚本 + 2 AppState 死字段 |
 | 观测条件动态标的检测 | ✅ W509 已修复 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复误查 SQL 幽灵表导致动态规则零展开，O3 实测 784 行 |
 | 观测通知标的名称 | ✅ W511 已修复 | board/静态标的按 symbol 回填真实股票名；飞书正文与 Web 列表同源，O3 本地捕获 3 条正文验证 |
+| 观测通知条件图标/表格 | ✅ W512 已实现 | ✅站上金叉/❌跌破死叉/⚪不成立；飞书 post 表格逐标的一行，条件取自身求值，O3 捕获 3 条验证 |
 | Python 业务桥接总数 | ✅ 100% 全部下线 | W508 后 `scripts/` 无 .py 业务脚本（仅 __pycache__ 非 git + _verify 对拍工具），**全栈纯 Rust** |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

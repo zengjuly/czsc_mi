@@ -201,8 +201,38 @@ fn feishu_watch_url() -> String {
     "https://open.feishu.cn/open-apis/bot/v2/hook/1a921454-1b90-477b-974e-77db484cea0e".to_string()
 }
 
-fn send_watch(text: &str, prefix: &str) -> bool {
-    let payload = json!({"msg_type":"text","content":{"text":format!("{}{}", prefix, text)}}).to_string();
+/// W512：把逐标的命中记录渲染为飞书 post 表格行（纯函数便于契约测试）。
+/// 每个命中标的一行：代码｜名称｜带图标条件结果。图标语义 ✅站上/金叉 ❌跌破/死叉 ⚪不成立。
+fn watch_table_lines(rule_name: &str, logic: &str, hit_rows: &[(String, String, String)], reason: &str) -> Vec<Value> {
+    let mut lines: Vec<Value> = Vec::new();
+    lines.push(json!([{"tag":"text","text":format!("📌 观测条件成立｜{}", rule_name)}]));
+    lines.push(json!([{"tag":"text","text":format!("命中标的（{}）　逻辑：{}", hit_rows.len(), logic)}]));
+    lines.push(json!([
+        {"tag":"text","text":"代码"},
+        {"tag":"text","text":"名称"},
+        {"tag":"text","text":"条件结果"}
+    ]));
+    for (sym, name, marked) in hit_rows {
+        lines.push(json!([
+            {"tag":"text","text":sym.clone()},
+            {"tag":"text","text":name.clone()},
+            {"tag":"text","text":marked.clone()}
+        ]));
+    }
+    lines.push(json!([{"tag":"text","text":format!("观测理由：{}", reason)}]));
+    lines
+}
+
+/// W512：飞书 post 富文本表格消息，每个命中标的一行。
+fn send_watch_table(rule_name: &str, logic: &str, hit_rows: &[(String, String, String)], reason: &str) -> bool {
+    let lines = watch_table_lines(rule_name, logic, hit_rows, reason);
+    let payload = json!({
+        "msg_type": "post",
+        "content": {"post": {"zh_cn": {
+            "title": "观测提醒",
+            "content": lines
+        }}}
+    }).to_string();
     let out = Command::new("curl")
         .arg("-s").arg("-m").arg("8")
         .arg("-H").arg("Content-Type: application/json")
@@ -248,8 +278,8 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
                 name_map.insert(s.to_string(), n.to_string());
             }
         }
-        let mut hit_symbols: Vec<String> = Vec::new();
-        let mut last_summary = String::new();
+        // W512：每个命中标的保留自己的带图标条件摘要（代码/名称/条件三列）。
+        let mut hit_rows: Vec<(String, String, String)> = Vec::new();
         for sym in &targets {
             let mut bp = std::collections::BTreeMap::new();
             let mut periods: Vec<String> = Vec::new();
@@ -278,22 +308,23 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
                 "观测理由": rule.get("reason").cloned().unwrap_or(json!("")),
                 "最近命中": last_hit_v,
             }));
-            last_summary = res.get("summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if hit { hit_symbols.push(format!("{} {}", sym, nm).trim().to_string()); }
+            if hit {
+                hit_rows.push((sym.clone(), nm.clone(), watch_eval::marked_summary(&res)));
+            }
         }
-        if !hit_symbols.is_empty() {
+        if !hit_rows.is_empty() {
             let rid = rule.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
             let first_of_day = rule.get("last_hit_date").and_then(|v| v.as_str()).unwrap_or("") != tdy;
             let _ = sql(c,
                 "UPDATE watch_rule SET last_hit_date=?,hit_count=hit_count+1,updated_at=? WHERE id=?",
                 vec![json!(tdy), json!(sql_now()), json!(rid)]);
             if notify && rule_notify_enabled(&rule) && first_of_day {
-                let text = format!("📌 观测条件成立｜{}\n命中标的（{}）：{}\n条件（{}）：{}\n观测理由：{}",
-                    rule.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| rid.to_string()),
-                    hit_symbols.len(), hit_symbols.join("；"),
-                    rule.get("logic").and_then(|v| v.as_str()).unwrap_or("AND"), last_summary,
-                    rule.get("reason").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("（未填写）"));
-                if send_watch(&text, "观测提醒 ") { notified += 1; }
+                let rule_name = rule.get("name").and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()).map(|s| s.to_string()).unwrap_or_else(|| rid.to_string());
+                let reason = rule.get("reason").and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty()).unwrap_or("（未填写）");
+                let logic = rule.get("logic").and_then(|v| v.as_str()).unwrap_or("AND");
+                if send_watch_table(&rule_name, logic, &hit_rows, reason) { notified += 1; }
             }
         }
     }
@@ -445,5 +476,38 @@ mod w511_tests {
         let recs = expand_target_records(&rule, &items, &board_map);
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].get("name").and_then(|v| v.as_str()), Some(""));
+    }
+}
+
+#[cfg(test)]
+mod w512_tests {
+    use super::*;
+
+    #[test]
+    fn w512_table_lines_each_hit_one_row() {
+        let rows = vec![
+            ("000400.SZ".to_string(), "许继电气".to_string(), "✅站上MA20 ｜ ⚪死叉".to_string()),
+            ("002945.SZ".to_string(), "华林证券".to_string(), "❌跌破MA5".to_string()),
+        ];
+        let lines = watch_table_lines("20日均线 60m金叉 30死叉", "OR", &rows, "生命线20线");
+        assert_eq!(lines.len(), 6); // 标题 + 数量 + 表头 + 2 行 + 理由 = 6
+        let head = lines[2].as_array().unwrap();
+        assert_eq!(head.len(), 3);
+        assert_eq!(head[0]["text"], "代码");
+        let r0 = lines[3].as_array().unwrap();
+        assert_eq!(r0[0]["text"], "000400.SZ");
+        assert_eq!(r0[1]["text"], "许继电气");
+        assert_eq!(r0[2]["text"], "✅站上MA20 ｜ ⚪死叉");
+        let r1 = lines[4].as_array().unwrap();
+        assert_eq!(r1[0]["text"], "002945.SZ");
+        let reason = lines[5].as_array().unwrap();
+        assert_eq!(reason[0]["text"], "观测理由：生命线20线");
+    }
+
+    #[test]
+    fn w512_table_lines_empty_hits_still_has_header() {
+        let lines = watch_table_lines("规则X", "AND", &[], "无");
+        assert_eq!(lines.len(), 4); // 标题 + 数量 + 表头 + 理由
+        assert_eq!(lines[1][0]["text"], "命中标的（0）　逻辑：AND");
     }
 }

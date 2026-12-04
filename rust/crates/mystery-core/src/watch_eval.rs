@@ -194,6 +194,34 @@ pub fn evaluate_rule(rule: &Value, bars_by_period: &std::collections::BTreeMap<S
     })
 }
 
+/// W512：把单条件求值结果映射为状态图标。
+/// - 成立 + 站上/金叉/GT（看多方向） → ✅ 绿色对号
+/// - 成立 + 跌破/死叉/LT（看空方向） → ❌ 红色差号
+/// - 条件不成立（ok=false 或样本不足/无K线） → ⚪ 灰色圆圈
+/// 方向由 op 决定：above/golden/above_zero/gt 为多；below/death/below_zero/lt 为空。
+pub fn condition_icon(r: &Value) -> &'static str {
+    let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !ok { return "⚪"; }
+    let op = r.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    match op {
+        "below" | "death" | "below_zero" | "lt" => "❌",
+        _ => "✅",
+    }
+}
+
+/// W512：带图标的条件摘要，每个条件 = 图标 + 简述，逻辑连接词保留。
+/// 用于通知表格中「每个命中标的一行」的条件列。
+pub fn marked_summary(res: &Value) -> String {
+    let details = res.get("details").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let parts: Vec<String> = details.iter().map(|r| {
+        let icon = condition_icon(r);
+        let detail = r.get("detail").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+            .unwrap_or_else(|| r.get("reason").and_then(|v| v.as_str()).unwrap_or(""));
+        format!("{}{}", icon, detail)
+    }).collect();
+    parts.join(" ｜ ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +263,34 @@ mod tests {
         let rr = evaluate_rule(&rule, &bp);
         assert!(rr.get("summary").unwrap().as_str().unwrap().starts_with("[AND]"));
         assert!(rr.get("hit").is_some());
+    }
+
+    // W512：图标方向契约
+    #[test]
+    fn w512_icon_direction_and_ok() {
+        let ok = |op: &str| json!({"ok": true, "op": op});
+        assert_eq!(condition_icon(&ok("above")), "✅");
+        assert_eq!(condition_icon(&ok("golden")), "✅");
+        assert_eq!(condition_icon(&ok("above_zero")), "✅");
+        assert_eq!(condition_icon(&ok("gt")), "✅");
+        assert_eq!(condition_icon(&ok("below")), "❌");
+        assert_eq!(condition_icon(&ok("death")), "❌");
+        assert_eq!(condition_icon(&ok("below_zero")), "❌");
+        assert_eq!(condition_icon(&ok("lt")), "❌");
+        // 不成立一律灰圈（即便方向为看多）
+        assert_eq!(condition_icon(&json!({"ok": false, "op": "above"})), "⚪");
+        assert_eq!(condition_icon(&json!({"ok": false, "op": "death"})), "⚪");
+    }
+
+    #[test]
+    fn w512_marked_summary_uses_icons_and_pipe() {
+        let res = json!({"logic": "OR", "details": [
+            {"ok": true, "op": "above", "detail": "收盘32.10 站上 MA20=26.13", "reason": ""},
+            {"ok": false, "op": "golden", "detail": "", "reason": "无K线数据"}
+        ]});
+        let s = marked_summary(&res);
+        assert!(s.contains("✅收盘32.10 站上 MA20=26.13"));
+        assert!(s.contains("⚪无K线数据"));
+        assert!(s.contains("｜"));
     }
 }

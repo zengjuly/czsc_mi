@@ -1,7 +1,14 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W511（观测通知命中标的显示股票名称）
-> 最新工作：W511 修复飞书观测提醒「命中标的」只显示代码、名称被规则名顶替的问题——
+> 更新时间：2026-12-04　当前工作树：W512（观测提醒条件红绿图标 + 逐标的表格）
+> 最新工作：W512 飞书观测提醒升级——检测条件结果用 ✅站上/金叉绿对号、❌跌破/死叉红差号、
+> ⚪不成立灰圈；每个命中标的单独一行，改为飞书 post 富文本表格（代码｜名称｜条件结果），
+> 修复旧版所有标的挤一行、条件摘要取 last_summary 与命中标的错位的问题。
+> 核心新增 `condition_icon`/`marked_summary`，通知层新增 `watch_table_lines`/`send_watch_table`，
+> 删死函数 `send_watch`。server **64** / core **37** / release 通过，O3 PID 601084 health 200，
+> 本地捕获 3 条 post 消息逐行验证图标与表格，DB 快照恢复零残留。
+> 详见 `docs/W512_观测提醒条件图标与逐标的表格_自测交付.md`。
+> 历史最新工作：W511 修复飞书观测提醒「命中标的」只显示代码、名称被规则名顶替的问题——
 > `expand_target_records` 的 board（子目录）分支 `name` 写死空串，静态标的空名也未兜底；
 > 新增 `name_by_symbol` 从 `watchlist.json` 按 symbol 回填真实名称（通知与 Web 列表同源）。
 > 新增 3 契约测试，server **62** / core **35** / release 通过；O3 PID 594788 health 200，
@@ -65,6 +72,7 @@
 | 观测条件动态标的检测 | ✅ W509 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复动态规则零展开，O3 实测 784 行 |
 | 观测条件通知开关 | ✅ W510 | `rule_notify_enabled` 兼容 SQL 整数 `1` 与 JSON `true`；O3 真实检测 `notified=3`，飞书投递成功 |
 | 观测通知标的名称 | ✅ W511 | 子目录/静态标的按 symbol 从 `watchlist.json` 回填真实名称；飞书正文与 Web 列表同源显示 |
+| 观测提醒条件图标/表格 | ✅ W512 | ✅站上金叉/❌跌破死叉/⚪不成立；每个命中标的一行飞书 post 表格，条件取自身求值 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
@@ -73,9 +81,18 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508 + W509 + W510 + W511）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508 + W509 + W510 + W511 + W512）
 
-### W511 观测通知命中标的显示股票名称（最新）
+### W512 观测提醒条件红绿图标 + 逐标的表格（最新）
+
+- **需求**：检测条件结果用图标（站上/金叉 ✅、跌破/死叉 ❌、不成立 ⚪）；每个命中标的一行、表格样式。
+- **旧问题**：所有标的挤成一行，条件摘要只用 `last_summary`（最后一个遍历标的），与各命中标的错位。
+- **修复**：核心 `condition_icon`/`marked_summary` 逐条件渲染图标；通知层逐标的收集
+  `(symbol, name, marked)`，`watch_table_lines` 构造飞书 post 表格行，`send_watch_table` 发送，删死函数。
+- **验证**：server 64 / core 37 / release 通过；O3 PID 601084 health 200，捕获 3 条 post 消息逐行核对图标与表格正确，DB 快照恢复零残留。
+  详见 `docs/W512_观测提醒条件图标与逐标的表格_自测交付.md`。
+
+### W511 观测通知命中标的显示股票名称
 
 - **现象**：飞书正文「命中标的（6）：000400.SZ 20日均线 60m金叉 30死叉；…」——代码后面跟的是规则名而非股票名。
 - **根因**：`expand_target_records` 的 board 子目录分支 `name` 被写死空串，静态标的空名也未兜底；
@@ -437,9 +454,8 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步校验**：W511 代码 `5f3e8d1` 与 CI run `47287128071`（success）
-   已落 main；六处副本 md5 一致性待校验。
-   - 注：W498~W511 已 push 至 GitHub origin/main。
+1. **六处 DESIGN_DOCUMENT.md 同步校验**：W512 代码与 CI run 待回填；六处副本 md5 一致性待校验。
+   - 注：W498~W511 已 push 至 GitHub origin/main（W511 CI run `47287128071` success）；W512 本批提交。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
