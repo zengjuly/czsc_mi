@@ -126,6 +126,16 @@ fn expand_target_records(
         }
     }
 
+    // W511：board 分支原把 name 写死为空串，飞书通知/Web 列表只能 fallback 到规则名
+    // （例如「000400.SZ 20日均线 60m金叉 30死叉」）。按 symbol 从 watchlist 反查真实名称。
+    let name_by_symbol: std::collections::HashMap<&str, &str> = items.iter()
+        .filter_map(|it| {
+            let s = it.get("symbol")?.as_str()?;
+            let n = it.get("name")?.as_str()?;
+            if s.is_empty() || n.is_empty() { None } else { Some((s, n)) }
+        })
+        .collect();
+
     let mut out: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for t in raw {
@@ -154,14 +164,22 @@ fn expand_target_records(
                 for s in syms {
                     if s.is_empty() || seen.contains(s.as_str()) { continue; }
                     seen.insert(s.clone());
-                    out.push(json!({"symbol": s, "name": "", "sec_type": "stock"}));
+                    out.push(json!({
+                        "symbol": s,
+                        "name": name_by_symbol.get(s.as_str()).copied().unwrap_or(""),
+                        "sec_type": "stock",
+                    }));
                 }
             }
         } else if sym != "MULTI" && !seen.contains(sym) {
             seen.insert(sym.to_string());
+            let declared = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let nm = if declared.is_empty() {
+                name_by_symbol.get(sym).copied().unwrap_or("")
+            } else { declared };
             out.push(json!({
                 "symbol": sym,
-                "name": t.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "name": nm,
                 "sec_type": sec,
             }));
         }
@@ -381,5 +399,51 @@ mod w510_tests {
         assert!(!rule_notify_enabled(&json!({"notify": 0})));
         assert!(!rule_notify_enabled(&json!({"notify": false})));
         assert!(!rule_notify_enabled(&json!({})));
+    }
+}
+
+#[cfg(test)]
+mod w511_tests {
+    use super::*;
+
+    #[test]
+    fn w511_board_expansion_keeps_real_stock_name() {
+        let items = vec![json!({
+            "symbol": "000400.SZ", "name": "许继电气", "board": ["持仓"]
+        })];
+        let mut board_map = std::collections::HashMap::new();
+        board_map.insert("持仓".to_string(), vec!["000400.SZ".to_string()]);
+        let rule = json!({"targets": [{
+            "symbol": "BOARD_DIR_持仓", "name": "持仓", "sec_type": "board"
+        }]});
+        let recs = expand_target_records(&rule, &items, &board_map);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].get("symbol").and_then(|v| v.as_str()), Some("000400.SZ"));
+        assert_eq!(recs[0].get("name").and_then(|v| v.as_str()), Some("许继电气"));
+    }
+
+    #[test]
+    fn w511_static_empty_name_falls_back_to_watchlist() {
+        let items = vec![json!({"symbol": "600150.SH", "name": "中国船舶"})];
+        let board_map = std::collections::HashMap::<String, Vec<String>>::new();
+        let rule = json!({"targets": [{
+            "symbol": "600150.SH", "name": "", "sec_type": "stock"
+        }]});
+        let recs = expand_target_records(&rule, &items, &board_map);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].get("name").and_then(|v| v.as_str()), Some("中国船舶"));
+    }
+
+    #[test]
+    fn w511_board_unknown_symbol_keeps_empty_name() {
+        let items: Vec<Value> = Vec::new();
+        let mut board_map = std::collections::HashMap::new();
+        board_map.insert("持仓".to_string(), vec!["999999.SZ".to_string()]);
+        let rule = json!({"targets": [{
+            "symbol": "BOARD_DIR_持仓", "name": "持仓", "sec_type": "board"
+        }]});
+        let recs = expand_target_records(&rule, &items, &board_map);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].get("name").and_then(|v| v.as_str()), Some(""));
     }
 }
