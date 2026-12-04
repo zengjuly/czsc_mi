@@ -2224,4 +2224,4 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
   导致飞书/Web 列表 fallback 到规则名；新增 `name_by_symbol` 从 watchlist 回填真实名称。
 - 结构：一、现象（代码后跟规则名） / 二、根因（board name 空串） / 三、修复（按 symbol 回填） /
   四、自测（server 62 / core 35） / 五、O3 验证（PID 594788，本地捕获 3 条正文） /
-  六、提交/CI/文档
+  六、提交/CI/文档（CI run `47287128071` success，sha `5f3e8d1`）

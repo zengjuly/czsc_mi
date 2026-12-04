@@ -6,7 +6,8 @@
 > 新增 `name_by_symbol` 从 `watchlist.json` 按 symbol 回填真实名称（通知与 Web 列表同源）。
 > 新增 3 契约测试，server **62** / core **35** / release 通过；O3 PID 594788 health 200，
 > 本地捕获 3 条正文：规则 2 六只标的显示「许继电气/华林证券/中航机载/公牛集团/捷荣技术/TCL中环」，
-> DB 快照恢复零残留。详见 `docs/W511_观测通知标的名称修复_自测交付.md`。
+> DB 快照恢复零残留；**CI run `47287128071`（sha=`5f3e8d1`）：success**。
+> 详见 `docs/W511_观测通知标的名称修复_自测交付.md`。
 > 历史最新工作：W510 修复 W509 后「还是没生效」——检测层规则级通知开关只认 `as_bool()`，
 > 但 SQL 返回 `notify=1`（整数），导致所有规则都不发飞书。新增 `rule_notify_enabled`
 > 兼容 int/bool；O3 PID 591090，真实检测 `notified=3`（修复前 0），3 条动态规则均投递成功；
@@ -436,8 +437,9 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步校验**：W511 代码与 CI run 待回填；六处副本 md5 一致性待校验。
-   - 注：W498~W510 已 push 至 GitHub origin/main（W510 CI run `47277054845` success）；W511 本批提交。
+1. **六处 DESIGN_DOCUMENT.md 同步校验**：W511 代码 `5f3e8d1` 与 CI run `47287128071`（success）
+   已落 main；六处副本 md5 一致性待校验。
+   - 注：W498~W511 已 push 至 GitHub origin/main。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
