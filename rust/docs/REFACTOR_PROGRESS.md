@@ -5,7 +5,8 @@
 > `watchlist` 表，改为与展示层共用 `native_data::watchlist_items/board_symbols_map`，
 > 逐字对齐 Python `_target_records`。修复前 n_rules=507（动态规则 0 行），修复后
 > 784（规则 12=257/命中125、规则 13=10/命中6、规则 2=10/命中6）；O3 release 重启
-> PID 582607，health 200，相邻接口无回归，DB 快照恢复零残留。
+>   PID 582607，health 200，相邻接口无回归，DB 快照恢复零残留；
+  **GitHub Actions CI run `47270047099`（sha=`00c385b`）：success**。
 > 历史最新工作：W508 下线最后一块 Python 桥接 `watchlist_panel.py`——侦察纠正"理论回退"过时描述
 > （11 活跃 handler，但 native_watchlist/native_tdx 已 100% 覆盖 10 子命令，Python 纯死代码）。
 > 对拍 12/12 OK（修正 parse_incoming 的 added_at/board/held/source_file 保留口径）；
@@ -75,7 +76,7 @@
 - **验证**：新增 3 契约测试；server **58 passed**、core **35 passed**、release 编译通过；
   O3 PID 574700 → 582607，health 200；`n_rules` 507→784，动态规则 12=257（命中125）、
   13=10（命中6）、2=10（命中6），静态规则不变；相邻接口无回归；notify=false + DB 快照恢复零残留。
-  详见 `docs/W509_观测条件动态标的检测修复_自测交付.md`。
+  **CI run `47270047099`（sha=`00c385b`）：success**；详见 `docs/W509_观测条件动态标的检测修复_自测交付.md`。
 
 ### W508 watchlist 全链路原生化，scripts/ 全空
 
@@ -398,9 +399,9 @@
 
 ## 四、下一批计划
 
-1. **W509 提交 + CI + 六处 DESIGN_DOCUMENT.md 同步校验**：本批代码与 `docs/W509_...` 走 main，
-   CI run 待回填；六处副本 md5 一致性待校验。
-   - 注：W498~W508 已 push 至 GitHub origin/main；W509 本批提交。
+1. **六处 DESIGN_DOCUMENT.md 同步校验**：W509 代码 `00c385b` 与 CI run `47270047099`（success）
+   已落 main；六处副本 md5 一致性待校验。
+   - 注：W498~W509 已 push 至 GitHub origin/main。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。

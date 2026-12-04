@@ -2208,4 +2208,4 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 - 结构：一、现象（n_rules=507，动态规则 0 行） / 二、根因（SQL 幽灵表 vs watchlist.json） /
   三、修复（native_data 公共入口 + native_watch_check::expand_target_records） /
   四、自测（server 58 / core 35） / 五、O3 验证（507→784，动态命中 125/6/6） /
-  六、CI/提交/文档
+  六、CI/提交/文档（CI run `47270047099` success，sha `00c385b`）
