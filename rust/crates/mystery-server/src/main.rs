@@ -32,6 +32,7 @@ mod native_report;
 mod native_accum;
 mod native_sector;
 mod native_scan;
+mod native_bg_scan;
 mod native_market_detail;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
@@ -120,6 +121,38 @@ async fn main() {
         println!("{}", serde_json::to_string(
             &native_market_detail::market_detail(&sql, &kind, &code, &name)
         ).unwrap_or_else(|_| "{}".into()));
+        return;
+    }
+
+    // W513：后台扫描只读对拍 CLI（不落库、不写台账，安全）。
+    // 用法：mystery-server --bg-scan-dry <watchlist|market> [limit]
+    if args.len() >= 3 && args[1] == "--bg-scan-dry" {
+        let kind = args[2].trim().to_string();
+        let limit = args.get(3).and_then(|s| s.parse::<usize>().ok());
+        let sql = crate::data::SqlClient::from_env();
+        match native_bg_scan::build_scan_rows(&sql, &kind, limit) {
+            Ok((rows, failed)) => {
+                println!("{}", serde_json::to_string(&json!({
+                    "ok": true, "kind": kind, "n": rows.len(), "failed": failed,
+                    "rows": rows,
+                })).unwrap_or_else(|_| "{}".into()));
+            }
+            Err(e) => { eprintln!("[bg-scan-dry] {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+
+    // W513：后台全量扫描原生诊断 CLI（对拍/排障用，不启 HTTP server）。
+    // 用法：mystery-server --bg-scan <watchlist|market> <task_id> [limit]
+    if args.len() >= 4 && args[1] == "--bg-scan" {
+        let kind = args[2].trim().to_string();
+        let task_id = args[3].trim().to_string();
+        let limit = args.get(4).and_then(|s| s.parse::<usize>().ok());
+        let sql = crate::data::SqlClient::from_env();
+        match native_bg_scan::bg_scan(&sql, &kind, &task_id, limit) {
+            Ok(v) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
+            Err(e) => { eprintln!("[bg-scan] {}", e); std::process::exit(1); }
+        }
         return;
     }
 
