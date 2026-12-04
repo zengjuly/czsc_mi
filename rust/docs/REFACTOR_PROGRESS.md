@@ -276,7 +276,7 @@
 
 - **W505 死桥接下线**：6 字段/4 函数全仓残留引用 0；`cargo check --workspace --locked` 通过
   （仅 mystery-web 历史 unused warning，无新增 error）；`cargo test -p mystery-core` 18 测试二进制全 ok；
-  `cargo test -p mystery-server` 54 passed；零功能变化（活跃 handler 未动）。
+  `cargo test -p mystery-server` 54 passed；零功能变化（活跃 handler 未动）。**GitHub Actions CI run #47233848457（sha=458385a）：success**（build-and-test 全绿，约 11m30s）。
 - **W504 三项精修**：`cargo check -p mystery-server` 通过；`cargo test -p mystery-core` 17 测试二进制
   全 ok（0 failed）；`cargo test -p mystery-server` **54 passed / 0 failed**；W504 新增 2 契约测试通过；
   对拍 234→8（96.6% 收敛，600519 零差异）；O3 release + 重启（PID 544569, health 200）；
