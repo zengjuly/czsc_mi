@@ -1,7 +1,11 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W504（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W505（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
+> W505 新增：下线 6 个已原生化的死桥接脚本（config/watch_rules/comment/stock_detail/
+> report_context/analyze_live）+ 4 Rust 死函数 + 6 AppState 死字段，零功能变化；
+> 全仓侦察修正"桥接清单"过时描述。**唯一活跃业务桥接 = market_detail（指数/板块研判）**，
+> watchlist 仅 3 外部数据源子命令理论回退（native_tdx 已覆盖）。
 > W504 新增：实时兜底三项精修——行业源（概念板块→`is_primary=1` 一级行业 + score/up）、
 > financial（中文键→Python 小写键，修复前端展示空）、精度（turnover_20 round4 / macd.cross 空串），
 > 并补 chip 筹码趋势 + 换手率 NULL 口径；对拍 234→8（96.6%），快照/bg/top10 路径零变化。

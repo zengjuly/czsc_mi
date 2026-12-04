@@ -54,27 +54,11 @@ struct AppState {
     db_path: String,
     /// 后台扫描日志目录。
     log_dir: PathBuf,
-    /// W218：原版 Python 项目根目录（config_panel 脚本 import mystery 用）。
+    /// 原版 Python 项目根目录（活跃桥接 market_detail import mystery 用）。
     repo_dir: PathBuf,
-    /// W218：config_panel 桥接脚本路径。
-    config_script: PathBuf,
-    /// W219：watchlist_panel 桥接脚本路径（自选股导入/导出/板块同步/持仓/增删）。
+    /// watchlist_panel 桥接脚本路径（自选股外部数据源子命令回退）。
     watchlist_script: PathBuf,
-    /// W220：watch_rules_panel 桥接脚本路径（观测条件规则 CRUD）。
-    watch_rules_script: PathBuf,
-    /// W222：comment_panel 桥接脚本路径（个股评论 CRUD，复用原版 MysteryDB）。
-    comment_script: PathBuf,
-    /// W225：stock_detail_panel 桥接脚本路径（个股完整明细增强：复用原版
-    /// accumulation_from_result 纯函数现算吸筹研判，挂到 payload）。
-    stock_detail_script: PathBuf,
-    /// W231：report_context_panel 桥接脚本路径（扫描报告详情板块分析页：
-    /// 复用生产 Excel 的「各大指数/行业板块/三振诊断」三个 sheet，零口径偏差）。
-    report_context_script: PathBuf,
-    /// W252：analyze_live_panel 桥接脚本路径（个股分析实时完整 payload：
-    /// 复用原版 analyze_one_stock 现算 8 区，消除"必须先跑全量扫描"依赖）。
-    analyze_live_script: PathBuf,
-    /// W254：market_detail_panel 桥接脚本路径（指数/板块研判详情：
-    /// 复用原版 analyze_index/analyze_sector，口径零偏差）。
+    /// market_detail_panel 桥接脚本路径（指数/板块研判详情，活跃桥接）。
     market_detail_script: PathBuf,
 }
 
@@ -150,30 +134,13 @@ async fn main() {
         .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
     let log_dir = PathBuf::from(std::env::var("MYSTERY_LOG_DIR")
         .unwrap_or_else(|_| format!("{}/.local/state/czsc-mi", std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into()))));
-    // W218：原版项目根 + config_panel 脚本（可 env 覆盖，默认生产绝对路径）。
+    // 原版项目根（活跃桥接 market_detail import mystery 用；可 env 覆盖）。
     let repo_dir = PathBuf::from(std::env::var("MYSTERY_REPO_DIR")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi".to_string()));
-    let config_script = PathBuf::from(std::env::var("MYSTERY_CONFIG_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/config_panel.py".to_string()));
-    // W219：watchlist_panel 桥接脚本（与 config_script 同目录）。
+    // watchlist_panel 桥接脚本（自选股外部数据源子命令回退）。
     let watchlist_script = PathBuf::from(std::env::var("MYSTERY_WATCHLIST_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py".to_string()));
-    // W220：watch_rules_panel 桥接脚本（与 config/watchlist 脚本同目录）。
-    let watch_rules_script = PathBuf::from(std::env::var("MYSTERY_WATCH_RULES_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watch_rules_panel.py".to_string()));
-    // W222：comment_panel 桥接脚本（与 watch_rules 同目录）。
-    let comment_script = PathBuf::from(std::env::var("MYSTERY_COMMENT_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/comment_panel.py".to_string()));
-    // W225：stock_detail_panel 桥接脚本（与 sector_scan 同目录）。
-    let stock_detail_script = PathBuf::from(std::env::var("MYSTERY_STOCK_DETAIL_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/stock_detail_panel.py".to_string()));
-    // W231：report_context_panel 桥接脚本（扫描报告详情板块分析页）。
-    let report_context_script = PathBuf::from(std::env::var("MYSTERY_REPORT_CONTEXT_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/report_context_panel.py".to_string()));
-    // W252：analyze_live_panel 桥接脚本（个股分析实时完整 payload）。
-    let analyze_live_script = PathBuf::from(std::env::var("MYSTERY_ANALYZE_LIVE_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/analyze_live_panel.py".to_string()));
-    // W254：market_detail_panel 桥接脚本（指数/板块研判详情）。
+    // market_detail_panel 桥接脚本（指数/板块研判详情）。
     let market_detail_script = PathBuf::from(std::env::var("MYSTERY_MARKET_DETAIL_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/market_detail_panel.py".to_string()));
     let state = AppState {
@@ -186,13 +153,7 @@ async fn main() {
         db_path,
         log_dir,
         repo_dir,
-        config_script,
         watchlist_script,
-        watch_rules_script,
-        comment_script,
-        stock_detail_script,
-        report_context_script,
-        analyze_live_script,
         market_detail_script,
     };
 
@@ -1708,26 +1669,6 @@ async fn stock_analyze_live_handler(
     }
 }
 
-/// W225：调用 stock_detail_panel.py enrich，返回增强后的 payload。
-fn run_stock_detail_script(py: &str, script: &PathBuf, repo: &PathBuf,
-                           db_path: &str, symbol: &str) -> Option<Value> {
-    use std::process::Command;
-    let out = Command::new(py)
-        .arg(script)
-        .arg("enrich")
-        .arg(symbol)
-        .current_dir(repo)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", db_path)
-        .env("MYSTERY_REPO_DIR", repo)
-        .output().ok()?;
-    if !out.status.success() { return None; }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(raw.trim()).ok()?;
-    if v.get("ok").and_then(|x| x.as_bool()) != Some(true) { return None; }
-    v.get("payload").cloned()
-}
-
 #[derive(Debug, Deserialize)]
 struct TaskStartReq {
     /// market = 全市场扫描；watchlist = 自选股扫描。
@@ -2116,32 +2057,6 @@ fn valid_config_group(g: &str) -> bool {
     matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline" | "chan")
 }
 
-/// 调用 config_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
-/// cwd = 原版项目根（import mystery 可用）；HOME=/tmp 绕开 czsc 缓存权限。
-fn run_config_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.config_script)
-        .args(args)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .output()
-        .map_err(|e| { eprintln!("[config-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if !out.status.success() {
-        eprintln!("[config-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
-        return Err(StatusCode::BAD_GATEWAY);
-    }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    let v: Value = serde_json::from_str(raw.trim())
-        .map_err(|e| { eprintln!("[config-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-        eprintln!("[config-script biz] {}", v.get("error").and_then(|e| e.as_str()).unwrap_or(""));
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    Ok(v)
-}
-
 /// 只读：聚合 5 组配置的 fields/display/defaults/exists。
 async fn config_overview_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
     let v = tokio::task::spawn_blocking(move || {
@@ -2455,32 +2370,6 @@ fn valid_wl_code(c: &str) -> bool {
 // MysteryDB.add_rule/update_rule/delete_rule（口径零偏差 + W161 规则同步），
 // Rust 只做白名单分发、write_guard 保护、备份目录注入、payload base64 编码。
 // ===========================================================================
-
-/// 调用 watch_rules_panel.py，返回 stdout JSON。
-fn run_watch_rules_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.watch_rules_script)
-        .args(args)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .output()
-        .map_err(|e| { eprintln!("[wr-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if out.status.success() {
-        let raw = String::from_utf8_lossy(&out.stdout);
-        return serde_json::from_str(raw.trim())
-            .map_err(|e| { eprintln!("[wr-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
-    }
-    let raw = String::from_utf8_lossy(&out.stdout);
-    if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
-        if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
-            return Ok(v);
-        }
-    }
-    eprintln!("[wr-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
-    Err(StatusCode::BAD_GATEWAY)
-}
 
 fn wr_backup_dir(st: &AppState) -> String {
     st.log_dir.join("watch_rules_backups").to_string_lossy().to_string()
@@ -2836,25 +2725,6 @@ struct CommentUpdateReq { id: i64, content: String }
 
 #[derive(Debug, Deserialize)]
 struct CommentDeleteReq { id: i64 }
-
-fn run_comment_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.comment_script)
-        .args(args)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .output()
-        .map_err(|e| { eprintln!("[cmt-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if out.status.success() {
-        let raw = String::from_utf8_lossy(&out.stdout);
-        return serde_json::from_str(raw.trim())
-            .map_err(|e| { eprintln!("[cmt-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
-    }
-    eprintln!("[cmt-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
-    Err(StatusCode::BAD_GATEWAY)
-}
 
 fn comment_backup_dir(st: &AppState) -> String {
     st.log_dir.join("comment_backups").to_string_lossy().to_string()
