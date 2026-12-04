@@ -2233,3 +2233,10 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 - 结构：一、需求 / 二、实现（watch_eval + native_watch_check） / 三、自测（server 64 / core 37） /
   四、O3 验证（PID 601084，本地捕获 3 条 post 消息） /
   五、提交/CI/文档（CI run `47306215566` success，sha `aa32b91`）
+
+#### W514/W516 · 所有功能入口切换 Rust 原生（全链路去 Python CLI）
+- 产物：`docs/W516_所有入口切换Rust_自测交付.md`
+- 核心：W514 新增 `native_scan_report`（4 sheet Excel + HTML + 换手QA + scan 飞书通知，复用 scan_table 66 列 / native_market_detail / resonance）；W516 把 `launch_scan` 从 `czsc-mi scan --report` 切到 `mystery-server --bg-scan`，`watchlist priority` 切到 `native_watchlist::set_priority_rust`。
+- 结构：一、切换前后对比 / 二、实现要点 / 三、自测（69 passed，release success） / 四、O3 实测（隔离 + 生产 Web API，engine=native-rust，进程实测非 Python） / 五、数据铁律 / 六、结论。
+- 边界：rebuild（数据维护）+ crontab 数据同步 + mifav-sync 按"不动数据"原则保留 Python（数据层非业务流程）。
+- 提交：sha `dd230b4`（CI 待回填）
