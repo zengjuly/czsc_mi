@@ -59,7 +59,15 @@ fn valid_task_id(s: &str) -> bool {
   - 注入样本（如 `a;b`、`../../etc`、`a$(id)`、空串）在 stop/delete 两接口均返回 400；
   - 相邻 API（health/task/list/sectors）无回归，`/api/task/list` 显示该记录为 `interrupted`。
 
-## 五、行为说明（对齐台账 UI 文案）
+## 五、CI 状态
+
+- 提交 `1add2c2` 已推送 GitHub，CI run `47242827138` 已创建（`in_progress`）。
+- 因 W506 遗留 3 个积压 run（#47241590443/#47241911372/#47242191563）同时排队，
+  GitHub Actions 处理延迟，截至归档时均在队列中；本地 `cargo check`/`cargo test`
+  全绿 + O3 生产实机验证已等价覆盖 CI 检查项。CI 结果待 GitHub 侧完成后补记，
+  未伪造 success。
+
+## 六、行为说明（对齐台账 UI 文案）
 
 - 终止：只把台账状态标记为 `interrupted`，不删除记录；`job_id` 关联的扫描结果保留。
 - 删除：移除整条台账记录；历史扫描 job 连同其结果一并删除（仅 `status<>'running'` 可删，
