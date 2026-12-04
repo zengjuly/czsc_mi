@@ -1,6 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W507（修复终止历史台账任务 HTTP 400）
+> 更新时间：2026-12-04　当前工作树：W508（watchlist 全链路原生化，scripts/ 全空）
+> 最新工作：W508 下线最后一块 Python 桥接 `watchlist_panel.py`——侦察纠正"理论回退"过时描述
+> （11 活跃 handler，但 native_watchlist/native_tdx 已 100% 覆盖 10 子命令，Python 纯死代码）。
+> 对拍 12/12 OK（修正 parse_incoming 的 added_at/board/held/source_file 保留口径）；
+> 删脚本 + venv_python/watchlist_script 死字段 + restart env；O3 release 重启 PID 574700，
+> HTTP watchlist 链路 + 相邻 API 全绿。**至此 scripts/ 无 .py 业务脚本，全栈纯 Rust 里程碑达成**。
 > 最新工作：W507 修复 `/api/task/stop`、`/api/task/delete` 的 `valid_task_id` 校验——原仅接受
 > 8 位 hex，导致历史台账 id `w499t001`（W499 人工写入、status=running）点终止返回 400 且无法删除。
 > 放宽为安全字符集 `^[A-Za-z0-9_-]{1,64}$`（无 shell/pkill 正则元字符，Command::arg 传参），
@@ -47,9 +52,23 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508）
 
-### W507 修复终止历史台账任务 HTTP 400（最新）
+### W508 watchlist 全链路原生化，scripts/ 全空（最新）
+
+- **侦察纠正**：进度文档原称 watchlist_panel.py"仅理论回退"过时——11 个活跃 handler，
+  但 `run_watchlist` 对 10 子命令全返回 `Some`（含 native_tdx 3 子命令），Python 桥接是纯死代码。
+- **对拍**：生产真实数据格式隔离目录，Python vs Rust 12/12 OK（2 项 Rust 超集跳过：
+  sec_type W267 增强、board 子命令 Python 不支持）。修正 `parse_incoming` 真实缺陷：
+  导入 JSON 时保留输入 `added_at`/`board`/`held`/`source_file`（对齐 Python `_normalize_item`）。
+- **改动**：`run_watchlist_script` 去 Python 子进程回退改纯原生；删 `AppState.watchlist_script`
+  + `venv_python` 死字段；`git rm scripts/watchlist_panel.py`；restart env 删
+  `MYSTERY_WATCHLIST_SCRIPT`；新增 `--watchlist-native` 诊断 CLI。
+- **验证**：cargo check 通过；server 55 passed；O3 release 重启 PID 574700，watchlist
+  overview/export/items/sync-boards(dry-run) 全绿，相邻 API 无回归。详见
+  `docs/W508_watchlist全链路原生化_scripts全空_自测交付.md`。
+
+### W507 修复终止历史台账任务 HTTP 400
 
 - **问题**：台账 `w499t001`（W499 验证写入、status=running、job_id=NULL）点"终止"返回 400，且因
   `status='running'` 无法删除，成为卡死记录。

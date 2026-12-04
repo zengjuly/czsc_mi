@@ -1,11 +1,13 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W506（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 版本：W508（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
 > 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施）。
+> W508 新增：下线最后一块 Python 桥接 `watchlist_panel.py`（11 活跃 handler 但 10 子命令已全原生），
+> 删 `venv_python`/`watchlist_script` 死字段 + restart env，**`scripts/` 无 .py 业务脚本，全栈纯 Rust**。
 > W506 新增：去除**最后一块活跃业务桥接** `market_detail_panel.py`——新增 `mystery-core::accumulation`
 > （裸K线吸筹）+ `mystery-server::native_market_detail`（指数/板块研判编排），handler 切原生；
-> 金标 4 指数+3 板块全字段 diff=0。**至此业务桥接全部下线，`scripts/` 仅剩 watchlist_panel.py
-> （外部数据源理论回退，native_tdx 已覆盖）**。
+> 金标 4 指数+3 板块全字段 diff=0。**至此业务桥接全部下线**；W508 续将 watchlist 桥接也下线，
+> `scripts/` 现无 .py 业务脚本。
 > W505：下线 6 个已原生化的死桥接脚本（config/watch_rules/comment/stock_detail/
 > report_context/analyze_live）+ 4 Rust 死函数 + 6 AppState 死字段，零功能变化。
 > W504 新增：实时兜底三项精修——行业源（概念板块→`is_primary=1` 一级行业 + score/up）、
@@ -277,5 +279,6 @@ sequenceDiagram
 | sector_scan_panel.py 整体 | ✅ W502 已下线 | 删脚本本体 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
 | analyze_live 实时兜底 | ✅ W503/W504 已原生化 | 去 `analyze_live_panel.py` 子进程，全量日K现算 + accum + sector enrich + 三项精修（对拍 234→8） |
 | market_detail 指数/板块研判 | ✅ W506 已原生化 | 去最后一块活跃桥接 `market_detail_panel.py`，裸K线吸筹 + 研判编排（年线/MA/形态/强度分/Pearson相关股），7 例金标 diff=0 |
-| Python 业务桥接总数 | ✅ 100% 全部下线 | `scripts/` 仅剩 watchlist_panel.py 外部数据源理论回退（native_tdx 已覆盖） |
+| watchlist 自选股管理桥接 | ✅ W508 已原生化 | 11 活跃 handler 但 10 子命令已全原生（native_watchlist + native_tdx），Python 桥接为死代码，对拍 12/12 OK；删脚本 + 2 AppState 死字段 |
+| Python 业务桥接总数 | ✅ 100% 全部下线 | W508 后 `scripts/` 无 .py 业务脚本（仅 __pycache__ 非 git + _verify 对拍工具），**全栈纯 Rust** |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

@@ -34,7 +34,6 @@ export MYSTERY_VENV_PYTHON=/home/ubuntu/stock/venv/bin/python
 export MYSTERY_DB_PATH=/home/ubuntu/stock/data/db/mystery_cache.db
 export MYSTERY_REPO_DIR=/home/ubuntu/stock/czsc_mi
 export MYSTERY_CONFIG_SCRIPT=/home/ubuntu/czsc_rust_dev/rust/scripts/config_panel.py
-export MYSTERY_WATCHLIST_SCRIPT=/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py
 export MYSTERY_WATCHLIST=/home/ubuntu/stock/czsc_mi/data/watchlist.json
 export MYSTERY_LOG_DIR=/home/ubuntu/.local/state/czsc-mi
 

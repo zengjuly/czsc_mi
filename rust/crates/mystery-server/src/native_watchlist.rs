@@ -505,9 +505,20 @@ fn parse_incoming(text: &str, fmt: &str) -> Vec<Value> {
         seen.insert(sym.clone());
         let src = d.get("source").and_then(|x|x.as_str()).unwrap_or("manual");
         let src = if SOURCES.contains(&src) {src} else {"manual"};
+        // W508：对齐 Python import_watchlist 的 normalize 口径——
+        // added_at 输入有值则保留（str(...))，无值才用 today()；
+        // board 仅当输入为数组时保留，否则 []；held/source_file 从输入保留。
+        let added_at = match d.get("added_at") {
+            Some(Value::String(s)) if !s.is_empty() => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => today(),
+        };
+        let board = d.get("board").filter(|x| x.is_array()).cloned().unwrap_or_else(|| json!([]));
+        let held = d.get("held").and_then(|x| x.as_bool()).unwrap_or(false);
+        let source_file = d.get("source_file").and_then(|x| x.as_str()).unwrap_or("");
         out.push(json!({"symbol":sym,"name":d.get("name").and_then(|x|x.as_str()).unwrap_or(""),
-            "source":src,"source_file":"","board":[],"added_at":today(),
-            "held":false,"priority":norm_priority(d.get("priority").unwrap_or(&json!(9)))}));
+            "source":src,"source_file":source_file,"board":board,"added_at":added_at,
+            "held":held,"priority":norm_priority(d.get("priority").unwrap_or(&json!(9)))}));
     }
     out
 }

@@ -699,8 +699,19 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W507）
+## 十三、全栈 Rust 重构（W195–W508）
 
+> **W508（2026-12-04）· watchlist 全链路原生化，`scripts/` 全空（全栈纯 Rust 里程碑）**：
+> 侦察纠正进度文档"watchlist_panel.py 仅理论回退"过时描述——11 个活跃 handler 调用，但
+> `native_watchlist::run_watchlist` 对 10 子命令已 100% 返回 `Some`（含 native_tdx 3 子命令），
+> Python 桥接为纯死代码。隔离数据对拍 12/12 OK（2 项 Rust 超集跳过：sec_type W267 增强、
+> board 子命令 Python 不支持），过程中修正 `parse_incoming` 导入 JSON 时 `added_at`/`board`/
+> `held`/`source_file` 保留口径偏差。删脚本 + `venv_python`/`watchlist_script` 死字段 +
+> restart env，新增 `--watchlist-native` 诊断 CLI。O3 release 重启 PID 574700，HTTP
+> watchlist 链路与相邻 API 全绿。**至此 Python 业务桥接 100% 全部下线，`scripts/` 无 .py
+> 业务脚本——前端/后端/CLI/数据层/扫描内核/研判/自选股全栈纯 Rust**。详见
+> `docs/W508_watchlist全链路原生化_scripts全空_自测交付.md`。
+>
 > **W507（2026-12-04）· 修复终止历史台账任务 HTTP 400**：台账中 W499 验证写入的
 > `w499t001`（status=running、job_id=NULL）点"终止"/"删除"均返回 400——根因是
 > `valid_task_id` 严格限定 8 位 hex（对齐 Python `_TASK_ID_RE`），与前端对所有台账行

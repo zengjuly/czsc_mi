@@ -49,16 +49,12 @@ struct AppState {
     write_enabled: bool,
     /// 扫描 CLI 路径（默认生产 venv 的 czsc-mi）。
     cli_path: String,
-    /// W217：生产 venv 的 python（用于复用原版 CzscAdapter 生成缠论交互图 HTML）。
-    venv_python: String,
     /// 生产库路径（注入后台 CLI）。
     db_path: String,
     /// 后台扫描日志目录。
     log_dir: PathBuf,
     /// 原版 Python 项目根目录（缠论图脚本 + flag override 用）。
     repo_dir: PathBuf,
-    /// watchlist_panel 桥接脚本路径（自选股外部数据源子命令回退）。
-    watchlist_script: PathBuf,
 }
 
 impl AppState {
@@ -127,6 +123,19 @@ async fn main() {
         return;
     }
 
+    // W508：自选股原生子命令诊断 CLI（对拍/排障用，不启 HTTP server）。
+    // 用法：mystery-server --watchlist-native <subcommand> [args...]
+    // 输出与 Python 桥接同构的单行 JSON；环境变量隔离数据目录。
+    if args.len() >= 2 && args[1] == "--watchlist-native" {
+        let sub: Vec<&str> = args[2..].iter().map(|s| s.as_str()).collect();
+        match native_watchlist::run_watchlist(&sub) {
+            Ok(Some(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
+            Ok(None) => { eprintln!("[watchlist-native] 子命令回退Python（不应发生）"); std::process::exit(2); }
+            Err(e) => { eprintln!("[watchlist-native] {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+
     let port: u16 = std::env::var("MYSTERY_RUST_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -138,34 +147,22 @@ async fn main() {
         .map(|v| v == "1").unwrap_or(false);
     let cli_path = std::env::var("MYSTERY_CLI_PATH")
         .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/czsc-mi".to_string());
-    // W217：venv python 默认与 CLI 同目录；可用 MYSTERY_VENV_PYTHON 覆盖。
-    let venv_python = std::env::var("MYSTERY_VENV_PYTHON")
-        .unwrap_or_else(|_| {
-            PathBuf::from(&cli_path).parent()
-                .map(|p| p.join("python").to_string_lossy().to_string())
-                .unwrap_or_else(|| "/home/ubuntu/stock/venv/bin/python".to_string())
-        });
     let db_path = std::env::var("MYSTERY_DB_PATH")
         .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
     let log_dir = PathBuf::from(std::env::var("MYSTERY_LOG_DIR")
         .unwrap_or_else(|_| format!("{}/.local/state/czsc-mi", std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into()))));
-    // 原版项目根（活跃桥接 market_detail import mystery 用；可 env 覆盖）。
+    // 原版项目根（缠论图脚本 + flag override 用；可 env 覆盖）。
     let repo_dir = PathBuf::from(std::env::var("MYSTERY_REPO_DIR")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi".to_string()));
-    // watchlist_panel 桥接脚本（自选股外部数据源子命令回退）。
-    let watchlist_script = PathBuf::from(std::env::var("MYSTERY_WATCHLIST_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
         sql: SqlClient::from_env(),
         write_enabled,
         cli_path,
-        venv_python,
         db_path,
         log_dir,
         repo_dir,
-        watchlist_script,
     };
 
     let api = Router::new()
@@ -2123,49 +2120,26 @@ async fn config_reset_handler(
 }
 
 // ===========================================================================
-// W219：自选股管理（导入/导出/板块同步/持仓/增删）—— 对齐原版网页 stock.py
-// 写入口 + W204 CLI 基线 watchlist 子命令。桥接脚本 scripts/watchlist_panel.py
-// 复用原版 mystery.services.watchlist 函数，口径零偏差；Rust 只做白名单分发、
-// write_guard 保护、备份目录注入。写操作前由脚本自动备份 watchlist.json。
+// W219/W508：自选股管理（导入/导出/板块同步/持仓/增删）—— 对齐原版网页 stock.py
+// 全链路 Rust 原生：native_watchlist（JSON CRUD）+ native_tdx（.blk 子命令）；
+// write_guard 保护、写前自动备份 watchlist.json。原 Python 桥接已下线。
 // ===========================================================================
 
-/// 调用 watchlist_panel.py 桥接脚本，返回其 stdout 的 JSON Value。
-/// cwd = 原版项目根（import mystery 可用）；HOME=/tmp 绕开 czsc 缓存权限。
-fn run_watchlist_script(st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
-    // W233：核心 JSON CRUD 走 Rust 原生（口径对齐原版 watchlist.py）；
-    // 外部数据源依赖的子命令（sync-boards/import-tdx/refresh-board-names）回退原版桥接。
+/// W508：自选股管理全链路原生化——去掉 Python 桥接回退。
+/// 全部 10 个子命令由 native_watchlist（含 native_tdx）直接处理，无子进程。
+/// 保留函数名与签名以最小化 11 个 handler 调用点改动；`_st` 仅占位。
+fn run_watchlist_script(_st: &AppState, args: &[&str]) -> Result<Value, StatusCode> {
     match native_watchlist::run_watchlist(args) {
-        Ok(Some(v)) => return Ok(v),
-        Ok(None) => { /* 回退桥接 */ }
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => {
+            eprintln!("[wl-native] 子命令无原生实现 args={:?}", args);
+            Err(StatusCode::BAD_REQUEST)
+        }
         Err(e) => {
             eprintln!("[wl-native] {} args={:?}", e, args);
-            return Err(StatusCode::BAD_REQUEST);
+            Err(StatusCode::BAD_REQUEST)
         }
     }
-    use std::process::Command;
-    let out = Command::new(&st.venv_python)
-        .arg(&st.watchlist_script)
-        .args(args)
-        .current_dir(&st.repo_dir)
-        .env("HOME", "/tmp")
-        .env("MYSTERY_DB_PATH", &st.db_path)
-        .output()
-        .map_err(|e| { eprintln!("[wl-script spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    if out.status.success() {
-        // 正常退出码=0：解析 JSON 原样返回。
-        let raw = String::from_utf8_lossy(&out.stdout);
-        return serde_json::from_str(raw.trim())
-            .map_err(|e| { eprintln!("[wl-script json] {} raw={}", e, &raw[..raw.len().min(300)]); StatusCode::INTERNAL_SERVER_ERROR });
-    }
-    // 非零退出：业务失败（脚本已输出 {"ok":false,error:...}）优先透传 400。
-    let raw = String::from_utf8_lossy(&out.stdout);
-    if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
-        if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
-            return Ok(v);
-        }
-    }
-    eprintln!("[wl-script exit] {}", String::from_utf8_lossy(&out.stderr).trim());
-    Err(StatusCode::BAD_GATEWAY)
 }
 
 fn wl_backup_dir(st: &AppState) -> String {
