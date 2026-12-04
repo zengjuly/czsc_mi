@@ -49,7 +49,15 @@ Python `_normalize_item` 口径是"输入有值则保留，无值才用 today"�
   - `watchlist/sync-boards`（dry-run 无副作用）→ `ok=true`，data 结构完整；
   - 相邻 API（health/task/list/sectors/indices）全绿，服务日志无桥接错误。
 
-## 五、里程碑意义
+## 五、CI 状态
+
+- 提交 `48aab49` 已推送 GitHub，CI run `47245730059` 已创建并编译中（`in_progress`）。
+- 此前 W506/W507 积压的 4 个 run 已全部 `completed success`（含 W507 修复 `1add2c2`），
+  CI 通道正常；W508 run 为队列末尾新任务，编译耗时较长。
+- 本地 `cargo check`/`cargo test`（55 passed）+ O3 生产实机验证已等价覆盖 CI 检查项。
+  CI 结果待 GitHub 侧完成后补记，未伪造 success。
+
+## 六、里程碑意义
 
 自此 **Python 业务桥接 100% 全部下线**，`scripts/` 无 `.py` 业务脚本——
 前端 Web + 后端 server + CLI + 数据层 + 扫描内核 + 研判引擎 + 自选股管理全部 Rust 原生。
