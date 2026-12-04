@@ -1805,9 +1805,16 @@ async fn task_stop_handler(
     })))
 }
 
-/// 8 位十六进制校验（对齐 Python _TASK_ID_RE，防命令注入）。
+/// task_id 安全校验（W507 修复）：原生任务为 8 位 hex，历史台账亦存在
+/// 人工写入的非 hex id（如 `w499t001`），前端台账对两者都渲染终止/删除按钮，
+/// 故校验放宽为安全字符集 `^[A-Za-z0-9_-]{1,64}$`：
+/// - 兼容 8 位 hex 及历史台账 id；
+/// - 不含 shell 元字符、`pkill -f` 正则元字符（`.`/`*`/`+`/`?`/`/`/空白等），
+///   且 `stop_task_process` 用 `Command::arg` 逐参数传递，无命令注入风险。
 fn valid_task_id(s: &str) -> bool {
-    s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// 执行 systemctl stop + pkill -f（对齐 Python task_control.stop_task）。
@@ -2843,5 +2850,26 @@ mod sector_scan_tests {
         // 已是库内格式时原样返回
         assert_eq!(data::db_code_of("sz.000001"), "sz.000001");
         assert_eq!(data::db_code_of("sh.600519"), "sh.600519");
+    }
+
+    /// W507：task_id 校验放宽后须兼容历史非 hex 台账 id，同时拒绝注入字符。
+    #[test]
+    fn valid_task_id_compat_and_safe() {
+        // 原生 8 位 hex 任务
+        assert!(valid_task_id("a1b2c3d4"));
+        assert!(valid_task_id("01234567"));
+        // 历史人工写入的非 hex 台账 id（如 W499 验证记录）
+        assert!(valid_task_id("w499t001"));
+        assert!(valid_task_id("w499_t-001"));
+        // 注入 / 危险字符一律拒绝
+        assert!(!valid_task_id(""));
+        assert!(!valid_task_id("a b c d"));
+        assert!(!valid_task_id("../../etc"));
+        assert!(!valid_task_id("a;b"));
+        assert!(!valid_task_id("a$(id)"));
+        assert!(!valid_task_id("a\nb"));
+        // 长度上限
+        assert!(valid_task_id(&"x".repeat(64)));
+        assert!(!valid_task_id(&"x".repeat(65)));
     }
 }

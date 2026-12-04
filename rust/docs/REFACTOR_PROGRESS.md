@@ -1,6 +1,10 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W506（market_detail 指数/板块研判原生化）
+> 更新时间：2026-12-04　当前工作树：W507（修复终止历史台账任务 HTTP 400）
+> 最新工作：W507 修复 `/api/task/stop`、`/api/task/delete` 的 `valid_task_id` 校验——原仅接受
+> 8 位 hex，导致历史台账 id `w499t001`（W499 人工写入、status=running）点终止返回 400 且无法删除。
+> 放宽为安全字符集 `^[A-Za-z0-9_-]{1,64}$`（无 shell/pkill 正则元字符，Command::arg 传参），
+> 加契约测试；O3 实测终止 w499t001 → interrupted、注入样本仍 400、相邻 API 无回归。
 > 最新工作：W506 去除**最后一块活跃业务桥接** `market_detail_panel.py`——新增
 > `mystery-core::accumulation`（裸K线吸筹）+ `mystery-server::native_market_detail`（指数/板块
 > 研判编排），handler 切原生；金标 4 指数+3 板块全字段 diff=0（板块周K短周口径修复后归零）。
@@ -43,9 +47,22 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507）
 
-### W506 market_detail 指数/板块研判原生化（最新）
+### W507 修复终止历史台账任务 HTTP 400（最新）
+
+- **问题**：台账 `w499t001`（W499 验证写入、status=running、job_id=NULL）点"终止"返回 400，且因
+  `status='running'` 无法删除，成为卡死记录。
+- **根因**：`valid_task_id` 严格限定 8 位 hex（对齐 Python `_TASK_ID_RE`），前端却对所有台账行
+  无条件渲染终止/删除按钮，人工写入的非 hex id 被拒。
+- **修复**：`valid_task_id` 放宽为安全字符集 `^[A-Za-z0-9_-]{1,64}$`——兼容历史 id + 8 位 hex，
+  不含 shell/pkill 正则元字符，`Command::arg` 逐参传递无注入面；新增契约测试（含注入样本拒绝）。
+- **验证**：cargo check 通过；server 55 passed（W506 为 54）；O3 release 重启 PID 568721，
+  HTTP 实测 stop `w499t001` → `ok=true/ledger_marked=1/status=interrupted`，delete 探针
+  `w507probe` → `deleted=0`，注入样本 400，task/list/sectors 无回归。详见
+  `docs/W507_task_id校验修复_终止历史台账.md`。
+
+### W506 market_detail 指数/板块研判原生化
 
 - **背景**：W505 确认 `market_detail_panel.py`（指数 `analyze_index` + 板块 `analyze_sector`）是
   最后一块活跃业务桥接。Rust 缺「裸K线吸筹」（已有 `native_accum` 是基于个股 payload 的 result 推导，

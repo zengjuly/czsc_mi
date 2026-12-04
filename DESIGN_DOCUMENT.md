@@ -699,8 +699,15 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 > 说明：本章为**会话产物全量索引**，收录 `/workspace` 下全部 174 份 czsc_mi 相关交付文档（含 170 份 Markdown、1 份 HTML 预览、2 份 Excel 样例、1 份数据基准）。每份给出核心结论与章节结构，完整正文见同名产物文件。
 
 
-## 十三、全栈 Rust 重构（W195–W506）
+## 十三、全栈 Rust 重构（W195–W507）
 
+> **W507（2026-12-04）· 修复终止历史台账任务 HTTP 400**：台账中 W499 验证写入的
+> `w499t001`（status=running、job_id=NULL）点"终止"/"删除"均返回 400——根因是
+> `valid_task_id` 严格限定 8 位 hex（对齐 Python `_TASK_ID_RE`），与前端对所有台账行
+> 渲染操作按钮的契约不一致。放宽为安全白名单 `^[A-Za-z0-9_-]{1,64}$`（兼容历史 id，
+> 无 shell/pkill 正则元字符，`Command::arg` 传参无注入面），加契约测试；O3 实测终止成功
+> （status→interrupted）、注入样本仍 400。详见 `docs/W507_task_id校验修复_终止历史台账.md`。
+>
 > **W506（2026-12-04）· market_detail 指数/板块研判原生化（最后一块活跃业务桥接下线）**：
 > - 背景：W505 确认 `market_detail_panel.py`（指数 `analyze_index` + 板块 `analyze_sector`）是最后一块
 >   活跃业务桥接。Rust 已有形态/强度分/年线能力，但缺「裸K线吸筹」（已有 `native_accum` 是基于个股
