@@ -479,6 +479,16 @@
 4. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
    可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 
+## 四·补 W517-520 · 扫描报告四区块空值修复（2026-12-04）
+
+用户反馈 job36 报告 250/3浪/指数研判/行业板块 全空。根因：W516 切 Rust 后扫描未调策略模块、sector 无代码、缺明细区。
+- W517：`native_bg_scan::attach_strategies` 读全量日K调 `wave3`/`yearline_wave` → payload（对拍 Python 逐字段零差异）
+- W518：行业名称反查 `sector_kline` 的 `ths_` 代码
+- W519：吸筹结论改完整 `accumulation.conclusion`（去重复前缀）
+- W520：行业板块 sheet 对齐 Python 14 列 + 强相关个股明细区（修复 Web related=0）
+- 验证：job38 三浪/250 空0/255、行业板块273行（含240明细）、Web related 240行、69 tests passed
+- 文档：`docs/W517_扫描报告空字段修复_自测交付.md`
+
 ## 五、铁律清单（贯穿全程）
 
 1. 指数和板块代码不通用；板块/指数信息优先网络获取，tdx_local 兜底；行情走 tdx_api。

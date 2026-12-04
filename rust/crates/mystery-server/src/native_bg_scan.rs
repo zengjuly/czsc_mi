@@ -159,7 +159,9 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
         let payload = full_snapshot(sql, symbol)
             .or_else(|| live_full_payload(sql, symbol));
         match payload {
-            Some(p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
+            Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
+                // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
+                attach_strategies(sql, &mut p);
                 rows.push(p);
             }
             _ => { failed += 1; }
@@ -195,7 +197,9 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
         let payload = full_snapshot(sql, symbol)
             .or_else(|| live_full_payload(sql, symbol));
         match payload {
-            Some(p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
+            Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
+                // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
+                attach_strategies(sql, &mut p);
                 rows.push(p);
             }
             _ => { failed += 1; }
@@ -257,5 +261,87 @@ mod tests {
             && matches!("market", "watchlist" | "market");
         assert!(valid);
         assert!(!matches!("sector:xx", "watchlist" | "market"));
+    }
+}
+
+// ============================================================================
+// W517：扫描时原生附加三浪 / 250 日线战法策略字段。
+// 对齐 Python streaming_scan._wave3_one / _yearline_one：只读本地日 K，
+// 调 mystery_core 的 wave3 / yearline_wave 纯规则引擎，结果 compact 后
+// 挂到 payload["wave3"] / payload["yearline_wave"]，供报告/详情展示。
+// 失败降级为空对象（旧任务口径显示 '-'），绝不中断扫描主流程。
+// ============================================================================
+
+/// 从本地全量日 K（stock_kline_data）读裸 bars，供策略评估。
+/// 返回 Vec<Value>，每项 {dt,open,high,low,close,volume,amount}。
+fn strategy_bars(sql: &SqlClient, symbol: &str) -> Vec<Value> {
+    let dbc = crate::data::db_code_of(symbol);
+    let rs = match sql.exec_blocking(
+        "SELECT date, open, high, low, close, volume, amount \
+         FROM stock_kline_data WHERE code=? AND period='daily' ORDER BY date ASC",
+        vec![json!(dbc)],
+    ) {
+        Ok(v) => v,
+        Err(_) => return vec![],
+    };
+    let mut out = Vec::with_capacity(rs.rows.len());
+    for r in &rs.rows {
+        let c = rs.f64_at(r, "close").unwrap_or(0.0);
+        if !c.is_finite() || c <= 0.0 { continue; }
+        out.push(json!({
+            "dt": rs.str_at(r, "date").unwrap_or_default().chars().take(10).collect::<String>(),
+            "open": rs.f64_at(r, "open").unwrap_or(0.0),
+            "high": rs.f64_at(r, "high").unwrap_or(0.0),
+            "low": rs.f64_at(r, "low").unwrap_or(0.0),
+            "close": c,
+            "volume": rs.f64_at(r, "volume").unwrap_or(0.0),
+            "amount": rs.f64_at(r, "amount").unwrap_or(0.0),
+        }));
+    }
+    out
+}
+
+/// 对单只票的 payload 附加三浪/250 字段（幂等）。
+/// 已有字段（历史 Python 快照）则保留，不覆盖、不重算。
+fn attach_strategies(sql: &SqlClient, payload: &mut Value) {
+    if !payload.is_object() { return; }
+    let symbol = payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if symbol.is_empty() { return; }
+    let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+    let has_w3 = payload.get("wave3").map(|v| v.is_object()).unwrap_or(false);
+    let has_yl = payload.get("yearline_wave").map(|v| v.is_object()).unwrap_or(false);
+    if has_w3 && has_yl { return; }
+
+    // 只读一次日K，三浪/250 共用（避免重复查库）。
+    let bars = strategy_bars(sql, &symbol);
+    if !has_w3 {
+        let w3 = if bars.len() < 60 {
+            json!({"verdict": "回避", "reason": "无日K数据", "data_ok": false})
+        } else {
+            let equity = std::env::var("MYSTERY_WAVE3_EQUITY")
+                .ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(1_000_000.0);
+            let risk = std::env::var("MYSTERY_WAVE3_RISK_PCT")
+                .ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.01);
+            let strict = std::env::var("MYSTERY_SCAN_WAVE3_STRICT")
+                .map(|s| matches!(s.trim(), "1" | "true" | "True" | "yes")).unwrap_or(false);
+            let rows = vec![json!({"symbol": symbol, "name": name, "daily": bars})];
+            let res = mystery_core::wave3::evaluate_portfolio_from_rows(
+                &rows, equity, risk, strict, &json!({}));
+            res.get("compacts").and_then(|m| m.get(&symbol)).cloned()
+                .or_else(|| res.get("results").and_then(|v| v.as_array())
+                    .and_then(|a| a.first()).map(|a| mystery_core::wave3::compact(a)))
+                .unwrap_or_else(|| json!({"verdict": "回避", "reason": "评估失败", "data_ok": false}))
+        };
+        if let Some(o) = payload.as_object_mut() { o.insert("wave3".into(), w3); }
+    }
+    if !has_yl {
+        let yl = if bars.is_empty() {
+            json!({"verdict": "回避", "reason": "无日K数据", "data_ok": false})
+        } else {
+            let a = mystery_core::yearline_wave::evaluate(&json!({"bars": bars}), None, None);
+            mystery_core::yearline_wave::compact(&a)
+        };
+        if let Some(o) = payload.as_object_mut() { o.insert("yearline_wave".into(), yl); }
     }
 }

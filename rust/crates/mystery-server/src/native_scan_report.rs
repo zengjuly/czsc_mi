@@ -163,6 +163,11 @@ fn index_rows(sql: &SqlClient) -> Vec<Vec<Value>> {
             Some(true) => "多头排列", Some(false) => "非多头", None => "未知",
         };
         let acc = d.get("accumulation_level").and_then(|v| v.as_str()).unwrap_or("—");
+        // W519：吸筹结论列用完整 conclusion（对齐 Python 日报 accum_label：conclusion）。
+        // conclusion 已自带 level 前缀（如"疑似吸筹：..."），直接用，避免重复。
+        let acc_detail = d.get("accumulation").and_then(|a| a.get("conclusion"))
+            .and_then(|v| v.as_str()).filter(|x| !x.is_empty())
+            .unwrap_or(acc).to_string();
         out.push(vec![
             json!(name), json!(code),
             d.get("close").cloned().unwrap_or(Value::Null),
@@ -171,13 +176,15 @@ fn index_rows(sql: &SqlClient) -> Vec<Vec<Value>> {
             json!(year), json!(ma),
             d.get("candle_daily").cloned().unwrap_or(json!("—")),
             d.get("candle_weekly").cloned().unwrap_or(json!("—")),
-            json!(acc), json!(acc),
+            json!(acc), json!(acc_detail),
         ]);
     }
     out
 }
 
-/// 行业板块 sheet：从扫描结果中出现的板块名去重，逐个原生研判（W506）。
+/// 行业板块 sheet：对齐 Python _fill_sector_sheet——
+/// 第1行 14 列板块研判 + 空行 + 明细区表头(8列) + 强相关个股明细行。
+/// W520：补齐明细区，修复 Web report-context 的 related 区块为空。
 fn sector_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
     let mut sectors: Vec<(String, String, usize)> = Vec::new(); // (name, code, hit_count)
     for r in rows {
@@ -190,34 +197,73 @@ fn sector_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
         else { sectors.push((name, code, 1)); }
     }
     sectors.sort_by(|a, b| b.2.cmp(&a.2));
-    sectors.truncate(30); // 与 analyze_focus_sectors 关注数量同量级
-    let mut out = Vec::new();
+    sectors.truncate(30);
+
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    let mut detail: Vec<Vec<Value>> = Vec::new(); // 强相关个股明细区
     for (name, code, hits) in sectors {
+        // W518：payload sector 无代码 → 按名称反查 ths_ 代码。
+        let code = if code.is_empty() {
+            sql.exec_blocking(
+                "SELECT sector_code FROM sector_kline WHERE sector_name=? \
+                 ORDER BY trade_date DESC LIMIT 1", vec![json!(name)])
+                .ok().and_then(|v| v.rows.first().and_then(|r| v.str_at(r, "sector_code")))
+                .filter(|c| !c.is_empty()).unwrap_or_default()
+        } else { code };
         let d = crate::native_market_detail::analyze_sector_native(sql, &code, &name, 8, 60);
-        let related = d.get("related").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let rel_txt: Vec<String> = related.iter().take(5).map(|x| {
-            let n = x.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let s = x.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
-            let corr = x.get("corr").and_then(|v| v.as_f64()).map(|c| format!("{:.2}", c)).unwrap_or_default();
-            format!("{}({}) ρ={}", n, s, corr)
-        }).collect();
-        let above = match d.get("above_year").and_then(|v| v.as_bool()) {
-            Some(true) => "站上年线", Some(false) => "跌破年线", None => "未知",
+
+        // ---- 板块研判行（14列，对齐 Python 表头）----
+        let above = d.get("above_year").and_then(|v| v.as_bool());
+        let dist = d.get("year_dist_pct").and_then(|v| v.as_f64());
+        let mut year = match above {
+            Some(true) => "站上年线".to_string(),
+            Some(false) => "跌破年线".to_string(),
+            None => "未知".to_string(),
         };
-        let strength = d.get("strength_score").and_then(|v| v.as_f64())
-            .map(|x| format!("{:.2}", x)).unwrap_or_else(|| "—".into());
+        if let Some(x) = dist { year.push_str(&format!("({:+.1}%)", x)); }
+        let ma = match d.get("ma_aligned").and_then(|v| v.as_bool()) {
+            Some(true) => "多头排列", Some(false) => "非多头", None => "未知",
+        };
+        let st = d.get("strength_score").cloned().unwrap_or(Value::Null);
+        let st_dir = if d.get("strength_up").and_then(|v| v.as_bool()).unwrap_or(false) { "偏强" } else { "偏弱" };
+        let acc_lv = d.get("accumulation_level").cloned().unwrap_or(json!("—"));
+        let related = d.get("related").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let n_rel = related.len();
         out.push(vec![
-            json!(name), json!(code), json!(hits),
+            json!(name), json!(code), d.get("date").cloned().unwrap_or(Value::Null),
             d.get("close").cloned().unwrap_or(Value::Null),
             d.get("chg_5d").cloned().unwrap_or(Value::Null),
             d.get("chg_20d").cloned().unwrap_or(Value::Null),
-            json!(above),
-            d.get("accumulation_level").cloned().unwrap_or(json!("—")),
-            json!(strength),
+            json!(year), json!(ma), st, json!(st_dir),
             d.get("candle_daily").cloned().unwrap_or(json!("—")),
-            json!(rel_txt.join("；")),
+            d.get("candle_weekly").cloned().unwrap_or(json!("—")),
+            acc_lv.clone(), json!(n_rel),
         ]);
+
+        // ---- 强相关个股明细（8列：板块/个股/代码/相关/本期/评分/建议/吸筹）----
+        // 第3列必须是股票代码（native_report::is_stock_code 识别 sh/sz/bj.X 或 X.SH/SZ/BJ）。
+        let analyzed_syms: std::collections::HashSet<String> = rows.iter()
+            .filter_map(|r| r.get("symbol").and_then(|v| v.as_str()).map(|x| x.to_string()))
+            .collect();
+        for r in related.iter() {
+            let rn = r.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let rs = r.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+            let corr = r.get("corr").cloned().unwrap_or(Value::Null);
+            let analyzed = if analyzed_syms.contains(rs) { "是" } else { "否" };
+            let score = r.get("score").cloned().unwrap_or(Value::Null);
+            let advice = r.get("advice").and_then(|v| v.as_str()).unwrap_or("—");
+            let r_acc = r.get("accumulation_level").and_then(|v| v.as_str()).unwrap_or("—");
+            detail.push(vec![
+                json!(name), json!(rn), json!(rs), corr, json!(analyzed),
+                score, json!(advice), json!(r_acc),
+            ]);
+        }
     }
+    // 拼接：板块区 + 空行 + 明细表头 + 明细区
+    out.push(vec![]);
+    out.push(vec![json!("板块"), json!("强相关个股"), json!("代码"), json!("相关系数"),
+                  json!("本期已分析"), json!("评分"), json!("操作建议"), json!("主力吸筹(W86)")]);
+    out.extend(detail);
     out
 }
 
@@ -341,8 +387,10 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
     {
         let ws = wb.add_worksheet();
         ws.set_name("行业板块").map_err(|e| format!("命名 sheet: {}", e))?;
-        let header = ["板块", "代码", "命中数", "最新收盘", "涨跌幅5日(%)", "涨跌幅20日(%)",
-            "年线位置", "主力吸筹", "强度分", "日K形态", "强相关个股"];
+        // W520：14列表头对齐 Python（板块研判区），明细区表头由 sector_rows 内追加。
+        let header = ["板块", "代码", "日期", "最新", "涨跌幅5日(%)", "涨跌幅20日(%)",
+            "年线位置", "MA排列", "板块强度分(0-25)", "强度方向",
+            "日K形态", "周K形态", "主力吸筹(W86)", "强相关个股数"];
         write_sheet(ws, &header, &sector_rows(sql, rows)).map_err(|e| format!("行业板块: {}", e))?;
     }
     {
