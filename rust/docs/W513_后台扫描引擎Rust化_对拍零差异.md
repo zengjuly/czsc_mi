@@ -49,3 +49,8 @@
 - **W516 切换生产入口**：`launch_scan` 去 Python CLI，改拉 `--bg-scan`；端到端 O3 验证后归档提交。
 
 > 说明：生产入口切换刻意放在报告 Rust 化之后，避免「扫描切 Rust 但报告仍依赖 Python --report」造成报告缺失的功能倒退。
+
+## 六、提交与 CI
+
+- 代码提交：`66ae181` feat(W513)，已推送 GitHub `main`。
+- CI run `47314907432`（sha `66ae181`）：**success**（build-and-test 全绿）。
