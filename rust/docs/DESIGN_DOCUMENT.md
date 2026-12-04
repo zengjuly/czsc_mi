@@ -2239,4 +2239,4 @@ W75 的限流参数原本只能靠 env 改；W76 把它搬进网页，并统一�
 - 核心：W514 新增 `native_scan_report`（4 sheet Excel + HTML + 换手QA + scan 飞书通知，复用 scan_table 66 列 / native_market_detail / resonance）；W516 把 `launch_scan` 从 `czsc-mi scan --report` 切到 `mystery-server --bg-scan`，`watchlist priority` 切到 `native_watchlist::set_priority_rust`。
 - 结构：一、切换前后对比 / 二、实现要点 / 三、自测（69 passed，release success） / 四、O3 实测（隔离 + 生产 Web API，engine=native-rust，进程实测非 Python） / 五、数据铁律 / 六、结论。
 - 边界：rebuild（数据维护）+ crontab 数据同步 + mifav-sync 按"不动数据"原则保留 Python（数据层非业务流程）。
-- 提交：sha `dd230b4`（CI 待回填）
+- 提交：sha `dd230b4`，CI run `47337798987` success；设计文档 `66d4d01`（[skip ci]）

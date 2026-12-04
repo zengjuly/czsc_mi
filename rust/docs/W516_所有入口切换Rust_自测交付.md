@@ -70,3 +70,9 @@
 
 ## 五、结论
 后台扫描这一核心业务流程已**完全脱离 Python**：从 API 入口 → 扫描内核 → 报告生成 → 飞书通知全链路 Rust 原生。生产实测确认 `engine: native-rust`，无 `czsc-mi` 进程残留。
+
+## 六、CI 回填
+- **GitHub Actions CI run #47337798987（sha=dd230b4）：success**（build-and-test 全绿）
+  - Test core ✓ / Build server (native, 含 rust_xlsxwriter 新依赖) ✓ / Build web (wasm32) ✓ / Package ✓ / Upload artifact ✓
+  - CI 链接：https://github.com/zengjuly/czsc_mi/actions/runs/47337798987
+- 提交链：`dd230b4`（功能）→ `66d4d01`（设计文档，[skip ci]）
