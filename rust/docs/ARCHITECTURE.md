@@ -1,11 +1,13 @@
 # czsc_mi Rust 重构后架构图
 
-> 版本：W505（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
-> 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施），并标注仍保留的少量 Python 桥接点。
-> W505 新增：下线 6 个已原生化的死桥接脚本（config/watch_rules/comment/stock_detail/
-> report_context/analyze_live）+ 4 Rust 死函数 + 6 AppState 死字段，零功能变化；
-> 全仓侦察修正"桥接清单"过时描述。**唯一活跃业务桥接 = market_detail（指数/板块研判）**，
-> watchlist 仅 3 外部数据源子命令理论回退（native_tdx 已覆盖）。
+> 版本：W506（2026-12-04）　目标：全量去 Python 桥接，功能对齐、自测通过、CI + O3 生产验证。
+> 本图描述**重构后**目标架构（Rust workspace 三 crate + 生产基础设施）。
+> W506 新增：去除**最后一块活跃业务桥接** `market_detail_panel.py`——新增 `mystery-core::accumulation`
+> （裸K线吸筹）+ `mystery-server::native_market_detail`（指数/板块研判编排），handler 切原生；
+> 金标 4 指数+3 板块全字段 diff=0。**至此业务桥接全部下线，`scripts/` 仅剩 watchlist_panel.py
+> （外部数据源理论回退，native_tdx 已覆盖）**。
+> W505：下线 6 个已原生化的死桥接脚本（config/watch_rules/comment/stock_detail/
+> report_context/analyze_live）+ 4 Rust 死函数 + 6 AppState 死字段，零功能变化。
 > W504 新增：实时兜底三项精修——行业源（概念板块→`is_primary=1` 一级行业 + score/up）、
 > financial（中文键→Python 小写键，修复前端展示空）、精度（turnover_20 round4 / macd.cross 空串），
 > 并补 chip 筹码趋势 + 换手率 NULL 口径；对拍 234→8（96.6%），快照/bg/top10 路径零变化。
@@ -29,7 +31,7 @@ flowchart TB
     subgraph RustWorkspace["Rust Workspace（本仓）"]
         WEB["mystery-web<br/>Leptos + WASM<br/>13 功能页 / 71 API 消费"]
         SRV["mystery-server<br/>Axum + Tokio<br/>71 REST API / 鉴权 / 定时 / 桥接"]
-        CORE["mystery-core<br/>纯计算内核（零 IO）<br/>17 模块"]
+        CORE["mystery-core<br/>纯计算内核（零 IO）<br/>18 模块"]
         WEB -->|HTTP JSON| SRV
         SRV -->|直接调用| CORE
     end
@@ -71,7 +73,7 @@ flowchart TB
     CI -.->|push main| SRV
 ```
 
-## 二、mystery-core 计算内核（16 模块）
+## 二、mystery-core 计算内核（18 模块）
 
 ```mermaid
 flowchart LR
@@ -104,6 +106,13 @@ flowchart LR
         AP --> DISP["display<br/>analyze_stage / analyze_breakout"]
         AP --> SEC["sector_strength<br/>板块强度"]
         AP --> WATCH["watch_eval<br/>观测条件"]
+    end
+
+    subgraph 指数/板块研判（W506）
+        BARS --> ACC["accumulation<br/>裸K线吸筹研判"]
+        SEC --> MKD["native_market_detail<br/>指数/板块研判编排（server 侧）"]
+        ACC --> MKD
+        CW --> MKD
     end
 
     AP ==>|"完整 AnalysisResult payload<br/>9 mystery 区 + 顶层字段"| OUT["输出 JSON"]
@@ -213,6 +222,35 @@ sequenceDiagram
     S-->>W: 结果表（含「所属板块」列）
 ```
 
+## 四·B、指数/板块研判原生化（W506）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant W as mystery-web
+    participant S as mystery-server
+    participant N as native_market_detail（Rust）
+    participant C as mystery-core（accumulation/candlestick/sector_strength）
+    participant DB as sql_server :18610
+
+    U->>W: 打开指数/板块详情
+    W->>S: GET /api/market/detail?kind=index\|sector&code=...
+    S->>N: spawn_blocking(market_detail(...))
+    alt kind=index
+        N->>DB: 指数日K全量（stock_kline_data, db_code 归一）
+    else kind=sector
+        N->>DB: 板块指数K线全量（sector_kline, ths_ 归一）
+        N->>DB: 成分股 + 个股K线 + 名称（Pearson topN）
+    end
+    N->>C: 裸K线吸筹 + 日/周K形态 + 板块强度分
+    C-->>N: acc / candle_daily / candle_weekly / strength
+    N-->>S: {ok, kind, code, data}（14/17 键，与 Python 金标 diff=0）
+    S-->>W: JSON → 研判面板（年线/MA/形态/吸筹/相关股）
+```
+
+> W506 去除了最后一块活跃 Python 业务桥接。板块周K `resample("W-FRI")` 保留短周（含 1/2 根），
+> 指数周K走 filtering，二者区分 `keep_short`；这是首轮 881101 周K形态 1 处差异的根因。
+
 ## 五、数据口径铁律（不可违背）
 
 1. **指数和板块代码不通用**：板块/指数信息优先网络获取，tdx_local 兜底；行情一律走 tdx_api。
@@ -237,5 +275,7 @@ sequenceDiagram
 | sector_scan_panel.py stocks/top10 桥接 | ✅ W498 已去除 | 原生快照编排 + 写库，与个股详情同源 |
 | sector_scan_panel.py bg 桥接 | ✅ W499 已去除 | `--bg-sector` 原生子进程 + 全市场完整快照 + 进度心跳 + 写库终态 |
 | sector_scan_panel.py 整体 | ✅ W502 已下线 | 删脚本本体 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
-| analyze_live 实时兜底 | ✅ W503 已原生化 | 去 `analyze_live_panel.py` 子进程，全量日K现算 + accum + sector enrich；核心字段对齐，行业源/financial 结构为已知边界 |
+| analyze_live 实时兜底 | ✅ W503/W504 已原生化 | 去 `analyze_live_panel.py` 子进程，全量日K现算 + accum + sector enrich + 三项精修（对拍 234→8） |
+| market_detail 指数/板块研判 | ✅ W506 已原生化 | 去最后一块活跃桥接 `market_detail_panel.py`，裸K线吸筹 + 研判编排（年线/MA/形态/强度分/Pearson相关股），7 例金标 diff=0 |
+| Python 业务桥接总数 | ✅ 100% 全部下线 | `scripts/` 仅剩 watchlist_panel.py 外部数据源理论回退（native_tdx 已覆盖） |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

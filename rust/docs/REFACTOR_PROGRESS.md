@@ -1,6 +1,11 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W505（下线已原生化死桥接）
+> 更新时间：2026-12-04　当前工作树：W506（market_detail 指数/板块研判原生化）
+> 最新工作：W506 去除**最后一块活跃业务桥接** `market_detail_panel.py`——新增
+> `mystery-core::accumulation`（裸K线吸筹）+ `mystery-server::native_market_detail`（指数/板块
+> 研判编排），handler 切原生；金标 4 指数+3 板块全字段 diff=0（板块周K短周口径修复后归零）。
+> **至此业务桥接全部下线，`scripts/` 仅剩 watchlist_panel.py（外部数据源理论回退）**。
+> 历史：W505 下线 6 个已原生化死脚本（config/watch_rules/comment/stock_detail/report_context/analyze_live）；
 > 最新工作：W505 全仓侦察确认 config/watch_rules/comment/stock_detail/report_context/analyze_live
 > **均已原生化但残留死代码**（进度文档原描述过时），下线 6 个死脚本 + 4 个 Rust 死函数 +
 > 6 个 AppState 死字段，零功能变化。真实剩余活跃桥接仅 market_detail（指数/板块研判）。
@@ -28,7 +33,8 @@
 | sector_scan_panel.py 脚本下线 | ✅ W502 | 删除脚本 + Rust 侧 `run_sector_scan_script` 死代码，板块扫描链路全量去 Python 桥接 |
 | analyze_live 实时兜底 | ✅ W503+W504 | 去 `analyze_live_panel.py` 桥接，原生 `live_payload_for_analyze` 全量日K现算；W504 精修行业源/financial/精度/chip/换手率口径，对拍 234→8（96.6%） |
 | 已原生化死桥接下线 | ✅ W505 | config/watch_rules/comment/stock_detail/report_context/analyze_live 六脚本 + 4 Rust 死函数 + 6 AppState 死字段全删；零功能变化 |
-| market_detail 指数/板块研判 | ⏳ 活跃桥接 | 唯一剩余活跃 Python 桥接（重计算含相关性矩阵），原生化列为后续候选 |
+| market_detail 指数/板块研判 | ✅ W506 | 去最后一块活跃桥接 `market_detail_panel.py`，原生裸K线吸筹 + 指数/板块研判编排（年线/MA/形态/强度分/Pearson相关股），4 指数+3 板块全字段 diff=0 |
+| Python 业务桥接 | ✅ 100% 全下线 | 业务桥接全部原生化；`scripts/` 仅剩 watchlist_panel.py 外部数据源理论回退（native_tdx 已覆盖） |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
@@ -37,9 +43,31 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506）
 
-### W505 下线已原生化死桥接（最新）
+### W506 market_detail 指数/板块研判原生化（最新）
+
+- **背景**：W505 确认 `market_detail_panel.py`（指数 `analyze_index` + 板块 `analyze_sector`）是
+  最后一块活跃业务桥接。Rust 缺「裸K线吸筹」（已有 `native_accum` 是基于个股 payload 的 result 推导，
+  两套不同入口）。
+- **实现**：
+  - 新增 `mystery-core::accumulation`：逐字复刻 Python `analyze_accumulation`（`_series` 独立正有限过滤、
+    区间相对位置/回撤、vol_trend 25 根口径、amp20、纯价格阶段推断、`_grade` 打分、年线降级、evidence/conclusion
+    逐字对齐、py_round 半进位偶）；3 契约测试。
+  - 新增 `mystery-server::native_market_detail`：`analyze_index_native`（指数日K全量→年线/MA/涨跌/日周K形态/
+    吸筹）、`analyze_sector_native`（板块K线→价格面+强度分+形态+吸筹+强相关个股 Pearson topN）。
+  - **关键口径**：板块周K `resample("W-FRI")` 保留任意根数周（含 1/2 根），指数周K过滤短周，二者区分
+    `keep_short`；形态周线日期按 W-FRI 周五日历日改写。
+  - handler 从 Python 子进程切 `spawn_blocking(native_market_detail::market_detail)`；加诊断 CLI；
+    删 AppState `market_detail_script`；`git rm scripts/market_detail_panel.py`。
+- **对拍**：O3 生产 venv 导出 4 指数 + 3 板块金标（`fixtures/w506_*.json`），Rust 诊断 CLI 递归 diff
+  （容差 1e-6）：**7/7 全字段 diff=0**（首轮板块 881101 周K 1 处差异，修复短周口径后归零）。
+- **验证**：`cargo check -p mystery-server` 通过；core --lib 35 passed（含 3 新测试）、
+  server bin 54 passed；O3 release 编译 + 干净重启（PID 564765，health 200）；HTTP index/sector 两链路
+  实机字段与金标一致，相邻 API（sectors/strength/indices）无回归。
+- 交付文档：`docs/W506_market_detail指数板块研判原生化_自测交付.md`。
+
+### W505 下线已原生化死桥接
 
 - **背景**：进度文档原写"watchlist/watch_rules/comment/config 仍为桥接"。本批全仓逐函数侦察后
   发现该描述**过时**：config 走 `native_config`、watch_rules/comment 走 `native_data::run_*`、
@@ -274,6 +302,11 @@
 
 ## 三、测试状态
 
+- **W506 market_detail 原生化**：`cargo check -p mystery-server --locked` 通过；
+  `cargo test -p mystery-core --lib` **35 passed / 0 failed**（含 3 吸筹契约测试）；
+  `cargo test -p mystery-server --bin mystery-server` **54 passed / 0 failed**；
+  金标对拍 7 例（4 指数+3 板块）全字段 **diff=0**；O3 release 编译 + 干净重启（PID 564765，
+  health 200），HTTP index/sector 两链路实机一致，相邻 API 无回归。
 - **W505 死桥接下线**：6 字段/4 函数全仓残留引用 0；`cargo check --workspace --locked` 通过
   （仅 mystery-web 历史 unused warning，无新增 error）；`cargo test -p mystery-core` 18 测试二进制全 ok；
   `cargo test -p mystery-server` 54 passed；零功能变化（活跃 handler 未动）。**GitHub Actions CI run #47233848457（sha=458385a）：success**（build-and-test 全绿，约 11m30s）。
@@ -306,15 +339,13 @@
 
 ## 四、下一批计划
 
-1. **market_detail 指数/板块研判原生化（唯一活跃业务桥接）**：W505 侦察确认 config/watch_rules/
-   comment/stock_detail/report_context/analyze_live 均已原生化并下线，仅剩 `market_detail_panel.py`
-   （`analyze_index` 170 行纯价格 + `analyze_sector` 板块研判含吸筹/相关性矩阵）仍为活跃桥接。
-   指数研判可复用 Rust 已有形态/吸筹/年线能力先行原生化；板块研判较重，需评估复刻成本。
+1. **六处 DESIGN_DOCUMENT.md 同步 + CI**：主设计文档补 W506 条目，六处副本待同步校验。
+   - 注：W498~W505 已 push 至 GitHub origin/main（CI #65/#66/#67/#47227056201/#47233848457 success）；W506 本批提交。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
-3. **六处 DESIGN_DOCUMENT.md 同步 + CI**：主设计文档补 W504 条目，六处副本待同步校验。
-   - 注：W498~W503 已 push 至 GitHub origin/main（CI #65/#66/#67 success）；W504 本批提交。
+3. **watchlist_panel.py 理论回退清理**：`native_tdx` 已覆盖 3 外部数据源子命令，确认无生产调用后
+   可评估下线，实现 `scripts/` 全空（纯 Rust）。
 4. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
    可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 

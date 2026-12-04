@@ -32,6 +32,7 @@ mod native_report;
 mod native_accum;
 mod native_sector;
 mod native_scan;
+mod native_market_detail;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -54,12 +55,10 @@ struct AppState {
     db_path: String,
     /// 后台扫描日志目录。
     log_dir: PathBuf,
-    /// 原版 Python 项目根目录（活跃桥接 market_detail import mystery 用）。
+    /// 原版 Python 项目根目录（缠论图脚本 + flag override 用）。
     repo_dir: PathBuf,
     /// watchlist_panel 桥接脚本路径（自选股外部数据源子命令回退）。
     watchlist_script: PathBuf,
-    /// market_detail_panel 桥接脚本路径（指数/板块研判详情，活跃桥接）。
-    market_detail_script: PathBuf,
 }
 
 impl AppState {
@@ -112,6 +111,22 @@ async fn main() {
         return;
     }
 
+    // W506：指数/板块研判原生现算诊断 CLI（对拍/排障用，不启 HTTP server）。
+    // 用法：mystery-server --market-detail-native <index|sector> <code> [name]
+    if args.len() >= 4 && args[1] == "--market-detail-native" {
+        let kind = args[2].trim().to_string();
+        let code = args[3].trim().to_string();
+        let name = args.get(4).map(|s| s.trim().to_string()).unwrap_or_default();
+        if !matches!(kind.as_str(), "index" | "sector") {
+            eprintln!("[market-detail-native] kind 须为 index|sector"); std::process::exit(1);
+        }
+        let sql = crate::data::SqlClient::from_env();
+        println!("{}", serde_json::to_string(
+            &native_market_detail::market_detail(&sql, &kind, &code, &name)
+        ).unwrap_or_else(|_| "{}".into()));
+        return;
+    }
+
     let port: u16 = std::env::var("MYSTERY_RUST_PORT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -140,9 +155,6 @@ async fn main() {
     // watchlist_panel 桥接脚本（自选股外部数据源子命令回退）。
     let watchlist_script = PathBuf::from(std::env::var("MYSTERY_WATCHLIST_SCRIPT")
         .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/watchlist_panel.py".to_string()));
-    // market_detail_panel 桥接脚本（指数/板块研判详情）。
-    let market_detail_script = PathBuf::from(std::env::var("MYSTERY_MARKET_DETAIL_SCRIPT")
-        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev/rust/scripts/market_detail_panel.py".to_string()));
     let state = AppState {
         started_at: chrono_like_now(),
         web_dir,
@@ -154,7 +166,6 @@ async fn main() {
         log_dir,
         repo_dir,
         watchlist_script,
-        market_detail_script,
     };
 
     let api = Router::new()
@@ -961,33 +972,16 @@ async fn market_detail_handler(
             format!("{}.{}", parts[1], parts[0].to_ascii_uppercase())
         } else { q.code.clone() }
     };
-    let script = st.market_detail_script.clone();
-    let python = st.venv_python.clone();
-    let repo = st.repo_dir.clone();
-    let db = st.db_path.clone();
+    // W506：去 market_detail_panel.py 桥接，改原生研判（纯价格/形态/吸筹/强度分/
+    // 相关个股），与 Python 金标 7 例全字段 diff=0。较重的相关性计算用 spawn_blocking 隔离。
+    let sql = st.sql.clone();
     let kind = q.kind.clone();
     let name = q.name.clone();
-    let code_for_script = code.clone();
-    let v = tokio::task::spawn_blocking(move || {
-        use std::process::Command;
-        Command::new(&python)
-            .arg(&script).arg(&kind).arg(&code_for_script).arg(&name)
-            .current_dir(&repo)
-            .env("HOME", "/tmp")
-            .env("MYSTERY_DB_PATH", &db)
-            .env("MYSTERY_REPO_DIR", &repo)
-            .output()
-    }).await.map_err(|e| { eprintln!("[market/detail join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?
-        .map_err(|e| { eprintln!("[market/detail spawn] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
-    let raw = String::from_utf8_lossy(&v.stdout);
-    let out: Value = serde_json::from_str(raw.trim()).map_err(|e| {
-        eprintln!("[market/detail json] {} raw={}", e, &raw[..raw.len().min(300)]);
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    if out.get("ok").and_then(|b| b.as_bool()) != Some(true) {
-        return Ok(Json(out));
-    }
-    Ok(Json(json!({"ok": true, "kind": q.kind, "code": code, "data": out.get("data").cloned().unwrap_or(Value::Null)})))
+    let code_for_native = code.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        native_market_detail::market_detail(&sql, &kind, &code_for_native, &name)
+    }).await.map_err(|e| { eprintln!("[market/detail join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(out))
 }
 
 // ===========================================================================

@@ -2,6 +2,7 @@
 //! 无网络、无 DB、无 I/O —— 可在 native 与 wasm 双端复用。
 //! M2a：迁入 indicators 指标层（45 列，逐字节对齐 pandas 金标）。
 
+pub mod accumulation;
 pub mod analyze_payload;
 pub mod candlestick;
 pub mod chan;
