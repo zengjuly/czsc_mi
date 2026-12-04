@@ -192,22 +192,23 @@ fn annotate_dynamic(c: &SqlClient, rules: &mut Vec<Value>) {
     }
 }
 
-/// 读 watchlist.json 的全部 symbol（对齐 watchlist.load_watchlist_items）。
-fn watch_symbols(_c: &SqlClient) -> Vec<String> {
+/// 读 watchlist.json 的原始条目（对齐 watchlist.load_watchlist_items）。
+/// W509：抽成公共入口，动态作用域展示与检测求值共用同一数据源，消除 SQL 幽灵表依赖。
+pub(crate) fn watchlist_items() -> Vec<Value> {
     let p = std::env::var("MYSTERY_WATCHLIST")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".into());
     let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return Vec::new() };
     let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return Vec::new() };
     let arr = data.as_array().or_else(|| data.get("items").and_then(|x| x.as_array()));
-    let mut out = Vec::new();
-    if let Some(a) = arr {
-        for it in a {
-            if let Some(s) = it.get("symbol").and_then(|x| x.as_str()) {
-                if !s.is_empty() { out.push(s.to_string()); }
-            }
-        }
-    }
-    out
+    arr.cloned().unwrap_or_default()
+}
+
+/// 读 watchlist.json 的全部 symbol（对齐 watchlist.load_watchlist_items）。
+pub(crate) fn watch_symbols(_c: &SqlClient) -> Vec<String> {
+    watchlist_items().iter()
+        .filter_map(|it| it.get("symbol").and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty()).map(|s| s.to_string()))
+        .collect()
 }
 
 /// W266：从 watchlist 条目数组按 board 字段反查 {板块名: [成分symbol]}。
@@ -235,20 +236,13 @@ fn boards_from_items(arr: &[Value]) -> std::collections::HashMap<String, Vec<Str
 
 /// W266：读 watchlist.json，按 board 字段反查子目录成分。
 fn boards_from_watchlist() -> std::collections::HashMap<String, Vec<String>> {
-    let p = std::env::var("MYSTERY_WATCHLIST")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".into());
-    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return Default::default() };
-    let data: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => return Default::default() };
-    match data.as_array() {
-        Some(a) => boards_from_items(a),
-        None => Default::default(),
-    }
+    boards_from_items(&watchlist_items())
 }
 
 /// 读 tdx_boards.json → {板块名: [成分symbol]}（对齐 watchlist.codes_of_board 快照路径）。
 /// W266 修复：快照缺失或目录成分为空时，回退到 watchlist.json 的 board 字段反查，
 /// 补齐 W233 原生重构时漏掉的 W226 兜底（否则 O3 子目录 chips/动态作用域为空）。
-fn board_symbols_map(_c: &SqlClient) -> std::collections::HashMap<String, Vec<String>> {
+pub(crate) fn board_symbols_map(_c: &SqlClient) -> std::collections::HashMap<String, Vec<String>> {
     let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let p = std::env::var("MYSTERY_TDX_BOARDS")
         .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into());

@@ -107,39 +107,72 @@ fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
     }
 }
 
-/// 展开规则的目标标的（对齐 _target_symbols + 动态作用域）。
-fn target_symbols(c: &SqlClient, rule: &Value) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(tgts) = rule.get("targets").and_then(|v| v.as_array()) {
-        for t in tgts {
-            let sym = t.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
-            let sec = t.get("sec_type").and_then(|v| v.as_str()).unwrap_or("stock");
-            if sym == "ALL_WATCHLIST" || sec == "all" {
-                // 全部自选股（动态）：从 watchlist 表读
-                if let Ok(rs) = sql(c, "SELECT symbol FROM watchlist WHERE symbol<>''", vec![]) {
-                    for r in rs.rows {
-                        if let Some(s) = r.first().and_then(|v| v.as_str()) { out.push(s.to_string()); }
-                    }
-                }
-            } else if sym.starts_with("BOARD_DIR") || sec == "board" {
-                // 子目录（动态）：从 watchlist 的 board 字段 LIKE 匹配
-                let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if !name.is_empty() {
-                    if let Ok(rs) = sql(c,
-                        "SELECT symbol FROM watchlist WHERE board LIKE ? AND symbol<>''",
-                        vec![json!(format!("%{}%", name))]) {
-                        for r in rs.rows {
-                            if let Some(s) = r.first().and_then(|v| v.as_str()) { out.push(s.to_string()); }
-                        }
-                    }
-                }
-            } else if !sym.is_empty() {
-                out.push(sym.to_string());
-            }
+/// 展开规则标的完整记录（对齐 Python watch_service._target_records）。
+/// W509 修复：动态作用域从 watchlist.json 实时解析，与展示层 `/api/watch/resolve`
+/// 共用 native_data::watchlist_items / board_symbols_map；不再查询并不存在的
+/// SQL `watchlist` 表（O3 库中只有 watch_rule/watch_condition/watch_rule_target），
+/// 否则动态规则展开为空、检测摘要里一条标的都不出现。
+fn expand_target_records(
+    rule: &Value,
+    items: &[Value],
+    board_map: &std::collections::HashMap<String, Vec<String>>,
+) -> Vec<Value> {
+    let mut raw: Vec<Value> = rule.get("targets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    // 兼容旧规则：无 target 行时用 rule.symbol 兜底（对齐 Python _target_records）。
+    if raw.is_empty() {
+        let sym = rule.get("symbol").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !sym.is_empty() && sym != "MULTI" {
+            raw.push(json!({"symbol": sym, "name": "", "sec_type": "stock"}));
         }
     }
-    out.sort(); out.dedup();
+
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in raw {
+        let sym = t.get("symbol").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if sym.is_empty() { continue; }
+        let sec = t.get("sec_type").and_then(|v| v.as_str()).unwrap_or("stock");
+        if sec == "all" || sym == "ALL_WATCHLIST" {
+            // 全部自选股（动态）：实时取当前 watchlist，名称取自选股条目名称。
+            for it in items {
+                let s = match it.get("symbol").and_then(|v| v.as_str()) {
+                    Some(s) if !s.is_empty() => s,
+                    _ => continue,
+                };
+                if seen.contains(s) { continue; }
+                seen.insert(s.to_string());
+                out.push(json!({
+                    "symbol": s,
+                    "name": it.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                    "sec_type": "stock",
+                }));
+            }
+        } else if sec == "board" || sym.starts_with("BOARD_DIR") {
+            // 子目录（动态）：优先 tdx_boards 快照，缺失时 board 字段反查（native_data 已兜底）。
+            let bn = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(syms) = board_map.get(bn) {
+                for s in syms {
+                    if s.is_empty() || seen.contains(s.as_str()) { continue; }
+                    seen.insert(s.clone());
+                    out.push(json!({"symbol": s, "name": "", "sec_type": "stock"}));
+                }
+            }
+        } else if sym != "MULTI" && !seen.contains(sym) {
+            seen.insert(sym.to_string());
+            out.push(json!({
+                "symbol": sym,
+                "name": t.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                "sec_type": sec,
+            }));
+        }
+    }
     out
+}
+
+fn target_records(c: &SqlClient, rule: &Value) -> Vec<Value> {
+    let items = crate::native_data::watchlist_items();
+    let board_map = crate::native_data::board_symbols_map(c);
+    expand_target_records(rule, &items, &board_map)
 }
 
 fn feishu_watch_url() -> String {
@@ -178,13 +211,15 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
         || r.get("enabled").and_then(|v| v.as_i64()).unwrap_or(0) == 1) {
         let conds = rule.get("conditions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if conds.is_empty() { continue; }
-        let targets = target_symbols(c, &rule);
+        let trecords = target_records(c, &rule);
+        let targets: Vec<String> = trecords.iter()
+            .filter_map(|t| t.get("symbol").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect();
+        // 名称来自展开后的完整记录：动态「全部自选股」用真实自选股名，静态标的用规则行名。
         let mut name_map = std::collections::HashMap::new();
-        if let Some(tgts) = rule.get("targets").and_then(|v| v.as_array()) {
-            for t in tgts {
-                if let (Some(s), Some(n)) = (t.get("symbol").and_then(|v| v.as_str()), t.get("name").and_then(|v| v.as_str())) {
-                    name_map.insert(s.to_string(), n.to_string());
-                }
+        for t in &trecords {
+            if let (Some(s), Some(n)) = (t.get("symbol").and_then(|v| v.as_str()), t.get("name").and_then(|v| v.as_str())) {
+                name_map.insert(s.to_string(), n.to_string());
             }
         }
         let mut hit_symbols: Vec<String> = Vec::new();
@@ -204,7 +239,7 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
             one["symbol"] = json!(sym);
             let res = watch_eval::evaluate_rule(&one, &bp);
             let hit = res.get("hit").and_then(|v| v.as_bool()).unwrap_or(false);
-            let nm = name_map.get(sym).cloned().unwrap_or_else(||
+            let nm = name_map.get(sym).filter(|s| !s.is_empty()).cloned().unwrap_or_else(||
                 rule.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string());
             let last_hit = rule.get("last_hit_date").and_then(|x| x.as_str()).unwrap_or("");
             let last_hit_v = if last_hit.is_empty() { json!("—") } else { json!(last_hit) };
@@ -261,5 +296,68 @@ mod w267_tests {
         assert_eq!(minute_code("sh.000001"), "000001");
         assert_eq!(minute_code("000001.SZ"), "000001");
         assert_eq!(minute_code("sh600519"), "600519");
+    }
+}
+
+#[cfg(test)]
+mod w509_tests {
+    use super::*;
+
+    #[test]
+    fn w509_dynamic_all_expands_from_watchlist_items() {
+        let rule = json!({
+            "symbol": "ALL_WATCHLIST",
+            "targets": [{"symbol": "ALL_WATCHLIST", "name": "全部自选股", "sec_type": "all"}]
+        });
+        let items = vec![
+            json!({"symbol": "600872.SH", "name": "中炬高新"}),
+            json!({"symbol": "sh.000001", "name": "上证指数"}),
+            json!({"symbol": "", "name": "空符号"}),
+        ];
+        let board_map = std::collections::HashMap::<String, Vec<String>>::new();
+        let recs = expand_target_records(&rule, &items, &board_map);
+        let syms: Vec<&str> = recs.iter()
+            .filter_map(|t| t.get("symbol").and_then(|v| v.as_str())).collect();
+        assert_eq!(syms, vec!["600872.SH", "sh.000001"]);
+        assert_eq!(recs[0].get("name").and_then(|v| v.as_str()), Some("中炬高新"));
+        assert_eq!(recs[1].get("name").and_then(|v| v.as_str()), Some("上证指数"));
+        assert!(recs.iter().all(|t| t.get("sec_type").and_then(|v| v.as_str()) == Some("stock")));
+    }
+
+    #[test]
+    fn w509_dynamic_board_expands_from_board_map() {
+        let rule = json!({
+            "symbol": "BOARD_DIR",
+            "targets": [{"symbol": "BOARD_DIR", "name": "持仓", "sec_type": "board"}]
+        });
+        let items: Vec<Value> = Vec::new();
+        let mut board_map = std::collections::HashMap::<String, Vec<String>>::new();
+        board_map.insert("持仓".to_string(), vec!["000400.SZ".into(), "600150.SH".into()]);
+        let recs = expand_target_records(&rule, &items, &board_map);
+        let syms: Vec<&str> = recs.iter()
+            .filter_map(|t| t.get("symbol").and_then(|v| v.as_str())).collect();
+        assert_eq!(syms, vec!["000400.SZ", "600150.SH"]);
+    }
+
+    #[test]
+    fn w509_static_targets_dedup_and_legacy_symbol_fallback() {
+        let rule = json!({
+            "symbol": "MULTI",
+            "targets": [
+                {"symbol": "600150.SH", "name": "中国船舶", "sec_type": "stock"},
+                {"symbol": "600150.SH", "name": "中国船舶", "sec_type": "stock"},
+                {"symbol": "MULTI", "name": "占位", "sec_type": "stock"}
+            ]
+        });
+        let items: Vec<Value> = Vec::new();
+        let board_map = std::collections::HashMap::<String, Vec<String>>::new();
+        let recs = expand_target_records(&rule, &items, &board_map);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].get("symbol").and_then(|v| v.as_str()), Some("600150.SH"));
+
+        let legacy = json!({"symbol": "sh600150", "targets": []});
+        let recs = expand_target_records(&legacy, &items, &board_map);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].get("symbol").and_then(|v| v.as_str()), Some("sh600150"));
     }
 }

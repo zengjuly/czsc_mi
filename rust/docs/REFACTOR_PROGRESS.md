@@ -1,7 +1,12 @@
 # czsc_mi → Rust 全量重构进度报告
 
-> 更新时间：2026-12-04　当前工作树：W508（watchlist 全链路原生化，scripts/ 全空）
-> 最新工作：W508 下线最后一块 Python 桥接 `watchlist_panel.py`——侦察纠正"理论回退"过时描述
+> 更新时间：2026-12-04　当前工作树：W509（观测条件动态标的检测修复）
+> 最新工作：W509 修复 O3 观测条件动态标的「都没成立」——检测层误查不存在的 SQL
+> `watchlist` 表，改为与展示层共用 `native_data::watchlist_items/board_symbols_map`，
+> 逐字对齐 Python `_target_records`。修复前 n_rules=507（动态规则 0 行），修复后
+> 784（规则 12=257/命中125、规则 13=10/命中6、规则 2=10/命中6）；O3 release 重启
+> PID 582607，health 200，相邻接口无回归，DB 快照恢复零残留。
+> 历史最新工作：W508 下线最后一块 Python 桥接 `watchlist_panel.py`——侦察纠正"理论回退"过时描述
 > （11 活跃 handler，但 native_watchlist/native_tdx 已 100% 覆盖 10 子命令，Python 纯死代码）。
 > 对拍 12/12 OK（修正 parse_incoming 的 added_at/board/held/source_file 保留口径）；
 > 删脚本 + venv_python/watchlist_script 死字段 + restart env；O3 release 重启 PID 574700，
@@ -43,7 +48,8 @@
 | analyze_live 实时兜底 | ✅ W503+W504 | 去 `analyze_live_panel.py` 桥接，原生 `live_payload_for_analyze` 全量日K现算；W504 精修行业源/financial/精度/chip/换手率口径，对拍 234→8（96.6%） |
 | 已原生化死桥接下线 | ✅ W505 | config/watch_rules/comment/stock_detail/report_context/analyze_live 六脚本 + 4 Rust 死函数 + 6 AppState 死字段全删；零功能变化 |
 | market_detail 指数/板块研判 | ✅ W506 | 去最后一块活跃桥接 `market_detail_panel.py`，原生裸K线吸筹 + 指数/板块研判编排（年线/MA/形态/强度分/Pearson相关股），4 指数+3 板块全字段 diff=0 |
-| Python 业务桥接 | ✅ 100% 全下线 | 业务桥接全部原生化；`scripts/` 仅剩 watchlist_panel.py 外部数据源理论回退（native_tdx 已覆盖） |
+| Python 业务桥接 | ✅ 100% 全下线 | W508 后 `scripts/` 无 .py 业务脚本，全栈纯 Rust |
+| 观测条件动态标的检测 | ✅ W509 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复动态规则零展开，O3 实测 784 行 |
 | 六处 DESIGN_DOCUMENT.md | ⏳ 待同步 | 提交前校验 |
 
 **板块扫描 Python 桥接：stocks/top10/bg 全部去除（W498+W499），脚本本体已下线（W502）**。
@@ -52,9 +58,26 @@
 
 **代码规模**：约 46,400 行 Rust（core 8,666 / server 8,075 / web 4,689 / vendor czsc-signals+ta+macros 25,000），15 个对拍测试文件。
 
-## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508）
+## 二、本批完成（W489 + W490 + W491 + W496 + W497 + W498 + W499 + W500 + W501 + W502 + W503 + W504 + W505 + W506 + W507 + W508 + W509）
 
-### W508 watchlist 全链路原生化，scripts/ 全空（最新）
+### W509 观测条件动态标的检测修复（最新）
+
+- **现象**：O3 用户反馈「标的为动态的都没成立」。带鉴权复现：修复前 `n_rules=507`，
+  只有静态规则 4/5/3 展开（253+253+1）；动态规则 12（`ALL_WATCHLIST`）、13/2（`BOARD_DIR 持仓`）展开 0 行。
+- **根因**：`native_watch_check::target_symbols` 动态分支查 SQL `SELECT symbol FROM watchlist ...`，
+  但 O3 库里没有 `watchlist` 表（只有 `watch_rule/watch_condition/watch_rule_target`）；
+  自选股真实源是 `/home/ubuntu/stock/czsc_mi/data/watchlist.json`。SQL 失败被吞 → 展开为空。
+  展示层 `native_data` 读 JSON，所以 `dynamic_scopes.resolved=257/10` 正常，形成"展示有、检测无"的分裂。
+- **修复**：`native_data.rs` 抽出 `pub(crate) watchlist_items()`，`board_symbols_map()` 公开；
+  `native_watch_check.rs` 新增 `expand_target_records()` 对齐 Python `_target_records`，
+  all 读当前 watchlist（名称取自选股条目），board 读 `board_symbols_map`，静态去重 + 旧 symbol 兜底；
+  `evaluate_all()` 用展开记录同时构造 targets/name_map；删除误查 SQL 表的旧函数。
+- **验证**：新增 3 契约测试；server **58 passed**、core **35 passed**、release 编译通过；
+  O3 PID 574700 → 582607，health 200；`n_rules` 507→784，动态规则 12=257（命中125）、
+  13=10（命中6）、2=10（命中6），静态规则不变；相邻接口无回归；notify=false + DB 快照恢复零残留。
+  详见 `docs/W509_观测条件动态标的检测修复_自测交付.md`。
+
+### W508 watchlist 全链路原生化，scripts/ 全空
 
 - **侦察纠正**：进度文档原称 watchlist_panel.py"仅理论回退"过时——11 个活跃 handler，
   但 `run_watchlist` 对 10 子命令全返回 `Some`（含 native_tdx 3 子命令），Python 桥接是纯死代码。
@@ -375,13 +398,14 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步 + CI**：主设计文档补 W506 条目，六处副本待同步校验。
-   - 注：W498~W505 已 push 至 GitHub origin/main（CI #65/#66/#67/#47227056201/#47233848457 success）；W506 本批提交。
+1. **W509 提交 + CI + 六处 DESIGN_DOCUMENT.md 同步校验**：本批代码与 `docs/W509_...` 走 main，
+   CI run 待回填；六处副本 md5 一致性待校验。
+   - 注：W498~W508 已 push 至 GitHub origin/main；W509 本批提交。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
-3. **watchlist_panel.py 理论回退清理**：`native_tdx` 已覆盖 3 外部数据源子命令，确认无生产调用后
-   可评估下线，实现 `scripts/` 全空（纯 Rust）。
+3. **动态作用域边界回归**：W509 已修复 all/board 展开；后续可补 tdx 快照与 board 字段同时存在时的
+   优先级契约测试，以及板块/指数动态标的的 30m/60m 无数据边界提示。
 4. **wave3 组合引擎超大池性能**：当前两次 evaluate_portfolio 对板块池（10~255 只）开销
    可忽略；若未来对全市场 5585 只按池重算，需优化为单次 evaluate + 预筛候选。
 

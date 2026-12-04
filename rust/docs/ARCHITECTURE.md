@@ -120,6 +120,11 @@ flowchart LR
     AP ==>|"完整 AnalysisResult payload<br/>9 mystery 区 + 顶层字段"| OUT["输出 JSON"]
 ```
 
+> **W509 动态检测口径**：观测条件动态标的（全部自选股 / 子目录）在**展示层与检测层统一**从
+> `native_data::watchlist_items()` / `native_data::board_symbols_map()` 取数，逐字对齐 Python
+> `watch_service._target_records`。修复前检测层误查 O3 不存在的 SQL `watchlist` 表，动态规则展开为 0；
+> 修复后 O3 实测 `n_rules` 507 → 784（规则 12=257、13=10、2=10）。
+
 ## 三、scan_market 原生化进度（W489 编排器）
 
 ```mermaid
@@ -280,5 +285,6 @@ sequenceDiagram
 | analyze_live 实时兜底 | ✅ W503/W504 已原生化 | 去 `analyze_live_panel.py` 子进程，全量日K现算 + accum + sector enrich + 三项精修（对拍 234→8） |
 | market_detail 指数/板块研判 | ✅ W506 已原生化 | 去最后一块活跃桥接 `market_detail_panel.py`，裸K线吸筹 + 研判编排（年线/MA/形态/强度分/Pearson相关股），7 例金标 diff=0 |
 | watchlist 自选股管理桥接 | ✅ W508 已原生化 | 11 活跃 handler 但 10 子命令已全原生（native_watchlist + native_tdx），Python 桥接为死代码，对拍 12/12 OK；删脚本 + 2 AppState 死字段 |
+| 观测条件动态标的检测 | ✅ W509 已修复 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复误查 SQL 幽灵表导致动态规则零展开，O3 实测 784 行 |
 | Python 业务桥接总数 | ✅ 100% 全部下线 | W508 后 `scripts/` 无 .py 业务脚本（仅 __pycache__ 非 git + _verify 对拍工具），**全栈纯 Rust** |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |
