@@ -302,5 +302,8 @@ sequenceDiagram
 | 观测条件动态标的检测 | ✅ W509 已修复 | 检测层与展示层同源解析 `watchlist.json`/`tdx_boards.json`；修复误查 SQL 幽灵表导致动态规则零展开，O3 实测 784 行 |
 | 观测通知标的名称 | ✅ W511 已修复 | board/静态标的按 symbol 回填真实股票名；飞书正文与 Web 列表同源，O3 本地捕获 3 条正文验证 |
 | 观测通知条件图标/表格 | ✅ W512 已实现 | ✅站上金叉/❌跌破死叉/⚪不成立；飞书 post 表格逐标的一行，条件取自身求值，O3 捕获 3 条验证 |
+| 后台扫描入口 launch_scan | ✅ W516 已切换 | `czsc-mi scan --report` → `mystery-server --bg-scan`，engine=native-rust，O3 Web API 实测非 Python |
+| 扫描报告 Excel/HTML + 飞书通知 | ✅ W514 已原生化 | `native_scan_report` 4 sheet + 换手QA + scan 通道通知，job 专属命名不覆盖 cron 日报 |
+| watchlist priority | ✅ W516 已原生化 | `native_watchlist::set_priority_rust` 直读写 watchlist.json，去 Python CLI |
 | Python 业务桥接总数 | ✅ 100% 全部下线 | W508 后 `scripts/` 无 .py 业务脚本（仅 __pycache__ 非 git + _verify 对拍工具），**全栈纯 Rust** |
 | 六处 DESIGN_DOCUMENT.md 一致 | ⏳ 待同步 | 提交前校验 |

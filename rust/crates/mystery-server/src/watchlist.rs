@@ -58,28 +58,10 @@ pub fn list_items() -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// 写：复用原版 CLI 设置优先级（1/2/3/9），避免 Rust 直接改 json。
-pub fn set_priority(cli: &str, priority: i64, codes: &[String]) -> Result<Value, String> {
-    if !matches!(priority, 1 | 2 | 3 | 9) {
-        return Err("级别仅接受 1/2/3/9".into());
-    }
-    if codes.is_empty() { return Err("代码列表不能为空".into()); }
-    // codes 来自 JSON body，逐项校验为简单代码格式（防注入）：字母数字.-
-    for c in codes {
-        if c.is_empty() || c.len() > 20 || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ".-".contains(ch)) {
-            return Err(format!("非法代码: {}", c));
-        }
-    }
-    let mut cmd = Command::new(cli);
-    cmd.arg("watchlist").arg("priority").arg(priority.to_string()).args(codes);
-    let out = cmd.output().map_err(|e| format!("调用 CLI 失败: {}", e))?;
-    if !out.status.success() {
-        return Err(format!("CLI 设置失败: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(json!({
-        "ok": true, "priority": priority, "codes": codes,
-        "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
-    }))
+/// W516：原生设置优先级（去 Python CLI）——直接读写 watchlist.json。
+/// `cli` 参数保留仅为兼容调用方签名，实际不再使用。
+pub fn set_priority(_cli: &str, priority: i64, codes: &[String]) -> Result<Value, String> {
+    crate::native_watchlist::set_priority_rust(priority, codes)
 }
 
 #[cfg(test)]

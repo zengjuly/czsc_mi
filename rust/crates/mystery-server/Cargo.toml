@@ -20,3 +20,4 @@ mystery-core = { path = "../mystery-core" }
 calamine = "0.39"
 chrono = { version = "0.4", features = ["serde"] }
 encoding_rs = "0.8"
+rust_xlsxwriter = "0.105.0"

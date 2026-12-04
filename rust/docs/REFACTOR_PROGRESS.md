@@ -458,6 +458,13 @@
   - CI 链接：https://github.com/zengjuly/czsc_mi/actions/runs/47130883845
 - 独立 gold 测试：candlestick_gold / patterns_adv_gold / indicators_gold / score_gold 等全绿
 
+## W516 所有功能入口切换 Rust（2026-12-04）
+- **W514 报告原生化**：新增 `native_scan_report.rs`，4 sheet Excel（汇总报告 66 列 / 各大指数 / 行业板块 / 三振诊断）+ HTML + 换手 QA + 飞书 scan 通知，复用 `scan_table::build_row`（逐列对拍零差异）/ `native_market_detail` / `resonance`。加 `rust_xlsxwriter` 0.105 依赖。
+- **W516 入口切换**：`launch_scan` 从 `czsc-mi scan --report` 切到 `mystery-server --bg-scan`（engine=native-rust）；`--bg-scan` 兼容 `--bg-task-id`；`watchlist priority` 从 Python CLI 切到 `native_watchlist::set_priority_rust`。
+- **自测**：cargo check 0 error；cargo test 69 passed；release success。O3 隔离 `--bg-scan watchlist 5` 报告 4 sheet 完整 + 飞书捕获 sent=true；O3 生产 Web API 触发进程实测 `mystery-server --bg-scan watchlist be8de6b8 --bg-task-id be8de6b8`（非 Python），台账 done/done=257/job_id=35，扫描 255 只、QA 覆盖 252/255。
+- **边界**：rebuild（数据维护）+ crontab 数据同步脚本 + mifav-sync 按"不动数据"原则保留 Python（数据层，非业务扫描流程）。
+- **文档**：`docs/W516_所有入口切换Rust_自测交付.md`
+
 ## 四、下一批计划
 
 1. **六处 DESIGN_DOCUMENT.md 同步校验**：W512 代码 `aa32b91` 与 CI run `47306215566`（success）

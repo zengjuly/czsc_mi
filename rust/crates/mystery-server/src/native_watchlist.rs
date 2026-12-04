@@ -411,6 +411,34 @@ pub fn hold(codes: &[String], on: bool, bkdir: &str) -> Result<Value, String> {
     Ok(json!({"ok":true,"data":{"changed":n,"held":on,"codes":codes},"backup":[],"error":""}))
 }
 
+/// W516：原生设置自选股优先级（1/2/3/9），对齐原版 CLI `watchlist priority`。
+/// 直接读写 watchlist.json（写前备份 + mifav 触发由 write_items 完成），不拉 Python。
+pub fn set_priority_rust(priority: i64, codes: &[String]) -> Result<Value, String> {
+    if !matches!(priority, 1 | 2 | 3 | 9) {
+        return Err("级别仅接受 1/2/3/9".into());
+    }
+    if codes.is_empty() { return Err("代码列表不能为空".into()); }
+    let mut targets = std::collections::HashSet::new();
+    for c in codes {
+        if c.is_empty() || c.len() > 24 || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ".-".contains(ch)) {
+            return Err(format!("非法代码: {}", c));
+        }
+        if let Ok(sym) = normalize_symbol(c) { targets.insert(sym); }
+    }
+    let mut items = load_items();
+    let mut n = 0usize;
+    for it in items.iter_mut() {
+        let sym = it.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
+        if targets.contains(sym) {
+            let cur = norm_priority(it.get("priority").unwrap_or(&json!(9)));
+            if cur != priority { it["priority"] = json!(priority); n += 1; }
+        }
+    }
+    let bkdir = boards_path().parent().and_then(|p| p.to_str()).unwrap_or("/home/ubuntu/stock/czsc_mi/data").to_string();
+    if n > 0 { write_items(&items, &bkdir)?; }
+    Ok(json!({"ok":true,"data":{"priority":priority,"changed":n,"codes":codes},"backup":[],"error":""}))
+}
+
 /// W253：批量修改选中股票的子目录（board 数组），对齐原版 board=List[str] 语义。
 /// mode: add（追加去重）/ remove（移出）/ replace（替换为给定集合，传空即清空）。
 /// 仅修改已存在的股票，不存在的代码跳过（避免误加自选）；写前备份 + mifav 触发由 write_items 完成。
@@ -576,6 +604,11 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
             let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
             let boards: Vec<String> = serde_json::from_str(args[2]).map_err(|e| format!("bad boards: {}",e))?;
             set_board(&codes, &boards, args[3], args[4]).map(Some)
+        }
+        "priority" if args.len()>=3 => {
+            let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
+            let prio: i64 = args[2].parse().map_err(|e| format!("bad priority: {}",e))?;
+            set_priority_rust(prio, &codes).map(Some)
         }
         "import" if args.len()>=5 => {
             let raw = base64::decode(args[3]).map_err(|e| e.to_string())?;

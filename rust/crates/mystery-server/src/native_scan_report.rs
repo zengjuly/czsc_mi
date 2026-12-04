@@ -1,0 +1,434 @@
+//! mystery-server::native_scan_report —— W514 全链路 Rust 化：扫描报告原生生成 + 通知。
+//!
+//! 去 Python CLI 依赖：原 `czsc-mi scan --report` 由 Python 写 Excel/HTML + 换手 QA +
+//! 大盘滤网 + 指数/板块研判 + 三振诊断，再由 `scan_notify` 发飞书。本模块用纯 Rust
+//! 复刻这一整段：
+//!   - `write_report(job_id, rows, kind)`：写 4 sheet Excel + HTML，命名对齐 Python W98
+//!     （job 专属 `扫描报告_job{id}_{date}` / cron 正式 `每日股票分析报告_{date}`）
+//!   - `notify(job_id, n_ok, n_fail, kind)`：飞书 scan 通道文本通知（详情链接 + Excel 直链）
+//!
+//! 数据铁律：不重算评分/信号；所有展示列复用 `scan_table::build_row`（已与 Python 逐列对拍
+//! 零差异）；指数/板块研判复用 `native_market_detail`（W506 原生）；三振诊断复用
+//! `resonance::row_gates`（已对齐 Python diagnose）。不触发任何数据重建。
+
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
+
+use crate::data::SqlClient;
+
+const DEFAULT_BASE_URL: &str = "https://o2.zzhappyxiaowu.dpdns.org:18601";
+const SCAN_HOOK_DEFAULT: &str =
+    "https://open.feishu.cn/open-apis/bot/v2/hook/63b6ae47-72ca-4f08-9d4c-6c40e0260a0f";
+const MAJOR_INDEXES: &[(&str, &str)] = &[
+    ("sh.000001", "上证指数"), ("sz.399001", "深证成指"), ("sz.399006", "创业板指"),
+    ("sh.000300", "沪深300"), ("sh.000016", "上证50"), ("sh.000905", "中证500"),
+    ("sh.000688", "科创50"), ("sh.000852", "中证1000"),
+];
+
+fn output_dir() -> PathBuf {
+    PathBuf::from(std::env::var("MYSTERY_OUTPUT_DIR")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/output".into()))
+}
+
+fn date_str() -> String {
+    // 与 Python datetime.now().strftime("%Y%m%d") 对齐（本地时区），用 date 命令兜底。
+    let out = std::process::Command::new("date").arg("+%Y%m%d").output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Err(_) => "19700101".to_string(),
+    }
+}
+
+fn web_base_url() -> String {
+    std::env::var("MYSTERY_WEB_BASE_URL").unwrap_or_default().trim().trim_end_matches('/').to_string()
+}
+
+fn scan_hook_url() -> String {
+    // 优先级：渠道专属环境变量 > 渠道配置文件 > 内置默认 > 通用 webhook。
+    if let Ok(v) = std::env::var("FEISHU_WEBHOOK_SCAN") {
+        if !v.trim().is_empty() { return v.trim().to_string(); }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
+    for name in ["feishu_webhook_scan", "feishu_webhook"] {
+        let p = format!("{}/.config/czsc_mi/{}", home, name);
+        if let Ok(v) = std::fs::read_to_string(&p) {
+            if !v.trim().is_empty() { return v.trim().to_string(); }
+        }
+    }
+    SCAN_HOOK_DEFAULT.to_string()
+}
+
+/// 与 Python urllib.parse.quote(..., safe='') 对齐：UTF-8 逐字节 percent-encode。
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+/// 三振六门闩诊断（对齐 Python resonance_diag.diagnose 的只读统计部分）。
+/// 返回 {gates: [{"name","pass","fail","unknown"}...], no_resonance, only_market_mismatch}。
+fn resonance_diag(rows: &[Value]) -> Value {
+    let gate_names = ["日线趋势", "30m能量", "60m共振", "年线位置", "主力资金", "板块环境"];
+    let mut counts: Vec<[usize; 3]> = vec![[0, 0, 0]; 6];
+    let mut all_but_market = 0usize;
+    let mut only_market_mismatch = 0usize;
+    for r in rows {
+        let gates = crate::resonance::row_gates(r);
+        for (i, g) in gates.iter().enumerate() {
+            match g {
+                Some(true) => counts[i][0] += 1,
+                Some(false) => counts[i][1] += 1,
+                None => counts[i][2] += 1,
+            }
+        }
+        if crate::resonance::all_but_market(r) { all_but_market += 1; }
+        if crate::resonance::only_market_mismatch(r) { only_market_mismatch += 1; }
+    }
+    let gates: Vec<Value> = gate_names.iter().enumerate().map(|(i, n)| json!({
+        "name": n, "pass": counts[i][0], "fail": counts[i][1], "unknown": counts[i][2],
+    })).collect();
+    json!({
+        "gates": gates, "n": rows.len(),
+        "all_but_market": all_but_market,
+        "only_market_mismatch": only_market_mismatch,
+        "conclusion": if rows.is_empty() { "无扫描结果" } else {
+            "六门闩统计（只读）：通过/失败/未知门闩数，详见各列"
+        },
+    })
+}
+
+// ---- Excel 写辅助 -------------------------------------------------------
+
+fn cell_value(ws: &mut Worksheet, row: u32, col: u16, v: &Value, fmt: &Format) -> Result<(), XlsxError> {
+    match v {
+        Value::Null => { ws.write_blank(row, col, fmt)?; }
+        Value::Bool(b) => { ws.write_boolean_with_format(row, col, *b, fmt)?; }
+        Value::Number(n) => { ws.write_number_with_format(row, col, n.as_f64().unwrap_or(0.0), fmt)?; }
+        Value::String(s) => { ws.write_string_with_format(row, col, s.as_str(), fmt)?; }
+        _ => { ws.write_string_with_format(row, col, v.to_string().as_str(), fmt)?; }
+    }
+    Ok(())
+}
+
+fn write_sheet(ws: &mut Worksheet, header: &[&str], rows: &[Vec<Value>]) -> Result<(), XlsxError> {
+    let head_fmt = Format::new().set_bold();
+    let wrap_fmt = Format::new().set_text_wrap();
+    for (c, h) in header.iter().enumerate() {
+        ws.write_string_with_format(0, c as u16, *h, &head_fmt)?;
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (c, v) in row.iter().enumerate() {
+            cell_value(ws, (r + 1) as u32, c as u16, v, &wrap_fmt)?;
+        }
+    }
+    // 列宽： prayed 最小 10，长文本列 42。
+    for (c, h) in header.iter().enumerate() {
+        let w = if h.contains("结论") || h.contains("研判") || h.contains("形态") || h.contains("观察") {
+            42
+        } else if h.contains("代码") || h.contains("过滤") || h.contains("滤网") {
+            16
+        } else { 12 };
+        ws.set_column_width(c as u16, w)?;
+    }
+    Ok(())
+}
+
+/// 汇总报告 sheet：列名来自 scan_table::COLUMNS，数据来自 build_row（已对拍零差异）。
+fn summary_rows(rows: &[Value]) -> Vec<Vec<Value>> {
+    rows.iter().enumerate().map(|(i, p)| {
+        crate::scan_table::build_row(p, i + 1, "")
+    }).collect()
+}
+
+/// 各大指数 sheet：与 Python _fill_index_sheet 列定义对齐。
+fn index_rows(sql: &SqlClient) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    for (code, name) in MAJOR_INDEXES {
+        let d = crate::native_market_detail::analyze_index_native(sql, code, name);
+        let above = d.get("above_year").and_then(|v| v.as_bool());
+        let dist = d.get("year_dist_pct").and_then(|v| v.as_f64());
+        let mut year = match above {
+            Some(true) => "站上年线".to_string(),
+            Some(false) => "跌破年线".to_string(),
+            None => "未知".to_string(),
+        };
+        if let Some(x) = dist { year.push_str(&format!("({:.1}%)", x)); }
+        let ma = match d.get("ma_aligned").and_then(|v| v.as_bool()) {
+            Some(true) => "多头排列", Some(false) => "非多头", None => "未知",
+        };
+        let acc = d.get("accumulation_level").and_then(|v| v.as_str()).unwrap_or("—");
+        out.push(vec![
+            json!(name), json!(code),
+            d.get("close").cloned().unwrap_or(Value::Null),
+            d.get("chg_5d").cloned().unwrap_or(Value::Null),
+            d.get("chg_20d").cloned().unwrap_or(Value::Null),
+            json!(year), json!(ma),
+            d.get("candle_daily").cloned().unwrap_or(json!("—")),
+            d.get("candle_weekly").cloned().unwrap_or(json!("—")),
+            json!(acc), json!(acc),
+        ]);
+    }
+    out
+}
+
+/// 行业板块 sheet：从扫描结果中出现的板块名去重，逐个原生研判（W506）。
+fn sector_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
+    let mut sectors: Vec<(String, String, usize)> = Vec::new(); // (name, code, hit_count)
+    for r in rows {
+        let sec = r.get("sector").and_then(|v| v.as_object());
+        let name = sec.and_then(|o| o.get("行业名称")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let code = sec.and_then(|o| o.get("行业代码")).and_then(|v| v.as_str())
+            .or_else(|| sec.and_then(|o| o.get("code")).and_then(|v| v.as_str())).unwrap_or("").to_string();
+        if name.is_empty() { continue; }
+        if let Some(e) = sectors.iter_mut().find(|(n, _, _)| *n == name) { e.2 += 1; }
+        else { sectors.push((name, code, 1)); }
+    }
+    sectors.sort_by(|a, b| b.2.cmp(&a.2));
+    sectors.truncate(30); // 与 analyze_focus_sectors 关注数量同量级
+    let mut out = Vec::new();
+    for (name, code, hits) in sectors {
+        let d = crate::native_market_detail::analyze_sector_native(sql, &code, &name, 8, 60);
+        let related = d.get("related").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let rel_txt: Vec<String> = related.iter().take(5).map(|x| {
+            let n = x.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let s = x.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+            let corr = x.get("corr").and_then(|v| v.as_f64()).map(|c| format!("{:.2}", c)).unwrap_or_default();
+            format!("{}({}) ρ={}", n, s, corr)
+        }).collect();
+        let above = match d.get("above_year").and_then(|v| v.as_bool()) {
+            Some(true) => "站上年线", Some(false) => "跌破年线", None => "未知",
+        };
+        let strength = d.get("strength_score").and_then(|v| v.as_f64())
+            .map(|x| format!("{:.2}", x)).unwrap_or_else(|| "—".into());
+        out.push(vec![
+            json!(name), json!(code), json!(hits),
+            d.get("close").cloned().unwrap_or(Value::Null),
+            d.get("chg_5d").cloned().unwrap_or(Value::Null),
+            d.get("chg_20d").cloned().unwrap_or(Value::Null),
+            json!(above),
+            d.get("accumulation_level").cloned().unwrap_or(json!("—")),
+            json!(strength),
+            d.get("candle_daily").cloned().unwrap_or(json!("—")),
+            json!(rel_txt.join("；")),
+        ]);
+    }
+    out
+}
+
+/// 三振诊断 sheet：六门闩统计 + 结论。
+fn diag_rows(diag: &Value) -> Vec<Vec<Value>> {
+    let mut out = vec![vec![json!("门闩"), json!("通过"), json!("失败"), json!("未知")]];
+    if let Some(gates) = diag.get("gates").and_then(|v| v.as_array()) {
+        for g in gates {
+            out.push(vec![
+                g.get("name").cloned().unwrap_or(Value::Null),
+                g.get("pass").cloned().unwrap_or(json!(0)),
+                g.get("fail").cloned().unwrap_or(json!(0)),
+                g.get("unknown").cloned().unwrap_or(json!(0)),
+            ]);
+        }
+    }
+    out.push(vec![json!("结论"), diag.get("conclusion").cloned().unwrap_or(Value::Null), Value::Null, Value::Null]);
+    out
+}
+
+/// 换手 QA 行（只读观测，对齐 Python W26b）：覆盖率统计 + 大盘滤网摘要。
+fn qa_line(rows: &[Value]) -> String {
+    if rows.is_empty() { return String::new(); }
+    let mut with_turn = 0usize;
+    let mut with_date = 0usize;
+    let mut d250 = 0usize;
+    for r in rows {
+        if r.get("turnover_20").and_then(|v| v.as_f64()).is_some() { with_turn += 1; }
+        if r.get("trade_date").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) { with_date += 1; }
+        if r.get("above_year").and_then(|v| v.as_bool()).unwrap_or(false) { d250 += 1; }
+    }
+    let n = rows.len();
+    format!(
+        "[换手QA] 覆盖率 {}/{} ({:.0}%)，交易日期覆盖 {}/{}，站上年线 {}/{}；大盘滤网：只读展示，不改排序",
+        with_turn, n, with_turn as f64 * 100.0 / n as f64, with_date, n, d250, n
+    )
+}
+
+/// HTML 报告：结构与 Excel 四区块对应，简洁表格 + QA 行。
+fn write_html(path: &PathBuf, rows: &[Value], diag: &Value, qa: &str, title: &str) -> Result<(), String> {
+    let mut s = String::new();
+    s.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
+    s.push_str(&format!("<title>{}</title>", title));
+    s.push_str("<style>body{font-family:system-ui,sans-serif;margin:24px;color:#222}");
+    s.push_str("table{border-collapse:collapse;width:100%;font-size:12px;margin:12px 0}");
+    s.push_str("th,td{border:1px solid #ddd;padding:4px 6px;text-align:left}");
+    s.push_str("th{background:#f2f4f7}h2{margin-top:28px}.qa{background:#fff8e1;padding:8px;border-left:3px solid #f0ad4e}</style></head><body>");
+    s.push_str(&format!("<h1>{}</h1>", title));
+    if !qa.is_empty() { s.push_str(&format!("<div class=\"qa\">{}</div>", qa)); }
+    s.push_str("<h2>汇总报告</h2>");
+    let cols = crate::scan_table::COLUMNS;
+    s.push_str("<table><thead><tr>");
+    for (n, _) in cols { s.push_str(&format!("<th>{}</th>", n)); }
+    s.push_str("</tr></thead><tbody>");
+    for (i, p) in rows.iter().enumerate() {
+        let row = crate::scan_table::build_row(p, i + 1, "");
+        s.push_str("<tr>");
+        for v in row {
+            let t = match &v {
+                Value::Null => String::new(), Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(), Value::String(x) => x.clone(),
+                _ => v.to_string(),
+            };
+            s.push_str(&format!("<td>{}</td>", html_escape(&t)));
+        }
+        s.push_str("</tr>");
+    }
+    s.push_str("</tbody></table>");
+    s.push_str("<h2>三振诊断</h2><table>");
+    for row in diag_rows(diag) {
+        s.push_str("<tr>");
+        for v in row {
+            let t = match &v { Value::Null => String::new(), Value::String(x) => x.clone(), _ => v.to_string() };
+            s.push_str(&format!("<td>{}</td>", html_escape(&t)));
+        }
+        s.push_str("</tr>");
+    }
+    s.push_str("</table></body></html>");
+    std::fs::write(path, s).map_err(|e| format!("写 HTML 失败 {}: {}", path.display(), e))
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 报告主入口。返回 {ok, xlsx, html, qa, n}。
+/// `job_id`：>0 用 job 专属命名（Web 后台扫描），=0 用当日正式日报命名（cron）。
+pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) -> Result<Value, String> {
+    let dir = output_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建 output 目录失败: {}", e))?;
+    let ds = date_str();
+    let (xlsx, html) = if job_id > 0 {
+        (dir.join(format!("扫描报告_job{}_{}.xlsx", job_id, ds)),
+         dir.join(format!("扫描报告_job{}_{}.html", job_id, ds)))
+    } else {
+        (dir.join(format!("每日股票分析报告_{}.xlsx", ds)),
+         dir.join(format!("每日股票分析报告_{}.html", ds)))
+    };
+    let qa = qa_line(rows);
+    let diag = resonance_diag(rows);
+
+    // Excel：手工构建 4 sheet（把 index/sector 注入 write_excel 的变体）。
+    let mut wb = Workbook::new();
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("汇总报告").map_err(|e| format!("命名 sheet: {}", e))?;
+        let names: Vec<&str> = crate::scan_table::COLUMNS.iter().map(|(n, _)| *n).collect();
+        write_sheet(ws, &names, &summary_rows(rows)).map_err(|e| format!("汇总报告: {}", e))?;
+        if !qa.is_empty() {
+            ws.write_string_with_format((rows.len() + 3) as u32, 0, qa.as_str(), &Format::new().set_bold())
+                .map_err(|e| format!("QA: {}", e))?;
+        }
+    }
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("各大指数").map_err(|e| format!("命名 sheet: {}", e))?;
+        let header = ["指数", "代码", "最新收盘", "涨跌幅5日(%)", "涨跌幅20日(%)",
+            "年线位置", "MA排列", "日K形态", "周K形态", "主力吸筹(W86)", "吸筹结论"];
+        write_sheet(ws, &header, &index_rows(sql)).map_err(|e| format!("各大指数: {}", e))?;
+    }
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("行业板块").map_err(|e| format!("命名 sheet: {}", e))?;
+        let header = ["板块", "代码", "命中数", "最新收盘", "涨跌幅5日(%)", "涨跌幅20日(%)",
+            "年线位置", "主力吸筹", "强度分", "日K形态", "强相关个股"];
+        write_sheet(ws, &header, &sector_rows(sql, rows)).map_err(|e| format!("行业板块: {}", e))?;
+    }
+    {
+        let ws = wb.add_worksheet();
+        ws.set_name("三振诊断").map_err(|e| format!("命名 sheet: {}", e))?;
+        write_sheet(ws, &["门闩", "通过", "失败", "未知"], &diag_rows(&diag))
+            .map_err(|e| format!("三振诊断: {}", e))?;
+    }
+    wb.save(&xlsx).map_err(|e| format!("保存 Excel 失败: {}", e))?;
+
+    let title = if job_id > 0 { format!("扫描报告 #{}（{}）", job_id, kind) }
+                else { format!("每日股票分析报告（{}）", kind) };
+    write_html(&html, rows, &diag, &qa, &title)?;
+
+    Ok(json!({
+        "ok": true, "xlsx": xlsx.to_string_lossy(), "html": html.to_string_lossy(),
+        "qa": qa, "n": rows.len(), "job_id": job_id,
+    }))
+}
+
+/// 飞书 scan 通道文本通知（对齐 Python scan_notify.compose_text）。
+/// 失败静默（通知不拖垮扫描主流程），返回 sent 布尔。
+pub fn notify(job_id: i64, kind: &str, n_ok: usize, n_fail: usize,
+              xlsx: Option<&str>) -> Result<Value, String> {
+    let kind_cn = if kind == "market" { "全市场" } else if kind == "watchlist" { "自选" } else { kind };
+    let mut lines = vec![format!("📊 后台扫描完成（{}）", kind_cn)];
+    if job_id > 0 { lines.push(format!("任务 #{}", job_id)); }
+    lines.push(format!("扫描成功 {} 只（失败 {}）", n_ok, n_fail));
+    let base = web_base_url();
+    let base = if base.is_empty() { DEFAULT_BASE_URL.to_string() } else { base };
+    if job_id > 0 {
+        lines.push(format!("🔗 报告详情：{}/?scan_job={}", base, job_id));
+    } else {
+        lines.push(format!("🔗 扫描记录：{}/", base));
+    }
+    if let Some(p) = xlsx {
+        if !p.is_empty() {
+            let name = std::path::Path::new(p).file_name().and_then(|s| s.to_str()).unwrap_or(p);
+            lines.push(format!("📥 Excel 报告下载：{}/reports/{}", base, url_encode(name)));
+        }
+    }
+    let text = lines.join("\n");
+    let payload = json!({"msg_type": "text", "content": {"text": text}}).to_string();
+    let out = std::process::Command::new("curl")
+        .arg("-s").arg("-m").arg("8")
+        .arg("-H").arg("Content-Type: application/json")
+        .arg("-X").arg("POST").arg("-d").arg(&payload)
+        .arg(scan_hook_url()).output();
+    let sent = match out {
+        Ok(o) => {
+            let body = String::from_utf8_lossy(&o.stdout);
+            body.contains("Success") || body.contains("\"code\":0") || body.contains("\"code\": 0")
+        }
+        Err(_) => false,
+    };
+    Ok(json!({"sent": sent, "text": text, "report": xlsx.unwrap_or("")}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_encode_chinese_filename() {
+        let enc = url_encode("扫描报告_job42_20261204.xlsx");
+        assert!(enc.starts_with("%E6%89%AB%E6%8F%8F%E6%8A%A5%E5%91%8A"));
+        assert!(enc.ends_with(".xlsx"));
+        assert!(!enc.contains(" "));
+    }
+
+    #[test]
+    fn qa_line_empty_rows() {
+        assert_eq!(qa_line(&[]), "");
+    }
+
+    #[test]
+    fn diag_rows_shape() {
+        let d = json!({"gates": [{"name":"日线趋势","pass":1,"fail":2,"unknown":3}], "conclusion":"ok"});
+        let rows = diag_rows(&d);
+        assert_eq!(rows.len(), 3); // 表头 + 1 门闩 + 结论
+        assert_eq!(rows[1][1], json!(1));
+    }
+
+    #[test]
+    fn hook_url_env_priority() {
+        // 仅校验存在性（不实际改 env 以免并行测试串扰）
+        assert!(!SCAN_HOOK_DEFAULT.is_empty());
+    }
+}

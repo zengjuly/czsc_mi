@@ -217,9 +217,25 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
 
     match persist_scan_ex(sql, kind, total, &rows, limit.map(|n| n as i64)) {
         Ok(job_id) => {
+            // W514: 全链路 Rust——扫描落库后原生生成 Excel/HTML 报告 + 飞书通知。
+            // 报告/通知失败不拖垮扫描主流程（只记日志，status 仍为 done）。
+            let mut report = json!(null);
+            let mut notify_result = json!(null);
+            match crate::native_scan_report::write_report(sql, job_id, &rows, kind) {
+                Ok(r) => {
+                    report = r.clone();
+                    let xlsx = r.get("xlsx").and_then(|v| v.as_str()).unwrap_or("");
+                    match crate::native_scan_report::notify(job_id, kind, rows.len(), failed, Some(xlsx)) {
+                        Ok(nr) => notify_result = nr,
+                        Err(e) => eprintln!("[bg-scan/notify] {}", e),
+                    }
+                }
+                Err(e) => eprintln!("[bg-scan/report] {}", e),
+            }
             bg_log_finish(sql, task_id, "done", Some(job_id), rows.len(), "");
             Ok(json!({"ok": true, "task_id": task_id, "status": "done",
-                      "n": rows.len(), "failed": failed, "job_id": job_id, "error": ""}))
+                      "n": rows.len(), "failed": failed, "job_id": job_id,
+                      "report": report, "notify": notify_result, "error": ""}))
         }
         Err(e) => {
             let err = format!("写库失败: {}", e);

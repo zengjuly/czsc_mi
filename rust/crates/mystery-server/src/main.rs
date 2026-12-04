@@ -34,6 +34,7 @@ mod native_sector;
 mod native_scan;
 mod native_bg_scan;
 mod native_market_detail;
+mod native_scan_report;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -147,7 +148,17 @@ async fn main() {
     if args.len() >= 4 && args[1] == "--bg-scan" {
         let kind = args[2].trim().to_string();
         let task_id = args[3].trim().to_string();
+        // W516：兼容 --bg-task-id <id> 终止标记（launch_scan 透传，供 pkill 兜底）；
+        // limit 仅从第 5 个参数中取纯数字，跳过 --bg-task-id 标记。
         let limit = args.get(4).and_then(|s| s.parse::<usize>().ok());
+        if let Some(pos) = args.iter().position(|s| s == "--bg-task-id") {
+            if let Some(mark) = args.get(pos + 1) {
+                if mark != &task_id {
+                    eprintln!("[bg-scan] task_id 终止标记不一致");
+                    std::process::exit(1);
+                }
+            }
+        }
         let sql = crate::data::SqlClient::from_env();
         match native_bg_scan::bg_scan(&sql, &kind, &task_id, limit) {
             Ok(v) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
@@ -1723,13 +1734,15 @@ async fn task_start_handler(
         .map_err(|e| { eprintln!("[task/start ledger] {}", e); StatusCode::BAD_GATEWAY })?;
 
     // 2) systemd-run 拉起独立 CLI（spawn_blocking 避免阻塞 tokio）
-    let cli = st.cli_path.clone();
+    // W516：全链路 Rust——不再拉 Python CLI，直接拉本二进制的 --bg-scan 子进程。
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server"));
     let dbp = st.db_path.clone();
     let log_dir = st.log_dir.clone();
     let tid = task_id.clone();
     let k = kind.to_string();
     let launch = tokio::task::spawn_blocking(move || {
-        launch_scan(&cli, &dbp, &log_dir, &tid, &k)
+        launch_scan(&exe, &dbp, &log_dir, &tid, &k)
     }).await.map_err(|e| { eprintln!("[task/start join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
 
     if let Err(e) = &launch {
@@ -1742,34 +1755,42 @@ async fn task_start_handler(
     })))
 }
 
-/// 构造并执行 systemd-run --user 启动命令（对齐 Python scan_launcher.launch）。
-fn launch_scan(cli: &str, dbp: &str, log_dir: &PathBuf, task_id: &str, kind: &str)
+/// W516：全链路 Rust——systemd-run 拉起本二进制的 `--bg-scan` 子进程。
+/// 对齐 Python launch_scan 的 unit 命名 / 日志路径 / 环境透传 / pkill 兜底，
+/// 但引擎从 `czsc-mi scan --report` 切换为纯 Rust `--bg-scan`（含报告+通知）。
+fn launch_scan(exe: &PathBuf, dbp: &str, log_dir: &PathBuf, task_id: &str, kind: &str)
     -> Result<Value, String>
 {
     use std::process::Command;
     let unit = format!("czsc-mi-scan-{}", task_id);
     let log_file = log_dir.join(format!("scan_{}.log", task_id));
-    let flag = if kind == "market" { "--market" } else { "--watchlist" };
-    // exec CLI scan --resume --bg-task-id {id} --market/--watchlist --report >> log 2>&1
+    // --bg-task-id 标记：与 stop_task_process 的 pkill -f 'bg-task-id {id}' 兜底对齐。
     let inner = format!(
-        "exec {} scan --resume --bg-task-id {} {} --report >> {} 2>&1",
-        shell_quote(cli), task_id, flag, shell_quote(&log_file.to_string_lossy())
+        "exec {} --bg-scan {} {} --bg-task-id {} >> {} 2>&1",
+        shell_quote(&exe.to_string_lossy()),
+        shell_quote(kind), shell_quote(task_id), task_id,
+        shell_quote(&log_file.to_string_lossy())
     );
     let mut cmd = Command::new("systemd-run");
     cmd.arg("--user")
         .arg(format!("--unit={}", unit))
         .arg("--collect")
         .arg(format!("--setenv=MYSTERY_DB_PATH={}", dbp))
+        .arg("--setenv=MYSTERY_SQL_ENABLED=1")
         .arg(format!("--property=WorkingDirectory={}", std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/stock/czsc_mi")).to_string_lossy()))
+            .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/czsc_rust_dev/rust")).to_string_lossy()))
         .arg("/bin/bash").arg("-c").arg(&inner);
-    // 透传 shim 环境（对齐 Python W124）
-    for key in ["MYSTERY_SQL_API", "MYSTERY_SQL_TOKEN", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR"] {
+    // 透传 SQL 网关 + 报告输出 + 飞书环境变量（对齐 launch_sector_scan / W124/W191）。
+    for key in [
+        "MYSTERY_SQL_URL", "MYSTERY_SQL_TOKEN", "MYSTERY_TZ_HOURS",
+        "MYSTERY_SQL_API", "MYSTERY_LOCAL_DB_PATTERNS", "XDG_RUNTIME_DIR",
+        "MYSTERY_OUTPUT_DIR", "MYSTERY_WEB_BASE_URL",
+        "FEISHU_WEBHOOK_SCAN", "FEISHU_WEBHOOK", "MYSTERY_SERVER_NAME",
+    ] {
         if let Ok(v) = std::env::var(key) {
             if !v.is_empty() { cmd.arg(format!("--setenv={}={}", key, v)); }
         }
     }
-    // XDG_RUNTIME_DIR 兜底：systemd-run --user 必需
     if std::env::var("XDG_RUNTIME_DIR").unwrap_or_default().is_empty() {
         let uid = libc_getuid();
         cmd.arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{}", uid));
@@ -1779,8 +1800,7 @@ fn launch_scan(cli: &str, dbp: &str, log_dir: &PathBuf, task_id: &str, kind: &st
         return Err(format!("systemd-run failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(json!({
-        "mode": "systemd-run",
-        "unit": unit,
+        "mode": "systemd-run", "unit": unit, "engine": "native-rust",
         "log": log_file.to_string_lossy(),
         "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
     }))

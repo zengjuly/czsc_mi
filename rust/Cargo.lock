@@ -2204,6 +2204,7 @@ dependencies = [
  "hmac",
  "mystery-core",
  "pbkdf2",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha1",
@@ -3773,6 +3774,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.105.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eedbb371a442ed16337a70bcbe143a1a4a2ecea6b0339dd0a62aa763a10604a"
+dependencies = [
+ "zip",
 ]
 
 [[package]]
