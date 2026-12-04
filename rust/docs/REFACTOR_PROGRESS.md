@@ -6,7 +6,8 @@
 > 修复旧版所有标的挤一行、条件摘要取 last_summary 与命中标的错位的问题。
 > 核心新增 `condition_icon`/`marked_summary`，通知层新增 `watch_table_lines`/`send_watch_table`，
 > 删死函数 `send_watch`。server **64** / core **37** / release 通过，O3 PID 601084 health 200，
-> 本地捕获 3 条 post 消息逐行验证图标与表格，DB 快照恢复零残留。
+> 本地捕获 3 条 post 消息逐行验证图标与表格，DB 快照恢复零残留；
+> **CI run `47306215566`（sha=`aa32b91`）：success**。
 > 详见 `docs/W512_观测提醒条件图标与逐标的表格_自测交付.md`。
 > 历史最新工作：W511 修复飞书观测提醒「命中标的」只显示代码、名称被规则名顶替的问题——
 > `expand_target_records` 的 board（子目录）分支 `name` 写死空串，静态标的空名也未兜底；
@@ -454,8 +455,9 @@
 
 ## 四、下一批计划
 
-1. **六处 DESIGN_DOCUMENT.md 同步校验**：W512 代码与 CI run 待回填；六处副本 md5 一致性待校验。
-   - 注：W498~W511 已 push 至 GitHub origin/main（W511 CI run `47287128071` success）；W512 本批提交。
+1. **六处 DESIGN_DOCUMENT.md 同步校验**：W512 代码 `aa32b91` 与 CI run `47306215566`（success）
+   已落 main；六处副本 md5 一致性待校验。
+   - 注：W498~W512 已 push 至 GitHub origin/main。
 2. **W504 剩余 8 处精度边界（可选）**：MA20 `py_round` 半进位模式、000690 周线锚定 bool
    边界、920839 turnover MA 的 pandas rolling NaN 语义。涉及 indicators_gold 已对拍 56 测试，
    需谨慎回归；不影响计算引擎与展示，优先级低。
