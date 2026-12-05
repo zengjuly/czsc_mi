@@ -107,5 +107,6 @@ mystery-server --cli <subcommand> [args...]
 - [x] 批次 D：mifav + rebuild 8 类 + launch_rebuild（W533 完成，4 场景零差异，104 tests）
 - [x] 批次 E：日报通知 + cron 编排（W534 完成，日报全文逐字符一致，112 tests；E-2 残留回退项另计）
 - [x] 专项 W535：通达信经典 56 行业口径切换（日报「行业板块」sheet + 前端强度表从同花顺切到 `tdx_880`，56/56 逐字段零差异，117 tests）
+- [x] 专项 W536：个股→通达信 56 行业归属映射（injoyai 网络源，5520 行全覆盖，related 逐字段 56/56 零差异，117 tests）
 - [ ] 批次 F：删除 czsc_mi Python 实现（待 E-2 回退路径清零后执行）
 - [ ] E-2 残留：scan / watch check / daily / daily-rebuild / valuation-sync 的 Rust `--cli` 编排入口（当前包装器回退 Python）
