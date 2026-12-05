@@ -36,6 +36,7 @@ mod native_scan;
 mod native_bg_scan;
 mod native_market_detail;
 mod native_scan_report;
+mod native_maintain;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -85,6 +86,21 @@ struct SeriesResp {
 
 #[tokio::main]
 async fn main() {
+    // W526：czsc_mi 本模块维护类 CLI（替代 Python czsc-mi 子命令）。
+    // 用法：mystery-server --cli <audit|cleanup|sync-turnover> [args...]
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if a.len() >= 2 && a[1] == "--cli" {
+            let sub: Vec<&str> = a[2..].iter().map(|s| s.as_str()).collect();
+            match native_maintain::run(&sub) {
+                Some(Ok(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
+                Some(Err(e)) => { eprintln!("[cli] {}", e); std::process::exit(1); }
+                None => { eprintln!("[cli] 未知子命令: {:?}", sub.first()); std::process::exit(2); }
+            }
+            return;
+        }
+    }
+
     // W499：bg 后台扫描子进程模式（systemd-run 拉起本二进制，不启 HTTP server）。
     // 用法：mystery-server --bg-sector <code> <name> <task_id> --bg-task-id <task_id>
     // 与 `launch_sector_scan` 对齐；--bg-task-id 供 stop_task_process 的 pkill 兜底。
