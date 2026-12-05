@@ -42,6 +42,7 @@ mod native_minute_macd;
 mod native_mifav;
 mod native_rebuild;
 mod native_notify;
+mod tdx_industries;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -150,6 +151,33 @@ async fn main() {
         println!("{}", serde_json::to_string(
             &native_market_detail::market_detail(&sql, &kind, &code, &name)
         ).unwrap_or_else(|_| "{}".into()));
+        return;
+    }
+
+    // W535：日报报告只读生成 CLI（不写库、不发通知，仅写 MYSTERY_OUTPUT_DIR）。
+    // 用法：mystery-server --report-dry [limit]
+    if args.len() >= 2 && args[1] == "--report-dry" {
+        let limit = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(5);
+        let sql = crate::data::SqlClient::from_env();
+        let (rows, failed) = crate::native_bg_scan::build_scan_rows(&sql, "watchlist", Some(limit))
+            .unwrap_or_else(|e| { eprintln!("[report-dry] {}", e); std::process::exit(1); });
+        match crate::native_scan_report::write_report(&sql, 0, &rows, "watchlist") {
+            Ok(v) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
+            Err(e) => { eprintln!("[report-dry] write_report: {}", e); std::process::exit(1); }
+        }
+        let _ = failed;
+        return;
+    }
+
+    // W535：日报「行业板块」sheet 只读对拍 CLI（不写库、不发通知，安全）。
+    // 用法：mystery-server --sector-rows-dry
+    // 输出 sector_rows() 的全部行（通达信经典 56 行业全景），供端到端验证。
+    if args.len() >= 2 && args[1] == "--sector-rows-dry" {
+        let sql = crate::data::SqlClient::from_env();
+        let rows = crate::native_scan_report::sector_rows(&sql, &[]);
+        println!("{}", serde_json::to_string(&json!({
+            "ok": true, "n": rows.len(), "rows": rows
+        })).unwrap_or_else(|_| "{}".into()));
         return;
     }
 
