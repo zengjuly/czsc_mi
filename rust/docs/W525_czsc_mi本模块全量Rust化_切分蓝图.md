@@ -103,4 +103,5 @@ mystery-server --cli <subcommand> [args...]
 - [x] 本蓝图归档
 - [x] 批次 A：纯本地三件套（W526 已完成，4 项对拍零差异）
 - [x] 批次 B：取数写库类（W527 sync-major-indexes + W528 sector-sync-kline + W529 sync-shares + W530 rebuild-meta + W531 sync-daily 全部完成，对拍零差异）
-- [ ] 批次 C–F
+- [x] 批次 C：分钟 MACD（W532 minute-macd 5 action + format-notify，对拍零差异）
+- [ ] 批次 D–F
