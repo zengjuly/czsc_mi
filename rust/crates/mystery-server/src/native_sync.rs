@@ -502,6 +502,7 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
     match args.first() {
         Some(&"sync-major-indexes") => Some(run_major_indexes(args)),
         Some(&"sector-sync-kline") => Some(run_sector_sync_kline(args)),
+        Some(&"sync-shares") => Some(run_sync_shares(args)),
         _ => None,
     }
 }
@@ -569,6 +570,226 @@ fn run_major_indexes(args: &[&str]) -> Result<Value, String> {
     }))
 }
 
+// ---------------- W529：sync-shares（流通股本快照） ----------------
+
+/// 任意库内码 → thscode：sh.600519 / sh600519 → 600519.SH（等价 sync_shares._to_thscode）。
+fn to_thscode(code: &str) -> String {
+    let s = code.replace('.', "");
+    let head = s.get(..2).unwrap_or("").to_lowercase();
+    if head == "sh" || head == "sz" || head == "bj" {
+        format!("{}.{}", &s[2..], head.to_uppercase())
+    } else {
+        code.to_uppercase()
+    }
+}
+
+/// 股本推算：float_market_cap / last_price（等价 estimate_float_shares）。
+fn estimate_float_shares(cap: Option<f64>, px: Option<f64>) -> Option<f64> {
+    match (cap, px) {
+        (Some(c), Some(p)) if c > 0.0 && p > 0.0 => Some(c / p),
+        _ => None,
+    }
+}
+
+/// 跳变校验：|new-old|/old > 0.03（等价 shares_changed_enough）。
+fn shares_changed_enough(old: f64, new: f64) -> bool {
+    if old <= 0.0 { return false; }
+    (new - old).abs() / old > 0.03
+}
+
+/// 读股本同步状态文件 <db>.shares_state 的 last_sync。
+fn last_shares_sync(db_path: &str) -> Option<String> {
+    let p = format!("{}.shares_state", db_path);
+    let s = std::fs::read_to_string(p).ok()?;
+    let v: Value = serde_json::from_str(&s).ok()?;
+    v.get("last_sync").and_then(|x| x.as_str()).map(|s| s.to_string())
+}
+
+/// 写股本同步状态文件。
+fn record_shares_sync(db_path: &str, as_of: &str) {
+    let p = format!("{}.shares_state", db_path);
+    // 对齐 Python json.dump 默认格式（冒号后带空格），保证状态文件字节级同构。
+    let escaped = as_of.replace('\\', "\\\\").replace('"', "\\\"");
+    let _ = std::fs::write(p, format!("{{\"last_sync\": \"{}\"}}", escaped));
+}
+
+/// 读 watchlist.json 的 symbol 列表。
+fn watchlist_symbols() -> Vec<String> {
+    let p = std::env::var("MYSTERY_WATCHLIST")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".to_string());
+    let s = match std::fs::read_to_string(&p) { Ok(s) => s, Err(_) => return vec![] };
+    let v: Value = match serde_json::from_str(&s) { Ok(v) => v, Err(_) => return vec![] };
+    match v {
+        Value::Array(a) => a.iter().filter_map(|it| {
+            if let Some(sym) = it.get("symbol").and_then(|x| x.as_str()) { Some(sym.to_string()) }
+            else if let Some(s) = it.as_str() { Some(s.to_string()) }
+            else { None }
+        }).collect(),
+        _ => vec![],
+    }
+}
+
+/// sync-shares 主实现（force / 普通对账 / fresh-skip；--from-adjustments 暂不支持）。
+fn run_sync_shares(args: &[&str]) -> Result<Value, String> {
+    if has_flag(args, "--from-adjustments") {
+        return Err("--from-adjustments 需 duckdb 读除权事件，本批次暂未 Rust 化".into());
+    }
+    let force = has_flag(args, "--force");
+    let as_of = arg(args, "--as-of").map(|s| s.to_string())
+        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    let fresh_skip_days: Option<i64> = arg(args, "--fresh-skip-days").and_then(|s| s.parse().ok());
+    let fixture = arg(args, "--fuyao-json"); // 单个 JSON 文件：auction-snapshot 结果数组
+
+    let path = db_path();
+    let mut conn = Connection::open(&path).map_err(|e| format!("打开 DB 失败: {}", e))?;
+
+    // 证券列表
+    let codes: Vec<String> = {
+        let specified = args_multi(args, "--code");
+        if !specified.is_empty() {
+            specified.iter().map(|s| s.to_string()).collect()
+        } else if has_flag(args, "--watchlist") {
+            watchlist_symbols()
+        } else {
+            let mut st = conn.prepare(
+                "SELECT code FROM stock_industry_info \
+                 WHERE code_name IS NOT NULL AND code_name != '' \
+                 AND (type='1' OR type IS NULL)").map_err(|e| e.to_string())?;
+            st.query_map([], |r| r.get::<_, String>(0))
+                .map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+        }
+    };
+    let codes: Vec<String> = codes.into_iter().filter(|c| !c.is_empty()).collect();
+    if codes.is_empty() {
+        return Ok(json!({
+            "as_of": as_of, "fetched": 0, "written": 0,
+            "skipped_small_change": 0, "failed": 0, "unchanged_event": 0,
+            "note": "证券列表为空，跳过（先跑 sync 或检查缓存）"
+        }));
+    }
+
+    let thscodes: Vec<String> = codes.iter().map(|c| to_thscode(c)).collect();
+    let mut code_by_ths: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (c, t) in codes.iter().zip(thscodes.iter()) {
+        code_by_ths.insert(t.clone(), c.clone());
+    }
+
+    // fresh-skip：距上次快照 as_of 不足 N 天的票跳过
+    let mut skipped_recent = 0usize;
+    let mut active_thscodes = thscodes.clone();
+    if let Some(n) = fresh_skip_days {
+        if !force {
+            let cut = NaiveDate::parse_from_str(&as_of, "%Y-%m-%d").ok()
+                .and_then(|d| d.checked_sub_signed(chrono::Duration::days(n)))
+                .map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            if !cut.is_empty() {
+                let mut st = conn.prepare(
+                    "SELECT DISTINCT thscode FROM float_share_snapshot WHERE as_of >= ?1")
+                    .map_err(|e| e.to_string())?;
+                let fresh: std::collections::HashSet<String> = st.query_map(params![cut], |r| r.get::<_, String>(0))
+                    .map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+                skipped_recent = active_thscodes.iter().filter(|t| fresh.contains(*t)).count();
+                active_thscodes.retain(|t| !fresh.contains(t));
+            }
+        }
+    }
+
+    // 取 auction-snapshot：fixture 或 fuyao 子进程
+    let snaps: Vec<Value> = if let Some(f) = fixture {
+        let s = std::fs::read_to_string(f).map_err(|e| format!("读 fixture 失败: {}", e))?;
+        match serde_json::from_str(&s) {
+            Ok(Value::Array(a)) => a,
+            Ok(v @ Value::Object(_)) => vec![v],
+            _ => vec![],
+        }
+    } else {
+        // 生产：fuyao auction-snapshot --thscodes <csv> --stage final（≤100/批）
+        let script = std::env::var("THS_FUYAO_SCRIPT")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/Financial-API/python/toolkit/fuyao/scripts/fuyao.py".into());
+        let py = std::env::var("THS_FUYAO_PYTHON")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/python".into());
+        let mut out = Vec::new();
+        for chunk in active_thscodes.chunks(100) {
+            let res = Command::new(&py).arg(&script).arg("--compact").arg("auction-snapshot")
+                .arg("--thscodes").arg(chunk.join(",")).arg("--stage").arg("final").output();
+            if let Ok(o) = res {
+                if o.status.success() {
+                    let s = String::from_utf8_lossy(&o.stdout);
+                    if let Ok(Value::Array(items)) = serde_json::from_str(s.trim()) {
+                        for x in items {
+                            if let Some(list) = x.get("item").and_then(|v| v.as_array()) {
+                                out.extend(list.iter().cloned());
+                            } else { out.push(x); }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+
+    // 过滤：只保留目标 thscode 且有 thscode 字段的项（等价 get_auction_snapshot 的归一）
+    let wanted: std::collections::HashSet<&str> = active_thscodes.iter().map(|s| s.as_str()).collect();
+    let mut written = 0usize;
+    let mut small = 0usize;
+    let mut failed = 0usize;
+
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut to_write: Vec<(String, String, Option<f64>, Option<f64>, Option<f64>)> = Vec::new();
+    for it in &snaps {
+        let thscode = match it.get("thscode").and_then(|x| x.as_str()) {
+            Some(t) => t.to_string(),
+            None => continue,
+        };
+        if !wanted.contains(thscode.as_str()) { continue; }
+        let cap = norm_f(it.get("float_market_cap"));
+        let px = norm_f(it.get("last_price"));
+        let shares = match estimate_float_shares(cap, px) {
+            Some(s) => s,
+            None => { failed += 1; continue; }
+        };
+        // 旧快照（as_of <= 本次 as_of）：get_float_share(thscode) 默认取最新
+        let old: Option<f64> = {
+            let mut st = match tx.prepare(
+                "SELECT float_shares FROM float_share_snapshot WHERE thscode=?1 \
+                 ORDER BY as_of DESC LIMIT 1") { Ok(s) => Some(s), Err(_) => None };
+            if let Some(ref mut st) = st {
+                st.query_row(params![thscode], |r| r.get::<_, Option<f64>>(0)).ok().flatten()
+            } else { None }
+        };
+        if !force {
+            if let Some(o) = old {
+                if o > 0.0 && !shares_changed_enough(o, shares) {
+                    small += 1;
+                    continue;
+                }
+            }
+        }
+        to_write.push((thscode, as_of.clone(), cap, px, Some(shares)));
+    }
+    {
+        let mut st = tx.prepare(
+            "INSERT OR REPLACE INTO float_share_snapshot \
+             (thscode, as_of, float_market_cap, last_price, float_shares, source) \
+             VALUES (?1,?2,?3,?4,?5,'auction_final')").map_err(|e| e.to_string())?;
+        for (t, d, cap, px, sh) in &to_write {
+            st.execute(params![t, d, cap, px, sh]).map_err(|e| e.to_string())?;
+        }
+    }
+    written = to_write.len();
+    tx.commit().map_err(|e| e.to_string())?;
+
+    if written > 0 {
+        record_shares_sync(&path, &as_of);
+    }
+    Ok(json!({
+        "as_of": as_of, "fetched": snaps.len(), "written": written,
+        "skipped_small_change": small,
+        "skipped_recent": skipped_recent, "failed": failed,
+        "targets": codes.len(), "unchanged_event": 0,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +843,26 @@ mod tests {
     #[test]
     fn test_sector_fuyao_code() {
         assert_eq!(sector_fuyao_code("ths_880008"), "880008.TI");
+    }
+
+    #[test]
+    fn test_to_thscode() {
+        assert_eq!(to_thscode("sh.600519"), "600519.SH");
+        assert_eq!(to_thscode("sh600519"), "600519.SH");
+        assert_eq!(to_thscode("sz.000001"), "000001.SZ");
+    }
+
+    #[test]
+    fn test_estimate_float_shares() {
+        assert_eq!(estimate_float_shares(Some(1000.0), Some(10.0)), Some(100.0));
+        assert_eq!(estimate_float_shares(Some(0.0), Some(10.0)), None);
+        assert_eq!(estimate_float_shares(None, Some(10.0)), None);
+    }
+
+    #[test]
+    fn test_shares_changed_enough() {
+        assert!(shares_changed_enough(100.0, 105.0));  // 5% > 3%
+        assert!(!shares_changed_enough(100.0, 102.0)); // 2% < 3%
+        assert!(!shares_changed_enough(0.0, 100.0));
     }
 }
