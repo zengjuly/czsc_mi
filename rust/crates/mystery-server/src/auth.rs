@@ -80,6 +80,15 @@ fn sign(payload: &str, c: &Credential) -> String {
     hex[..32].to_string()
 }
 
+/// W534：供 native_notify 构造报告详情链接（对齐 Python make_auth_token）。
+/// 凭据缺失时返回空串（Python 同样返回 ）。
+pub fn make_auth_token() -> String {
+    match cred() {
+        Some(c) => make_token(&c),
+        None => String::new(),
+    }
+}
+
 fn make_token(c: &Credential) -> String {
     let exp = now_unix() + TOKEN_TTL;
     // nonce：用时间+进程内计数拼一个随机串（无 rand 依赖，够用）
