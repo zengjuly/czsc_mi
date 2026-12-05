@@ -101,5 +101,6 @@ mystery-server --cli <subcommand> [args...]
 - [x] 边界确认（用户 2026-12-05）
 - [x] 入口全景盘点
 - [x] 本蓝图归档
-- [ ] 批次 A：纯本地三件套
-- [ ] 批次 B–F
+- [x] 批次 A：纯本地三件套（W526 已完成，4 项对拍零差异）
+- [x] 批次 B：取数写库类（W527 sync-major-indexes + W528 sector-sync-kline + W529 sync-shares + W530 rebuild-meta + W531 sync-daily 全部完成，对拍零差异）
+- [ ] 批次 C–F
