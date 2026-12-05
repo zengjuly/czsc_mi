@@ -105,4 +105,5 @@ mystery-server --cli <subcommand> [args...]
 - [x] 批次 B：取数写库类（W527 sync-major-indexes + W528 sector-sync-kline + W529 sync-shares + W530 rebuild-meta + W531 sync-daily 全部完成，对拍零差异）
 - [x] 批次 C：分钟 MACD（W532 minute-macd 5 action + format-notify，对拍零差异）
 - [x] 批次 D：mifav-sync + rebuild 8 类 + launch_rebuild 切 Rust（W533，对拍零差异）
-- [ ] 批次 E–F
+- [x] 批次 E：日报通知 Rust 化（W534 native_notify --cli notify，对拍逐字符一致）+ cron 已覆盖子命令切换（包装器 + .stockrc + crontab 3 处）；scan/watch/daily/daily-rebuild/valuation-sync 编排层待 E-2
+- [ ] 批次 E-2 + F
