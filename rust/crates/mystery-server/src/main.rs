@@ -37,6 +37,7 @@ mod native_bg_scan;
 mod native_market_detail;
 mod native_scan_report;
 mod native_maintain;
+mod native_sync;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -92,7 +93,9 @@ async fn main() {
         let a: Vec<String> = std::env::args().collect();
         if a.len() >= 2 && a[1] == "--cli" {
             let sub: Vec<&str> = a[2..].iter().map(|s| s.as_str()).collect();
-            match native_maintain::run(&sub) {
+            let handled = if let Some(r) = native_sync::run(&sub) { Some(r) }
+                          else { native_maintain::run(&sub) };
+            match handled {
                 Some(Ok(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
                 Some(Err(e)) => { eprintln!("[cli] {}", e); std::process::exit(1); }
                 None => { eprintln!("[cli] 未知子命令: {:?}", sub.first()); std::process::exit(2); }
