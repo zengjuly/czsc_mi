@@ -503,6 +503,7 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
         Some(&"sync-major-indexes") => Some(run_major_indexes(args)),
         Some(&"sector-sync-kline") => Some(run_sector_sync_kline(args)),
         Some(&"sync-shares") => Some(run_sync_shares(args)),
+        Some(&"rebuild-meta") => Some(run_rebuild_meta(args)),
         _ => None,
     }
 }
@@ -790,6 +791,102 @@ fn run_sync_shares(args: &[&str]) -> Result<Value, String> {
     }))
 }
 
+/// to_db_code：对齐 rebuild_meta_from_marketdb.py —— thscode 取点号前，
+/// ex 默认取点号后；SH/SS→sh. SZ→sz. BJ→bj.，其余 None。
+fn to_db_code(thscode: &str, exchange: &str) -> Option<String> {
+    let code = thscode.split('.').next().unwrap_or("");
+    let ex = if !exchange.is_empty() {
+        exchange.to_uppercase()
+    } else if let Some((_, tail)) = thscode.split_once('.') {
+        tail.to_uppercase()
+    } else {
+        String::new()
+    };
+    match ex.as_str() {
+        "SH" | "SS" => Some(format!("sh.{}", code)),
+        "SZ" => Some(format!("sz.{}", code)),
+        "BJ" => Some(format!("bj.{}", code)),
+        _ => None,
+    }
+}
+
+/// W530: rebuild-meta —— 从 MarketDB(dim_symbol) 重建股票名称表。
+/// 数据源 duckdb 属外部项目(F Financial-API)，保留 Python；Rust 负责编排+写库。
+/// --dim-json 注入 dim_symbol 行(fixture 对拍绕开 duckdb 在线不可复现)；
+/// 生产模式通过外部 Python 读 duckdb 吐 JSON 后由本函数消费。
+fn run_rebuild_meta(args: &[&str]) -> Result<Value, String> {
+    let path = db_path();
+    let dim_json = arg(args, "--dim-json");
+
+    let rows: Vec<(String, String, String)> = if let Some(f) = dim_json {
+        let txt = std::fs::read_to_string(f).map_err(|e| format!("读取dim-json失败: {}", e))?;
+        let v: Value = serde_json::from_str(&txt).map_err(|e| format!("解析dim-json失败: {}", e))?;
+        let arr = v.as_array().ok_or("dim-json 顶层须为数组")?;
+        let mut out = Vec::new();
+        for r in arr {
+            let thscode = r.get("thscode").and_then(|x| x.as_str())
+                .or_else(|| r.get(0).and_then(|x| x.as_str())).unwrap_or("").to_string();
+            let name = r.get("name").and_then(|x| x.as_str())
+                .or_else(|| r.get(1).and_then(|x| x.as_str())).unwrap_or("").to_string();
+            let exchange = r.get("exchange").and_then(|x| x.as_str())
+                .or_else(|| r.get(2).and_then(|x| x.as_str())).unwrap_or("").to_string();
+            // 对齐 Python: WHERE name IS NOT NULL AND length(name)>0
+            if !name.is_empty() { out.push((thscode, name, exchange)); }
+        }
+        out
+    } else {
+        // 生产：调外部 Python 读 duckdb（数据源保留），标准输出 JSON。
+        let script = std::env::var("MYSTERY_DIM_EXPORT_SCRIPT")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/scripts/export_dim_symbol.py".to_string());
+        let out = std::process::Command::new("/home/ubuntu/stock/venv/bin/python")
+            .arg(&script).output().map_err(|e| format!("调dim导出失败: {}", e))?;
+        if !out.status.success() {
+            return Err(format!("dim导出失败: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("dim导出JSON解析失败: {}", e))?;
+        let arr = v.as_array().ok_or("dim导出须为数组")?;
+        let mut out2 = Vec::new();
+        for r in arr {
+            let thscode = r.get("thscode").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let name = r.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let exchange = r.get("exchange").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            if !name.is_empty() { out2.push((thscode, name, exchange)); }
+        }
+        out2
+    };
+
+    let mut conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut n_ins = 0usize;
+    let mut n_upd = 0usize;
+    for (thscode, name, exchange) in &rows {
+        let dbc = match to_db_code(thscode, exchange) { Some(x) => x, None => continue };
+        let exists: bool = tx.query_row(
+            "SELECT 1 FROM stock_industry_info WHERE code=?1", params![dbc],
+            |_| Ok(true),
+        ).unwrap_or(false);
+        if exists {
+            // UPDATE 仅在 code_name 空时写入（但 n_upd 无论是否真更新都 +1，对齐 Python）
+            let _ = tx.execute(
+                "UPDATE stock_industry_info SET code_name=?1 WHERE code=?2 AND (code_name IS NULL OR code_name='')",
+                params![name, dbc],
+            );
+            n_upd += 1;
+        } else {
+            let _ = tx.execute(
+                "INSERT INTO stock_industry_info (code,code_name,type) VALUES (?1,?2,'1')",
+                params![dbc, name],
+            );
+            n_ins += 1;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+
+    Ok(json!({
+        "ok": true, "rows": rows.len(), "insert": n_ins, "updated": n_upd,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,5 +961,14 @@ mod tests {
         assert!(shares_changed_enough(100.0, 105.0));  // 5% > 3%
         assert!(!shares_changed_enough(100.0, 102.0)); // 2% < 3%
         assert!(!shares_changed_enough(0.0, 100.0));
+    }
+
+    #[test]
+    fn test_to_db_code() {
+        assert_eq!(to_db_code("600519.SH", "SH"), Some("sh.600519".into()));
+        assert_eq!(to_db_code("000001.SZ", ""), Some("sz.000001".into()));
+        assert_eq!(to_db_code("600519.SS", "SS"), Some("sh.600519".into()));
+        assert_eq!(to_db_code("430047.BJ", "BJ"), Some("bj.430047".into()));
+        assert_eq!(to_db_code("600519.XX", "XX"), None);
     }
 }
