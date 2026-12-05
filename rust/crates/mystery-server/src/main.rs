@@ -39,6 +39,8 @@ mod native_scan_report;
 mod native_maintain;
 mod native_sync;
 mod native_minute_macd;
+mod native_mifav;
+mod native_rebuild;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -96,6 +98,8 @@ async fn main() {
             let sub: Vec<&str> = a[2..].iter().map(|s| s.as_str()).collect();
             let handled = if let Some(r) = native_sync::run(&sub) { Some(r) }
                           else if let Some(r) = native_minute_macd::run(&sub) { Some(r) }
+                          else if let Some(r) = native_mifav::run(&sub) { Some(r) }
+                          else if let Some(r) = native_rebuild::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };
             match handled {
                 Some(Ok(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),
@@ -1535,7 +1539,7 @@ async fn rebuild_start_handler(
     })))
 }
 
-/// systemd-run 拉起 `czsc-mi rebuild --target X --bg-task-id id`。
+/// systemd-run 拉起 Rust 原生重建 CLI `mystery-server --cli rebuild --target X --bg-task-id id`。
 fn launch_rebuild(
     cli: &str, dbp: &str, log_dir: &PathBuf, task_id: &str,
     target: &str, days: Option<i64>, skip_dividend: bool,
@@ -1543,9 +1547,15 @@ fn launch_rebuild(
     use std::process::Command;
     let unit = format!("czsc-mi-scan-{}", task_id);
     let log_file = log_dir.join(format!("rebuild_{}_{}.log", target, task_id));
+    // W533：切 Rust 原生入口——默认用本二进制（current_exe），env 可覆盖；`cli` 参数保留兼容签名。
+    let native_cli = std::env::var("MYSTERY_NATIVE_CLI").unwrap_or_else(|_| {
+        std::env::current_exe().ok()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| cli.to_string())
+    });
     let mut inner = format!(
-        "exec {} rebuild --target {} --bg-task-id {}",
-        shell_quote(cli), shell_quote(target), shell_quote(task_id)
+        "exec {} --cli rebuild --target {} --bg-task-id {}",
+        shell_quote(&native_cli), shell_quote(target), shell_quote(task_id)
     );
     if let Some(d) = days { inner.push_str(&format!(" --days {}", d)); }
     if target == "financial" && skip_dividend { inner.push_str(" --skip-dividend"); }
