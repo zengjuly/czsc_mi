@@ -38,6 +38,7 @@ mod native_market_detail;
 mod native_scan_report;
 mod native_maintain;
 mod native_sync;
+mod native_minute_macd;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
 #[cfg(test)]
@@ -94,6 +95,7 @@ async fn main() {
         if a.len() >= 2 && a[1] == "--cli" {
             let sub: Vec<&str> = a[2..].iter().map(|s| s.as_str()).collect();
             let handled = if let Some(r) = native_sync::run(&sub) { Some(r) }
+                          else if let Some(r) = native_minute_macd::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };
             match handled {
                 Some(Ok(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),

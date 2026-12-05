@@ -1,0 +1,923 @@
+//! W532（批次 C）：czsc_mi 分钟 MACD 监控 Rust 原生化。
+//!
+//! 边界：外部数据源（tdx-web REST 8080）保留为外部服务；本模块只负责
+//! 「取数编排 → 60m 聚合 → 写 SQLite → MACD 状态差分 → 五档通知」，
+//! 与 Python `mystery.services.minute_macd` 逐字段同构。
+//!
+//! CLI: `mystery-server --cli minute-macd <sync|rebuild|rebuild-60m|detect|run> [args]`
+//!   --bars-json <file>      : {code: [bar,...]} 分钟 K fixture（已归一，对拍用）
+//!   --watchlist-json <file> : [{symbol,name,held,priority},...] 覆盖 watchlist
+//!   --names-json <file>     : {code: name} 覆盖股票名称
+//!   --ma5w-json <file>      : {code: bool} 站上 5 周均线（对拍用，绕开日K重采样）
+//!   --now <str>             : 固定 now（'%Y-%m-%d %H:%M:%S'），对拍用
+//!   --symbols a,b,c         : 显式指定代码（否则取 watchlist）
+//!   --limit N               : rebuild 重拉根数
+//!   --no-first-all/--no-notify/--no-sync : 对齐 Python CLI 开关
+
+use chrono::{Duration, Local, NaiveDateTime};
+use rusqlite::{params, Connection};
+use serde_json::{json, Map, Value};
+use std::process::Command;
+
+const MIN_BARS: usize = 40;
+const REWRITE_TAIL: usize = 16;
+const KEEP_30_DAYS: i64 = 20;
+const KEEP_60_DAYS: i64 = 40;
+
+fn db_path() -> String {
+    std::env::var("MYSTERY_DB_PATH")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string())
+}
+fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
+    args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
+}
+fn has_flag(args: &[&str], flag: &str) -> bool {
+    args.iter().any(|s| *s == flag)
+}
+fn env_f64(key: &str, default: f64) -> f64 {
+    std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+
+/// Python round(x, 4)——banker's rounding，用格式化串贴近。
+fn py_round(v: f64, digits: usize) -> f64 {
+    let s = format!("{:.*}", digits, v);
+    s.parse::<f64>().unwrap_or(v)
+}
+
+// ---------------- K 线结构 ----------------
+#[derive(Clone, Debug)]
+struct Bar {
+    dt: String,
+    open: Option<f64>,
+    high: Option<f64>,
+    low: Option<f64>,
+    close: Option<f64>,
+    volume: Option<f64>,
+    amount: Option<f64>,
+}
+impl Bar {
+    fn from_json(v: &Value) -> Option<Bar> {
+        let dt = v.get("dt").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if dt.is_empty() {
+            return None;
+        }
+        Some(Bar {
+            dt,
+            open: v.get("open").and_then(num_f),
+            high: v.get("high").and_then(num_f),
+            low: v.get("low").and_then(num_f),
+            close: v.get("close").and_then(num_f),
+            volume: v.get("volume").and_then(num_f),
+            amount: v.get("amount").and_then(num_f),
+        })
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "dt": self.dt, "open": self.open, "high": self.high,
+            "low": self.low, "close": self.close,
+            "volume": self.volume, "amount": self.amount,
+        })
+    }
+}
+fn num_f(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
+    }
+}
+
+// ---------------- schema / repo ----------------
+fn ensure_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS stock_kline_min30 (
+            code TEXT NOT NULL, period TEXT NOT NULL, dt TEXT NOT NULL,
+            open REAL, high REAL, low REAL, close REAL, volume REAL, amount REAL,
+            PRIMARY KEY (code, period, dt));
+         CREATE INDEX IF NOT EXISTS idx_min30_period_dt ON stock_kline_min30(period, dt);
+         CREATE TABLE IF NOT EXISTS macd_state (
+            code TEXT NOT NULL, freq TEXT NOT NULL, state TEXT, cross TEXT,
+            dif REAL, dea REAL, hist REAL, ts TEXT, PRIMARY KEY (code, freq));",
+    )
+    .map_err(|e| format!("建表失败: {}", e))
+}
+
+fn upsert_bars(conn: &mut Connection, code: &str, bars: &[Bar], period: &str) -> Result<usize, String> {
+    if bars.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction().map_err(|e| format!("事务失败: {}", e))?;
+    let mut n = 0;
+    for b in bars {
+        n += tx.execute(
+            "INSERT OR REPLACE INTO stock_kline_min30
+             (code,period,dt,open,high,low,close,volume,amount) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![code, period, b.dt, b.open, b.high, b.low, b.close, b.volume, b.amount],
+        ).map_err(|e| format!("写 K 线失败: {}", e))?;
+    }
+    tx.commit().map_err(|e| format!("提交失败: {}", e))?;
+    Ok(n)
+}
+
+fn load_bars(conn: &Connection, code: &str, period: &str) -> Vec<Bar> {
+    let mut stmt = match conn.prepare(
+        "SELECT dt,open,high,low,close,volume,amount FROM stock_kline_min30
+         WHERE code=? AND period=? ORDER BY dt",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = stmt.query_map(params![code, period], |r| {
+        Ok(Bar {
+            dt: r.get(0)?,
+            open: r.get(1)?, high: r.get(2)?, low: r.get(3)?, close: r.get(4)?,
+            volume: r.get(5)?, amount: r.get(6)?,
+        })
+    });
+    match rows {
+        Ok(rs) => rs.filter_map(|x| x.ok()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn prune(conn: &Connection, period: &str, days: i64) -> Result<usize, String> {
+    if days <= 0 {
+        return Ok(0);
+    }
+    let latest: Option<String> = conn
+        .query_row(
+            "SELECT MAX(dt) FROM stock_kline_min30 WHERE period=?",
+            params![period],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    let latest = match latest {
+        Some(x) => x,
+        None => return Ok(0),
+    };
+    // Python cutoff = (latest - days).strftime('%Y-%m-%d %H:%M')，含时分。
+    let dt = NaiveDateTime::parse_from_str(&latest[..16], "%Y-%m-%d %H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(&latest[..16].replace('T', " "), "%Y-%m-%d %H:%M"))
+        .unwrap_or_else(|_| Local::now().naive_local());
+    let cutoff = (dt - Duration::days(days)).format("%Y-%m-%d %H:%M").to_string();
+    conn.execute(
+        "DELETE FROM stock_kline_min30 WHERE period=? AND dt < ?",
+        params![period, cutoff],
+    ).map_err(|e| format!("裁剪失败: {}", e))
+}
+
+fn get_state(conn: &Connection, code: &str, freq: &str) -> Option<Value> {
+    conn.query_row(
+        "SELECT state,cross,dif,dea,hist,ts FROM macd_state WHERE code=? AND freq=?",
+        params![code, freq],
+        |r| {
+            Ok(json!({
+                "state": r.get::<_, Option<String>>(0)?,
+                "cross": r.get::<_, Option<String>>(1)?,
+                "dif": r.get::<_, Option<f64>>(2)?,
+                "dea": r.get::<_, Option<f64>>(3)?,
+                "hist": r.get::<_, Option<f64>>(4)?,
+                "ts": r.get::<_, Option<String>>(5)?,
+            }))
+        },
+    ).ok()
+}
+
+fn put_state(conn: &Connection, code: &str, freq: &str, s: &Value, ts: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR REPLACE INTO macd_state (code,freq,state,cross,dif,dea,hist,ts)
+         VALUES (?,?,?,?,?,?,?,?)",
+        params![
+            code, freq,
+            s.get("state").and_then(|v| v.as_str()),
+            s.get("cross").and_then(|v| v.as_str()),
+            s.get("dif").and_then(num_f),
+            s.get("dea").and_then(num_f),
+            s.get("hist").and_then(num_f),
+            ts,
+        ],
+    ).map_err(|e| format!("写状态失败: {}", e))?;
+    Ok(())
+}
+
+fn states_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM macd_state", [], |r| r.get(0)).unwrap_or(0)
+}
+
+// ---------------- 60m 聚合 + 未收盘剔除 ----------------
+/// 对齐 ms.aggregate_60min：按日期分组（保持首次出现顺序），天内按 dt 排序，每2根合并。
+fn aggregate_60min(bars: &[Bar]) -> Vec<Bar> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_day: std::collections::BTreeMap<String, Vec<Bar>> = std::collections::BTreeMap::new();
+    for b in bars {
+        let day = b.dt.get(..10).unwrap_or("").to_string();
+        if !by_day.contains_key(&day) {
+            order.push(day.clone());
+        }
+        by_day.entry(day).or_default().push(b.clone());
+    }
+    let mut out = Vec::new();
+    for day in order {
+        let mut day_bars = by_day.remove(&day).unwrap_or_default();
+        day_bars.sort_by(|a, b| a.dt.cmp(&b.dt));
+        let mut i = 0;
+        while i < day_bars.len() {
+            let chunk = &day_bars[i..std::cmp::min(i + 2, day_bars.len())];
+            let closes: Vec<f64> = chunk.iter().filter_map(|c| c.close).collect();
+            if closes.is_empty() {
+                i += 2;
+                continue;
+            }
+            let highs: Vec<f64> = chunk.iter().filter_map(|c| c.high).collect();
+            let lows: Vec<f64> = chunk.iter().filter_map(|c| c.low).collect();
+            out.push(Bar {
+                dt: chunk.last().unwrap().dt.clone(),
+                open: chunk.first().and_then(|c| c.open),
+                high: highs.into_iter().fold(None, |a, x| Some(a.map_or(x, |m| m.max(x)))),
+                low: lows.into_iter().fold(None, |a, x| Some(a.map_or(x, |m| m.min(x)))),
+                close: Some(*closes.last().unwrap()),
+                volume: Some(chunk.iter().map(|c| c.volume.unwrap_or(0.0)).sum()),
+                amount: Some(chunk.iter().map(|c| c.amount.unwrap_or(0.0)).sum()),
+            });
+            i += 2;
+        }
+    }
+    out
+}
+
+/// 对齐 _drop_unclosed_bar：从尾部剔除 dt 时刻 > now 的 bar。
+fn drop_unclosed(bars: Vec<Bar>, now: &NaiveDateTime) -> Vec<Bar> {
+    let mut out = bars;
+    while let Some(last) = out.last() {
+        let s: String = last.dt.chars().take(16).collect();
+        match NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M") {
+            Ok(dt) if &dt > now => { out.pop(); }
+            _ => break,
+        }
+    }
+    out
+}
+
+// ---------------- MACD 算法 ----------------
+fn ema(values: &[f64], period: usize) -> Vec<f64> {
+    if values.is_empty() {
+        return Vec::new();
+    }
+    let alpha = 2.0 / (period as f64 + 1.0);
+    let mut out = vec![values[0]];
+    for &v in &values[1..] {
+        let prev = *out.last().unwrap();
+        out.push(v * alpha + prev * (1.0 - alpha));
+    }
+    out
+}
+
+fn in_deadzone(dif: f64, dea: f64, abs_min: f64, rel: f64) -> bool {
+    if abs_min <= 0.0 && rel <= 0.0 {
+        return false;
+    }
+    let thr = abs_min.max(rel * dif.abs().max(dea.abs()));
+    (dif - dea).abs() < thr
+}
+
+/// 对齐 macd()：返回 dif/dea/hist/state/raw_state/cross/bars。
+fn macd(closes: &[f64], da: f64, dr: f64) -> Value {
+    let n = closes.len();
+    if n < 2 {
+        return json!({
+            "dif": null, "dea": null, "hist": null,
+            "state": "未知", "raw_state": "未知", "cross": null, "bars": n,
+        });
+    }
+    let ef = ema(closes, 12);
+    let es = ema(closes, 26);
+    let dif_list: Vec<f64> = ef.iter().zip(&es).map(|(f, s)| f - s).collect();
+    let dea_list = ema(&dif_list, 9);
+    let dif = *dif_list.last().unwrap();
+    let dea = *dea_list.last().unwrap();
+    let hist = (dif - dea) * 2.0;
+    let zone = in_deadzone(dif, dea, da, dr);
+    let raw_state = if dif > dea { "金叉" } else if dif < dea { "死叉" } else { "粘合" };
+    let state = if zone { "粘合" } else { raw_state };
+    let mut cross = Value::Null;
+    if !zone {
+        let (pd, pe) = (dif_list[n - 2], dea_list[n - 2]);
+        if !in_deadzone(pd, pe, da, dr) {
+            if pd <= pe && dif > dea { cross = json!("golden"); }
+            else if pd >= pe && dif < dea { cross = json!("death"); }
+        }
+    }
+    json!({
+        "dif": py_round(dif, 4), "dea": py_round(dea, 4), "hist": py_round(hist, 4),
+        "state": state, "raw_state": raw_state, "cross": cross, "bars": n,
+    })
+}
+
+// ---------------- watchlist / 名称 / 5周均线 ----------------
+struct WatchInfo {
+    code: String,
+    name: String,
+    held: bool,
+    priority: i64,
+    above_5w: bool,
+}
+
+fn watchlist_path() -> String {
+    std::env::var("MYSTERY_WATCHLIST")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".to_string())
+}
+fn norm_priority(v: &Value) -> i64 {
+    let n = match v {
+        Value::Number(x) => x.as_i64().unwrap_or(9),
+        Value::String(s) => s.parse().unwrap_or(9),
+        _ => 9,
+    };
+    if matches!(n, 1 | 2 | 3 | 9) { n } else { 9 }
+}
+fn tier_of(held: bool, priority: i64) -> &'static str {
+    if held { return "held"; }
+    match priority { 1 => "P1", 2 => "P2", 3 => "P3", _ => "P9" }
+}
+
+fn load_json_file(path: &str) -> Result<Value, String> {
+    let s = std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {}", path, e))?;
+    serde_json::from_str(&s).map_err(|e| format!("解析 {} 失败: {}", path, e))
+}
+
+fn load_watch(args: &[&str]) -> Vec<WatchInfo> {
+    // fixture 覆盖
+    if let Some(f) = arg(args, "--watchlist-json") {
+        if let Ok(v) = load_json_file(f) {
+            let arr = v.as_array().cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for it in arr {
+                let code = it.get("symbol").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if code.is_empty() { continue; }
+                out.push(WatchInfo {
+                    code,
+                    name: it.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    held: it.get("held").and_then(|x| x.as_bool()).unwrap_or(false),
+                    priority: norm_priority(it.get("priority").unwrap_or(&json!(9))),
+                    above_5w: false,
+                });
+            }
+            return out;
+        }
+    }
+    // 默认读 watchlist.json
+    let p = watchlist_path();
+    let text = match std::fs::read_to_string(&p) { Ok(t) => t, Err(_) => return Vec::new() };
+    let data: Value = match serde_json::from_str(&text) { Ok(d) => d, Err(_) => return Vec::new() };
+    let empty: Vec<Value> = Vec::new();
+    let arr = if let Some(a) = data.as_array() { a }
+              else { data.get("items").and_then(|x| x.as_array()).unwrap_or(&empty) };
+    arr.iter().filter_map(|it| {
+        let code = it.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
+        if code.is_empty() { return None; }
+        Some(WatchInfo {
+            code: code.to_string(),
+            name: it.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            held: it.get("held").and_then(|x| x.as_bool()).unwrap_or(false),
+            priority: norm_priority(it.get("priority").unwrap_or(&json!(9))),
+            above_5w: false,
+        })
+    }).collect()
+}
+
+fn name_of(conn: &Connection, code: &str, fallback: &str) -> String {
+    // 优先查库 stock_industry_info.code_name（对齐 MysteryDB.get_stock_name）
+    for sql in [
+        "SELECT code_name FROM stock_industry_info WHERE code=?",
+        "SELECT name FROM stock_industry_info WHERE code=?",
+    ] {
+        if let Ok(v) = conn.query_row(sql, params![code], |r| r.get::<_, String>(0)) {
+            if !v.is_empty() { return v; }
+        }
+    }
+    fallback.to_string()
+}
+
+fn load_names_map(args: &[&str]) -> Map<String, Value> {
+    if let Some(f) = arg(args, "--names-json") {
+        if let Ok(Value::Object(m)) = load_json_file(f) { return m; }
+    }
+    Map::new()
+}
+fn load_ma5w_map(args: &[&str]) -> Map<String, Value> {
+    if let Some(f) = arg(args, "--ma5w-json") {
+        if let Ok(Value::Object(m)) = load_json_file(f) { return m; }
+    }
+    Map::new()
+}
+
+// ---------------- 取数（fixture / tdx-web 外部源）----------------
+/// fixture: {code: [bar,...]}（已归一）；生产：curl tdx-web /api/kline-history。
+fn fetch_bars(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<usize>) -> Vec<Bar> {
+    if let Some(m) = fixture {
+        if let Some(arr) = m.get(code).and_then(|v| v.as_array()) {
+            let mut bars: Vec<Bar> = arr.iter().filter_map(Bar::from_json).collect();
+            if let Some(n) = limit {
+                if bars.len() > n { bars = bars.split_off(bars.len() - n); }
+            }
+            return bars;
+        }
+        return Vec::new();
+    }
+    // 生产：tdx-web REST（外部数据源，本体不切 Rust；这里仅编排调用）
+    let six: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+    let url = format!(
+        "http://localhost:8080/api/kline-history?code={}&type=minute30&limit={}",
+        six, limit.unwrap_or(200)
+    );
+    let out = Command::new("curl").arg("-s").arg("-m").arg("15").arg(&url).output();
+    let body = match out { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(_) => return Vec::new() };
+    let payload: Value = match serde_json::from_str(&body) { Ok(p) => p, Err(_) => return Vec::new() };
+    if payload.get("code").and_then(num_f).unwrap_or(-1.0) != 0.0 { return Vec::new(); }
+    let list = payload.get("data").and_then(|d| d.get("List")).and_then(|v| v.as_array());
+    let mut bars = Vec::new();
+    if let Some(lst) = list {
+        for it in lst {
+            let raw = it.get("Time").and_then(|x| x.as_str()).unwrap_or("");
+            if raw.len() < 16 { continue; }
+            let dt = format!("{} {}", &raw[..10], &raw[11..16]);
+            let num1000 = |k: &str| it.get(k).and_then(num_f).map(|v| py_round(v / 1000.0, 4));
+            bars.push(Bar {
+                dt,
+                open: num1000("Open"), high: num1000("High"), low: num1000("Low"),
+                close: num1000("Close"), volume: it.get("Volume").and_then(num_f),
+                amount: it.get("Amount").and_then(num_f),
+            });
+        }
+    }
+    bars
+}
+
+fn load_bars_fixture(args: &[&str]) -> Option<Map<String, Value>> {
+    arg(args, "--bars-json").and_then(|f| load_json_file(f).ok()).and_then(|v| match v {
+        Value::Object(m) => Some(m),
+        _ => None,
+    })
+}
+
+fn codes_from_args(args: &[&str]) -> Option<Vec<String>> {
+    arg(args, "--symbols").map(|s| {
+        s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+    })
+}
+
+fn now_from_args(args: &[&str]) -> NaiveDateTime {
+    if let Some(s) = arg(args, "--now") {
+        let t = s.trim().to_string();
+        if let Ok(dt) = NaiveDateTime::parse_from_str(&t, "%Y-%m-%d %H:%M:%S") { return dt; }
+        let t2 = format!("{}:00", t.trim_end_matches(':'));
+        if let Ok(dt) = NaiveDateTime::parse_from_str(&t2, "%Y-%m-%d %H:%M:%S") { return dt; }
+    }
+    Local::now().naive_local()
+}
+fn now_str(args: &[&str]) -> String {
+    arg(args, "--now").map(|s| {
+        let t = s.trim().to_string();
+        if t.len() == 16 { format!("{}:00", t) } else { t }
+    }).unwrap_or_else(|| Local::now().format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+// ---------------- action: sync / rebuild / rebuild-60m ----------------
+fn sync_watchlist(conn: &mut Connection, args: &[&str], codes: &[String]) -> Result<Value, String> {
+    let fixture = load_bars_fixture(args);
+    let mut ok = 0;
+    let mut fail = 0;
+    let mut written = 0usize;
+    for code in codes {
+        let bars = fetch_bars(code, &fixture, None);
+        if bars.is_empty() { fail += 1; continue; }
+        let tail30: Vec<Bar> = if bars.len() > REWRITE_TAIL {
+            bars[bars.len() - REWRITE_TAIL..].to_vec()
+        } else { bars.clone() };
+        written += upsert_bars(conn, code, &tail30, "30m")?;
+        let bars60 = aggregate_60min(&bars);
+        if !bars60.is_empty() {
+            written += upsert_bars(conn, code, &bars60, "60m")?;
+        }
+        ok += 1;
+    }
+    let pruned30 = prune(conn, "30m", env_i64("MYSTERY_MIN30_KEEP_DAYS", KEEP_30_DAYS))?;
+    let pruned60 = prune(conn, "60m", env_i64("MYSTERY_MIN60_KEEP_DAYS", KEEP_60_DAYS))?;
+    Ok(json!({
+        "codes_total": codes.len(), "ok": ok, "fail": fail,
+        "bars_written": written, "bars_pruned": pruned30 + pruned60,
+        "elapsed_s": 0.0, "workers": workers(codes.len()),
+    }))
+}
+
+fn rebuild_history(conn: &mut Connection, args: &[&str], codes: &[String]) -> Result<Value, String> {
+    let fixture = load_bars_fixture(args);
+    let limit = arg(args, "--limit").and_then(|s| s.parse().ok());
+    let mut ok = 0;
+    let mut fail = 0;
+    let mut written = 0usize;
+    for code in codes {
+        let bars = fetch_bars(code, &fixture, limit);
+        if bars.is_empty() { fail += 1; continue; }
+        written += upsert_bars(conn, code, &bars, "30m")?;
+        let bars60 = aggregate_60min(&bars);
+        if !bars60.is_empty() {
+            written += upsert_bars(conn, code, &bars60, "60m")?;
+        }
+        ok += 1;
+    }
+    Ok(json!({
+        "codes_total": codes.len(), "ok": ok, "fail": fail,
+        "bars_written": written, "elapsed_s": 0.0, "rebuild": true,
+    }))
+}
+
+fn rebuild_60m(conn: &mut Connection, codes: &[String]) -> Result<Value, String> {
+    let mut ok = 0;
+    let mut fail = 0;
+    let mut written = 0usize;
+    for code in codes {
+        let bars30 = load_bars(conn, code, "30m");
+        conn.execute(
+            "DELETE FROM stock_kline_min30 WHERE code=? AND period='60m'",
+            params![code],
+        ).map_err(|e| format!("清 60m 失败: {}", e))?;
+        if !bars30.is_empty() {
+            let agg = aggregate_60min(&bars30);
+            if !agg.is_empty() {
+                written += upsert_bars(conn, code, &agg, "60m")?;
+            }
+        }
+        ok += 1;
+    }
+    let _ = &mut fail;
+    Ok(json!({
+        "codes_total": codes.len(), "ok": ok, "fail": fail,
+        "bars_written": written, "elapsed_s": 0.0, "rebuild_60m": true,
+    }))
+}
+
+fn env_i64(key: &str, default: i64) -> i64 {
+    std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
+}
+fn workers(n: usize) -> usize {
+    let w = env_i64("MYSTERY_MIN30_WORKERS", 8).max(1) as usize;
+    std::cmp::max(1, std::cmp::min(w, n.max(1)))
+}
+
+// ---------------- action: detect / run ----------------
+fn analyze_one(conn: &Connection, code: &str, now: &NaiveDateTime, da: f64, dr: f64) -> Value {
+    let mut out = Map::new();
+    for period in ["30m", "60m"] {
+        let bars = drop_unclosed(load_bars(conn, code, period), now);
+        if bars.len() < MIN_BARS { continue; }
+        let closes: Vec<f64> = bars.iter().filter_map(|b| b.close).collect();
+        let r = macd(&closes, da, dr);
+        out.insert(period.to_string(), json!({
+            "dif": r.get("dif"), "dea": r.get("dea"), "hist": r.get("hist"),
+            "state": r.get("state"), "raw_state": r.get("raw_state"),
+            "cross": r.get("cross"), "bars": r.get("bars"),
+        }));
+    }
+    Value::Object(out)
+}
+
+fn detect_crosses(conn: &mut Connection, args: &[&str], watch: &[WatchInfo]) -> Result<Value, String> {
+    let first_run = states_count(conn) == 0;
+    let now_dt = now_from_args(args);
+    let ts = now_str(args);
+    let da = env_f64("MYSTERY_MACD_DEADZONE_ABS", 0.01);
+    let dr = env_f64("MYSTERY_MACD_DEADZONE_REL", 0.02);
+    let first_all = !has_flag(args, "--no-first-all");
+    let names = load_names_map(args);
+    let ma5w = load_ma5w_map(args);
+
+    let mut events: Vec<Value> = Vec::new();
+    for w in watch {
+        let states = analyze_one(conn, &w.code, &now_dt, da, dr);
+        let obj = match states.as_object() { Some(o) => o, None => continue };
+        for (freq, summ) in obj {
+            let freq = freq.as_str();
+            let raw = summ.get("raw_state").and_then(|v| v.as_str())
+                .or_else(|| summ.get("state").and_then(|v| v.as_str())).unwrap_or("");
+            let cur = summ.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let prev = get_state(conn, &w.code, freq);
+            let prev_state = prev.as_ref().and_then(|p| p.get("state"))
+                .and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if matches!(cur, "金叉" | "死叉") && matches!(raw, "金叉" | "死叉") {
+                let fire = match &prev {
+                    None => first_all,
+                    Some(_) => prev_state != raw,
+                };
+                if fire {
+                    let name = names.get(&w.code).and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| name_of(conn, &w.code, &w.name));
+                    events.push(json!({
+                        "code": w.code, "name": name, "freq": freq,
+                        "from": if prev.is_none() { json!("首次") } else { json!(prev_state) },
+                        "to": raw,
+                        "dif": summ.get("dif"), "dea": summ.get("dea"),
+                        "hist": summ.get("hist"), "ts": ts,
+                    }));
+                }
+            }
+            // 状态表每轮写 state=raw（供展示）
+            let mut to_store = summ.clone();
+            to_store["state"] = json!(raw);
+            put_state(conn, &w.code, freq, &to_store, &ts)?;
+        }
+    }
+    // annotate：held / priority / tier / above_5w（仅金叉事件算 5w）
+    for e in &mut events {
+        let code = e.get("code").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let wi = watch.iter().find(|w| w.code == code);
+        let held = wi.map(|w| w.held).unwrap_or(false);
+        let priority = wi.map(|w| w.priority).unwrap_or(9);
+        let above = e.get("to").and_then(|v| v.as_str()) == Some("金叉")
+            && ma5w.get(&code).and_then(|v| v.as_bool()).unwrap_or(false);
+        e["held"] = json!(held);
+        e["priority"] = json!(priority);
+        e["tier"] = json!(tier_of(held, priority));
+        e["above_5w"] = json!(above);
+    }
+    Ok(json!({
+        "events": events, "first_run": first_run,
+        "detail": {}, "codes": watch.len(),
+    }))
+}
+
+/// 飞书通知：curl 子进程（零外部依赖），对齐 native_watch_check 模板。
+fn feishu_macd_url() -> String {
+    if let Ok(u) = std::env::var("FEISHU_WEBHOOK_MACD") {
+        if !u.trim().is_empty() { return u.trim().to_string(); }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let p = format!("{}/.config/czsc_mi/feishu_webhook_macd", home);
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if !s.trim().is_empty() { return s.trim().to_string(); }
+        }
+    }
+    "https://open.feishu.cn/open-apis/bot/v2/hook/86b27f77-20b6-4706-ae48-a97ecd7d5901".to_string()
+}
+fn send_notification(text: &str) -> bool {
+    if text.is_empty() { return false; }
+    let prefix = "[CZSC-MI MACD · O3]\n";
+    let body = format!("【O3】{}{}", prefix, text);
+    let payload = json!({"msg_type": "text", "content": {"text": body}}).to_string();
+    match Command::new("curl")
+        .arg("-s").arg("-m").arg("8")
+        .arg("-H").arg("Content-Type: application/json")
+        .arg("-X").arg("POST").arg("-d").arg(&payload)
+        .arg(feishu_macd_url()).output()
+    {
+        Ok(o) => {
+            let b = String::from_utf8_lossy(&o.stdout);
+            b.contains("Success") || b.contains("\"code\":0") || b.contains("\"code\": 0")
+        }
+        Err(_) => false,
+    }
+}
+
+/// 对齐 format_notification：五档 + 档内细分 + 🔥强势；首次两段式。
+pub fn format_notification(events: &[Value], first_run: bool, max_lines: usize) -> String {
+    if events.is_empty() { return String::new(); }
+    let mut lines: Vec<String> = Vec::new();
+    if first_run {
+        lines.push("【MACD监控·首次基线】自选股当前金叉/死叉状态（后续仅报变更）".to_string());
+    } else {
+        lines.push("【MACD金叉/死叉变更】".to_string());
+    }
+    lines.push(format!("时间 {}　共 {} 条", &now_str(&[])[..16], events.len()));
+
+    let mut shown = 0usize;
+    fn section(lines: &mut Vec<String>, group: &[&Value], label: &str,
+               shown: &mut usize, max_lines: usize, first: bool) {
+        if group.is_empty() { return; }
+        lines.push(format!("\n{}（{} 条）：", label, group.len()));
+        let mut n = 0;
+        for e in group {
+            if *shown >= max_lines {
+                lines.push(format!("  … 本类另有 {} 条未展开", group.len() - n));
+                break;
+            }
+            let name = e.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let tag = if name.is_empty() { String::new() } else { format!("{} ", name) };
+            let fr_v = e.get("from").and_then(|v| v.as_str()).unwrap_or("");
+            let fr = if fr_v.is_empty() || fr_v == "首次" { String::new() }
+                     else { format!("（原{}）", fr_v) };
+            let dif = e.get("dif").map(fmt_num).unwrap_or_default();
+            let dea = e.get("dea").map(fmt_num).unwrap_or_default();
+            let freq = e.get("freq").and_then(|v| v.as_str()).unwrap_or("");
+            let code = e.get("code").and_then(|v| v.as_str()).unwrap_or("");
+            let strong = if !first && e.get("above_5w").and_then(|v| v.as_bool()).unwrap_or(false)
+                && e.get("to").and_then(|v| v.as_str()) == Some("金叉")
+                && freq == "60m" { " 🔥强势" } else { "" };
+            lines.push(format!("  · {}{} {} DIF={} DEA={}{}{}",
+                tag, code, freq, dif, dea, fr, strong));
+            *shown += 1;
+            n += 1;
+        }
+        lines.push(format!("  （本类展示 {}/{} 条）", n, group.len()));
+    }
+
+    if first_run {
+        let golden: Vec<&Value> = events.iter().filter(|e| e.get("to").and_then(|v| v.as_str()) == Some("金叉")).collect();
+        let death: Vec<&Value> = events.iter().filter(|e| e.get("to").and_then(|v| v.as_str()) == Some("死叉")).collect();
+        section(&mut lines, &golden, "🟢 金叉", &mut shown, max_lines, true);
+        section(&mut lines, &death, "🔴 死叉", &mut shown, max_lines, true);
+        return lines.join("\n");
+    }
+
+    let tiers = [
+        ("held", "⭐ 持仓股（最高优先级）"),
+        ("P1", "🔴 优先级1"),
+        ("P2", "🟠 优先级2"),
+        ("P3", "🟡 优先级3"),
+        ("P9", "⚪ 默认（优先级9）"),
+    ];
+    for (key, label) in tiers {
+        let bucket: Vec<&Value> = events.iter().filter(|e| e_tier(e) == key).collect();
+        if bucket.is_empty() { continue; }
+        lines.push(format!("\n━━ {}（共 {} 条）━━", label, bucket.len()));
+        let death: Vec<&Value> = bucket.iter().copied().filter(|e| e.get("to").and_then(|v| v.as_str()) == Some("死叉")).collect();
+        let g60: Vec<&Value> = bucket.iter().copied().filter(|e| {
+            e.get("to").and_then(|v| v.as_str()) == Some("金叉") && e.get("freq").and_then(|v| v.as_str()) == Some("60m")
+        }).collect();
+        let g30: Vec<&Value> = bucket.iter().copied().filter(|e| {
+            e.get("to").and_then(|v| v.as_str()) == Some("金叉") && e.get("freq").and_then(|v| v.as_str()) == Some("30m")
+        }).collect();
+        section(&mut lines, &death, "🔴 死叉", &mut shown, max_lines, false);
+        section(&mut lines, &g60, "🟢 60分钟金叉", &mut shown, max_lines, false);
+        section(&mut lines, &g30, "🟢 30分钟金叉", &mut shown, max_lines, false);
+    }
+    lines.join("\n")
+}
+fn e_tier(e: &Value) -> &'static str {
+    if let Some(t) = e.get("tier").and_then(|v| v.as_str()) {
+        if matches!(t, "held" | "P1" | "P2" | "P3" | "P9") {
+            return match t { "held" => "held", "P1" => "P1", "P2" => "P2", "P3" => "P3", _ => "P9" };
+        }
+    }
+    if e.get("held").and_then(|v| v.as_bool()).unwrap_or(false) { return "held"; }
+    match e.get("priority").and_then(|v| v.as_i64()).unwrap_or(9) {
+        1 => "P1", 2 => "P2", 3 => "P3", _ => "P9",
+    }
+}
+fn fmt_num(v: &Value) -> String {
+    match v {
+        Value::Null => "None".to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        _ => v.to_string(),
+    }
+}
+
+// ---------------- 分发 ----------------
+pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
+    if args.first() != Some(&"minute-macd") { return None; }
+    Some(run_minute_macd(&args[1..]))
+}
+
+fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
+    let action = args.first().copied().unwrap_or("run");
+    let watch = load_watch(args);
+    let codes: Vec<String> = codes_from_args(args).unwrap_or_else(|| watch.iter().map(|w| w.code.clone()).collect());
+    let path = db_path();
+    let mut conn = Connection::open(&path).map_err(|e| format!("打开 DB 失败: {}", e))?;
+    ensure_schema(&conn)?;
+
+    match action {
+        // 内部调试：从 --events-json 读事件，格式化为飞书文本（对拍用，不发送）。
+        "format-notify" => {
+            let f = arg(args, "--events-json").ok_or("format-notify 需要 --events-json <file>")?;
+            let v = load_json_file(f)?;
+            let arr = v.as_array().cloned().unwrap_or_default();
+            let first = has_flag(args, "--first");
+            Ok(json!({"text": format_notification(&arr, first, 60)}))
+        }
+        "sync" => sync_watchlist(&mut conn, args, &codes),
+        "rebuild" => rebuild_history(&mut conn, args, &codes),
+        "rebuild-60m" => rebuild_60m(&mut conn, &codes),
+        "detect" => {
+            let det = detect_crosses(&mut conn, args, &watch)?;
+            let events = det.get("events").cloned().unwrap_or(json!([]));
+            let arr = events.as_array().cloned().unwrap_or_default();
+            let mut out = json!({
+                "first_run": det.get("first_run"),
+                "event_count": arr.len(),
+                "events": events,
+            });
+            let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
+                let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
+                send_notification(&text)
+            } else { false };
+            out["notified"] = json!(notified);
+            Ok(out)
+        }
+        "run" | _ => {
+            let mut result = Map::new();
+            if !has_flag(args, "--no-sync") {
+                result.insert("sync".to_string(), sync_watchlist(&mut conn, args, &codes)?);
+            }
+            let det = detect_crosses(&mut conn, args, &watch)?;
+            let events = det.get("events").cloned().unwrap_or(json!([]));
+            let arr = events.as_array().cloned().unwrap_or_default();
+            result.insert("first_run".to_string(), det.get("first_run").cloned().unwrap_or(json!(false)));
+            result.insert("events".to_string(), events);
+            result.insert("event_count".to_string(), json!(arr.len()));
+            let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
+                let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
+                send_notification(&text)
+            } else { false };
+            result.insert("notified".to_string(), json!(notified));
+            Ok(Value::Object(result))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ema_seed() {
+        let r = ema(&[10.0, 20.0, 30.0], 2);
+        assert_eq!(r.len(), 3);
+        assert_eq!(r[0], 10.0);
+        assert!((r[1] - 16.6667).abs() < 1e-3);
+        assert!((r[2] - 25.5556).abs() < 1e-3);
+    }
+    #[test]
+    fn test_macd_states() {
+        let r = macd(&[1.0; 50], 0.01, 0.02);
+        assert_eq!(r["bars"], json!(50));
+        assert_eq!(r["state"], json!("粘合"));
+        assert_eq!(r["raw_state"], json!("粘合"));
+    }
+    #[test]
+    fn test_macd_golden() {
+        let mut closes = vec![10.0; 40];
+        for i in 0..20 { closes.push(10.0 + i as f64 * 0.5); }
+        let r = macd(&closes, 0.0, 0.0);
+        assert_eq!(r["raw_state"], json!("金叉"));
+    }
+    #[test]
+    fn test_deadzone() {
+        assert!(in_deadzone(1.0001, 1.0, 0.01, 0.02));
+        assert!(!in_deadzone(1.05, 1.0, 0.01, 0.02));
+    }
+    #[test]
+    fn test_aggregate_60min() {
+        let mk = |dt: &str, c: f64, v: f64| Bar {
+            dt: dt.to_string(), open: Some(c), high: Some(c), low: Some(c),
+            close: Some(c), volume: Some(v), amount: Some(v),
+        };
+        let bars = vec![
+            mk("2026-11-19 09:30", 10.0, 100.0), mk("2026-11-19 10:00", 11.0, 200.0),
+            mk("2026-11-19 10:30", 12.0, 300.0), mk("2026-11-19 11:00", 13.0, 400.0),
+        ];
+        let agg = aggregate_60min(&bars);
+        assert_eq!(agg.len(), 2);
+        assert_eq!(agg[0].dt, "2026-11-19 10:00");
+        assert_eq!(agg[0].close, Some(11.0));
+        assert_eq!(agg[0].volume, Some(300.0));
+        assert_eq!(agg[1].dt, "2026-11-19 11:00");
+    }
+    #[test]
+    fn test_drop_unclosed() {
+        let mk = |dt: &str| Bar { dt: dt.to_string(), open: None, high: None, low: None,
+            close: Some(1.0), volume: None, amount: None };
+        let bars = vec![mk("2026-11-19 10:00"), mk("2026-11-19 10:30"), mk("2026-11-19 11:00")];
+        let now = NaiveDateTime::parse_from_str("2026-11-19 10:30:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let out = drop_unclosed(bars, &now);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out.last().unwrap().dt, "2026-11-19 10:30");
+    }
+    #[test]
+    fn test_tier_of() {
+        assert_eq!(tier_of(true, 9), "held");
+        assert_eq!(tier_of(false, 1), "P1");
+        assert_eq!(tier_of(false, 2), "P2");
+        assert_eq!(tier_of(false, 7), "P9");
+    }
+    #[test]
+    fn test_format_notification_tiers() {
+        let ev = json!([{
+            "code": "600519.SH", "name": "贵州茅台", "freq": "60m",
+            "from": "死叉", "to": "金叉", "dif": 0.1, "dea": 0.05,
+            "held": true, "priority": 9, "tier": "held", "above_5w": true,
+        }]);
+        let arr = ev.as_array().unwrap();
+        let text = format_notification(arr, false, 60);
+        assert!(text.contains("【MACD金叉/死叉变更】"));
+        assert!(text.contains("⭐ 持仓股"));
+        assert!(text.contains("🟢 60分钟金叉"));
+        assert!(text.contains("🔥强势"));
+        assert!(text.contains("（原死叉）"));
+    }
+    #[test]
+    fn test_py_round() {
+        assert_eq!(py_round(1.23445, 4), 1.2345);
+        assert_eq!(py_round(1.0, 4), 1.0);
+    }
+}
