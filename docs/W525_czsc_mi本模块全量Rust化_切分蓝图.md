@@ -110,3 +110,5 @@ mystery-server --cli <subcommand> [args...]
 - [x] 专项 W536：个股→通达信 56 行业归属映射（injoyai 网络源，5520 行全覆盖，related 逐字段 56/56 零差异，117 tests）
 - [ ] 批次 F：删除 czsc_mi Python 实现（待 E-2 回退路径清零后执行）
 - [ ] E-2 残留：scan / watch check / daily / daily-rebuild / valuation-sync 的 Rust `--cli` 编排入口（当前包装器回退 Python）
+  - [x] E-2 第一批（W537）：scan / watch check / daily —— 纯 Rust 编排，O3 真实 DB 对拍命中结论 783/783 零差异；顺带修复 `closes_for` 取最早 400 根陈旧价的既有 bug（145/783 误判）
+  - [ ] E-2 第二批：daily-rebuild / valuation-sync —— 依赖外部在线源（ths/tdx/Financial-API），Rust 编排层待定
