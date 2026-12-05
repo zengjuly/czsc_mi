@@ -279,11 +279,17 @@ fn related_stocks(sql: &SqlClient, sector_ths: &str, closes: &[f64], dates: &[St
     if rd.len() < 15 { return Vec::new(); }
     let min_date = rd.iter().min().cloned().unwrap_or_default();
 
-    let ti = sector_ti_code(sector_ths);
-    let rel = match sql.exec_blocking(
-        "SELECT stock_code FROM stock_sector_rel WHERE sector_code=? \
-         ORDER BY is_primary DESC LIMIT ?",
-        vec![json!(ti), json!(CORR_MAX_STOCKS)]) {
+    // W536：通达信行业（tdx_880xxx）走独立成分表 tdx_industry_member；
+    // 同花顺（ths_/880xxx.TI）保持原 stock_sector_rel 路径，两体系严格隔离。
+    let (query, qparam) = if sector_ths.starts_with("tdx_") {
+        ("SELECT stock_code FROM tdx_industry_member WHERE sector_code=? \
+          ORDER BY stock_code LIMIT ?".to_string(), sector_ths.to_string())
+    } else {
+        ("SELECT stock_code FROM stock_sector_rel WHERE sector_code=? \
+          ORDER BY is_primary DESC LIMIT ?".to_string(), sector_ti_code(sector_ths))
+    };
+    let rel = match sql.exec_blocking(&query,
+        vec![json!(qparam), json!(CORR_MAX_STOCKS)]) {
         Ok(v) => v, Err(_) => return Vec::new(),
     };
     let codes: Vec<String> = rel.rows.iter()
@@ -328,7 +334,11 @@ fn related_stocks(sql: &SqlClient, sector_ths: &str, closes: &[f64], dates: &[St
             scored.push((code.clone(), names.get(code).cloned().unwrap_or_default(), py_round(corr, 3)));
         }
     }
-    scored.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    // corr 相等时按 code 字典序兜底，保证排序确定性（与 Python 对拍一致）。
+    scored.sort_by(|a, b| {
+        b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.0.cmp(&b.0))
+    });
     scored.truncate(top_n.max(1));
     scored.into_iter().map(|(code, nm, corr)| json!({
         "symbol": code,
