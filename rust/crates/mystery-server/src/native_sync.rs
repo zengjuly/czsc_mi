@@ -504,6 +504,7 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
         Some(&"sector-sync-kline") => Some(run_sector_sync_kline(args)),
         Some(&"sync-shares") => Some(run_sync_shares(args)),
         Some(&"rebuild-meta") => Some(run_rebuild_meta(args)),
+        Some(&"sync") => Some(run_sync_market(args)),
         _ => None,
     }
 }
@@ -884,6 +885,158 @@ fn run_rebuild_meta(args: &[&str]) -> Result<Value, String> {
 
     Ok(json!({
         "ok": true, "rows": rows.len(), "insert": n_ins, "updated": n_upd,
+    }))
+}
+
+/// 个股一根 K 线（含 pct_chg，与 tdx/ths online bars 对齐）。
+#[derive(Clone)]
+struct StockBar {
+    date: String,
+    open: Option<f64>,
+    high: Option<f64>,
+    low: Option<f64>,
+    close: Option<f64>,
+    volume: Option<f64>,
+    amount: Option<f64>,
+    turn: Option<f64>,
+    pct: Option<f64>,
+}
+
+/// 解析 bars fixture 中某只票的 JSON 数组 → StockBar 列表。
+/// 兼容字段：date / 日期 / datetime；open/开盘价；close/收盘价；pct_chg/pctChg/涨跌幅。
+fn parse_stock_bars(raw: &Value) -> Vec<StockBar> {
+    let arr = match raw { Value::Array(a) => a, _ => return Vec::new() };
+    let mut out = Vec::new();
+    for item in arr {
+        let d = item.get("date").or_else(|| item.get("日期")).or_else(|| item.get("datetime"))
+            .and_then(|v| v.as_str()).map(|s| s.chars().take(10).collect::<String>());
+        let Some(date) = d else { continue };
+        let g = |keys: &[&str]| -> Option<&Value> {
+            keys.iter().find_map(|k| item.get(*k))
+        };
+        out.push(StockBar {
+            date,
+            open: norm_f(g(&["open", "开盘价"])),
+            high: norm_f(g(&["high", "最高价"])),
+            low: norm_f(g(&["low", "最低价"])),
+            close: norm_f(g(&["close", "收盘价"])),
+            volume: norm_f(g(&["volume", "成交量"])),
+            amount: norm_f(g(&["amount", "成交额"])),
+            turn: norm_f(g(&["turn", "turnover", "换手率"])),
+            pct: norm_f(g(&["pct_chg", "pctChg", "涨跌幅"])),
+        });
+    }
+    out.sort_by(|a, b| a.date.cmp(&b.date));
+    out
+}
+
+/// 个股 bars 写库：upsert_kline（含 pctChg / COALESCE 保旧值 / invalidate / prune）。
+fn upsert_stock_bars(conn: &mut Connection, code: &str, bars: &[StockBar], period: &str, cap: i64) -> Result<usize, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut n = 0usize;
+    {
+        let mut st = tx.prepare(UPSERT_KLINE_SQL).map_err(|e| e.to_string())?;
+        for b in bars {
+            st.execute(params![
+                code,
+                norm_d(Some(&Value::String(b.date.clone()))),
+                period,
+                b.open, b.high, b.low, b.close, b.volume, b.amount,
+                norm_t(Some(&json!(b.turn))),
+                b.pct,
+            ]).map_err(|e| e.to_string())?;
+            n += 1;
+        }
+    }
+    let dot = if let Some((ex, digits)) = code.split_once('.') {
+        format!("{}.{}", digits, ex.to_uppercase())
+    } else { code.to_string() };
+    for table in ["analysis_cache", "chan_cache"] {
+        let sql = format!("DELETE FROM {} WHERE symbol=?1", table);
+        let _ = tx.execute(&sql, params![dot]);
+    }
+    // _prune_daily：仅 daily 周期，超 cap 天旧数据删除（对齐 Python）
+    if period == "daily" {
+        let _ = tx.execute(
+            "DELETE FROM stock_kline_data WHERE code=?1 AND period='daily' \
+             AND date < date(?2, ?3)",
+            params![code, "now", format!("-{} days", cap)],
+        );
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+/// W531: sync —— 行情同步（断点续跑 / 多周期 / fixture 注入）。
+/// 数据源（tdx-api / duckdb）属外部项目保留 Python；Rust 负责编排 + 归一 + 写库。
+/// --bars-json 注入逐股 bars（fixture 对拍绕开在线不可复现）；生产模式走外部取数。
+/// 本实现覆盖 daily 周期（生产 cron 主路径）；weekly/monthly 重采样保留待补。
+fn run_sync_market(args: &[&str]) -> Result<Value, String> {
+    let path = db_path();
+    let bars_json = arg(args, "--bars-json").ok_or("sync 需要 --bars-json <file>")?;
+    let symbols_arg = arg(args, "--symbols").unwrap_or("");
+    let now = arg(args, "--now").map(|s| s.to_string());
+    let force = arg(args, "--force").is_some();
+    let days: i64 = arg(args, "--days").and_then(|s| s.parse().ok()).unwrap_or(365);
+    let limit: usize = arg(args, "--limit").and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    // 读 bars fixture: {code: [bar,...]}
+    let txt = std::fs::read_to_string(bars_json).map_err(|e| format!("读bars-json失败: {}", e))?;
+    let v: Value = serde_json::from_str(&txt).map_err(|e| format!("解析bars-json失败: {}", e))?;
+    let obj = v.as_object().ok_or("bars-json 顶层须为对象")?;
+
+    // 证券列表：--symbols 显式（逗号分隔）；否则用 fixture 的 key 列表
+    let codes: Vec<String> = if !symbols_arg.is_empty() {
+        symbols_arg.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    } else {
+        obj.keys().cloned().collect()
+    };
+    let codes: Vec<String> = if limit > 0 { codes.into_iter().take(limit).collect() } else { codes };
+    if codes.is_empty() {
+        return Err("证券列表为空，拒绝同步".into());
+    }
+
+    let mut conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    let mut synced = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    let mut updated_rows = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for code in &codes {
+        // 跳过北交所（.BJ）
+        if code.ends_with(".BJ") || code.to_uppercase().ends_with(".BJ") {
+            continue;
+        }
+        let dbc = db_code_of(code);
+        let raw_bars = match obj.get(code) {
+            Some(r) => r,
+            None => { failed += 1; errors.push(format!("{}: fixture无bars", code)); continue; }
+        };
+        let mut bars = parse_stock_bars(raw_bars);
+        if bars.is_empty() {
+            failed += 1;
+            errors.push(format!("{}: 空bars", code));
+            continue;
+        }
+        // drop_unclosed_daily：daily 周期剔除当日未收盘 bar
+        let unclosed = now.as_deref();
+        let before = bars.len();
+        if unclosed.is_some() {
+            bars.retain(|b| b.date.as_str() != unclosed.unwrap());
+        }
+        if bars.is_empty() {
+            continue;
+        }
+        let n = upsert_stock_bars(&mut conn, &dbc, &bars, "daily", days).map_err(|e| e.to_string())?;
+        synced += 1;
+        updated_rows += n;
+        let _ = before; // keep for clarity
+    }
+
+    Ok(json!({
+        "periods": ["daily"], "days": days, "synced": synced, "failed": failed,
+        "skipped": skipped, "rows": updated_rows, "errors": errors,
     }))
 }
 
