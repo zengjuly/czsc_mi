@@ -38,6 +38,7 @@ mod native_market_detail;
 mod native_scan_report;
 mod native_maintain;
 mod native_sync;
+mod native_cli_orch;
 mod native_minute_macd;
 mod native_mifav;
 mod native_rebuild;
@@ -103,6 +104,8 @@ async fn main() {
                           else if let Some(r) = native_mifav::run(&sub) { Some(r) }
                           else if let Some(r) = native_rebuild::run(&sub) { Some(r) }
                           else if let Some(r) = native_notify::run(&sub) { Some(r) }
+                          // E-2（W537）：编排层子命令（scan/watch/daily），在 native_maintain 之前拦截。
+                          else if let Some(r) = native_cli_orch::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };
             match handled {
                 Some(Ok(v)) => println!("{}", serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())),

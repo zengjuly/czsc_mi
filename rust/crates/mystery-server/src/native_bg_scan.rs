@@ -175,6 +175,37 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
     Ok((rows, failed))
 }
 
+/// E-2（W537）：CLI 同步扫描入口，对齐 Python `czsc-mi scan --watchlist/--market [--report]`。
+///
+/// 与 `bg_scan` 的差异：前台同步执行，不写 bg_task_log（无后台台账进度）；
+/// 报告/通知是否执行由 want_report 控制（对齐 Python `--report` 开关）。
+/// 落库复用 `persist_scan_ex`（同 scan_type 保留最近 5 份）。
+pub fn cli_scan(sql: &SqlClient, kind: &str, limit: Option<usize>, want_report: bool) -> Result<Value, String> {
+    if !matches!(kind, "watchlist" | "market") {
+        return Err(format!("扫描类型须为 watchlist|market: {}", kind));
+    }
+    let (rows, failed) = build_scan_rows(sql, kind, limit)?;
+    let codes_n = rows.len() + failed;
+    let job_id = persist_scan_ex(sql, kind, codes_n, &rows, limit.map(|n| n as i64))?;
+    let mut report = json!(null);
+    let mut notify_result = json!(null);
+    if want_report {
+        match crate::native_scan_report::write_report(sql, job_id, &rows, kind) {
+            Ok(r) => {
+                report = r.clone();
+                let xlsx = r.get("xlsx").and_then(|v| v.as_str()).unwrap_or("");
+                match crate::native_scan_report::notify(job_id, kind, rows.len(), failed, Some(xlsx)) {
+                    Ok(nr) => notify_result = nr,
+                    Err(e) => eprintln!("[cli-scan/notify] {}", e),
+                }
+            }
+            Err(e) => eprintln!("[cli-scan/report] {}", e),
+        }
+    }
+    Ok(json!({"ok": true, "kind": kind, "n": rows.len(), "failed": failed,
+              "job_id": job_id, "report": report, "notify": notify_result}))
+}
+
 /// 后台全量扫描主入口。返回与 Python cmd_bg 一致的摘要 JSON。
 pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>) -> Result<Value, String> {
     if !matches!(kind, "watchlist" | "market") {

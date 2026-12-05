@@ -256,21 +256,57 @@ fn rule_notify_enabled(rule: &Value) -> bool {
 }
 
 /// 执行全部启用规则的检测。notify=true 时发飞书。返回与原版 evaluate_all 一致的摘要。
-pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
+/// 核心评估：对齐 Python `watch_service.evaluate_all`。
+/// - symbol_filter：仅评估指定标的（对齐 Python symbols 参数，规则任一 target 命中即纳入）
+/// - periods：W164 周期分频——只评估含这些周期条件的规则；AND 规则需周期齐备，OR 只要一个命中。
+///   空切片表示评估全部（对齐 Python periods=None）。
+/// 返回 (rows, notified)。
+fn evaluate_impl(c: &SqlClient, notify: bool, symbol_filter: Option<&str>,
+                 periods: &[&str]) -> Result<(Vec<Value>, i64), String> {
     let tdy = today();
     let all = watch_rule_list(c)?;
     let rules: Vec<Value> = all.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let mut rows: Vec<Value> = Vec::new();
     let mut notified = 0i64;
+    let pset: std::collections::HashSet<&str> = periods.iter().copied().collect();
 
     for rule in rules.into_iter().filter(|r| r.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false)
         || r.get("enabled").and_then(|v| v.as_i64()).unwrap_or(0) == 1) {
-        let conds = rule.get("conditions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let all_conds = rule.get("conditions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+
+        // W164 周期过滤：Python 语义
+        let conds = if pset.is_empty() {
+            all_conds
+        } else {
+            let rule_periods: std::collections::HashSet<&str> = all_conds.iter()
+                .map(|cd| cd.get("period").and_then(|v| v.as_str()).unwrap_or("daily")).collect();
+            let due: Vec<Value> = all_conds.iter()
+                .filter(|cd| pset.contains(cd.get("period").and_then(|v| v.as_str()).unwrap_or("daily")))
+                .cloned().collect();
+            if due.is_empty() { continue; }   // 本规则不含本次要检测的周期
+            let logic = rule.get("logic").and_then(|v| v.as_str()).unwrap_or("AND").to_uppercase();
+            if logic != "OR" && !rule_periods.is_subset(&pset) {
+                continue;  // AND 规则需全部周期齐备才评估，避免半成品误判
+            }
+            due
+        };
         if conds.is_empty() { continue; }
+
         let trecords = target_records(c, &rule);
-        let targets: Vec<String> = trecords.iter()
+        let mut targets: Vec<String> = trecords.iter()
             .filter_map(|t| t.get("symbol").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .collect();
+        // symbol 过滤：命中规则的任一 target 即纳入；再把 targets 收敛到指定标的。
+        let rule_in_scope = match symbol_filter {
+            None => true,
+            Some(sf) => rule.get("symbol").and_then(|v| v.as_str()) == Some(sf)
+                || targets.iter().any(|t| t == sf),
+        };
+        if !rule_in_scope { continue; }
+        if let Some(sf) = symbol_filter {
+            let filt: Vec<String> = targets.iter().filter(|t| *t == sf).cloned().collect();
+            if !filt.is_empty() { targets = filt; }
+        }
         // 名称来自展开后的完整记录：动态「全部自选股」用真实自选股名，静态标的用规则行名。
         let mut name_map = std::collections::HashMap::new();
         for t in &trecords {
@@ -282,17 +318,18 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
         let mut hit_rows: Vec<(String, String, String)> = Vec::new();
         for sym in &targets {
             let mut bp = std::collections::BTreeMap::new();
-            let mut periods: Vec<String> = Vec::new();
+            let mut used_periods: Vec<String> = Vec::new();
             for cd in &conds {
                 let p = cd.get("period").and_then(|v| v.as_str()).unwrap_or("daily").to_string();
-                if !periods.contains(&p) { periods.push(p.clone()); }
+                if !used_periods.contains(&p) { used_periods.push(p.clone()); }
             }
-            for p in periods {
+            for p in used_periods {
                 let cl = closes_for(c, sym, &p);
                 bp.insert(p, cl);
             }
             let mut one = rule.clone();
             one["symbol"] = json!(sym);
+            if !pset.is_empty() { one["conditions"] = json!(conds); }
             let res = watch_eval::evaluate_rule(&one, &bp);
             let hit = res.get("hit").and_then(|v| v.as_bool()).unwrap_or(false);
             let nm = name_map.get(sym).filter(|s| !s.is_empty()).cloned().unwrap_or_else(||
@@ -328,7 +365,21 @@ pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
             }
         }
     }
+    Ok((rows, notified))
+}
+
+/// Web handler 用（保持原返回结构，零回归）。
+pub fn evaluate_all(c: &SqlClient, notify: bool) -> Result<Value, String> {
+    let (rows, notified) = evaluate_impl(c, notify, None, &[])?;
     Ok(json!({"ok": true, "data": {"n_rules": rows.len(), "notified": notified, "rows": rows}}))
+}
+
+/// CLI `--cli watch check` 用：返回 Python `watch_service.evaluate_all` 同构结构
+/// `{"rows": [...], "notified": N}`，支持 symbol/periods 过滤（W164）。
+pub fn evaluate_all_filtered(c: &SqlClient, notify: bool, symbol: Option<&str>,
+                             periods: &[&str]) -> Result<Value, String> {
+    let (rows, notified) = evaluate_impl(c, notify, symbol, periods)?;
+    Ok(json!({"rows": rows, "notified": notified}))
 }
 
 #[cfg(test)]
