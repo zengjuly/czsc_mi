@@ -95,3 +95,38 @@ O3 SSH：域名 `o3.zzhappyxiaowu.dpdns.org`（解析 132.226.109.15），**走�
   `native_bg_scan`/`native_watch_check` 回退对应改动。
 - bars 修复：单独 revert `fix(W537)` commit 即回到陈旧价口径（不推荐，会恢复误报）。
 - 包装器未切换前生产仍走 Python，切换见第二批完成后统一操作。
+
+## 七、E-2 第二批（W537-B）：daily-rebuild / valuation-sync 归类为外部数据源
+
+用户决策：这两个命令直连在线源（ths_official / tdx_api / Financial-API），数据源本体按
+W525 边界保留 Python，**不纳入 Rust 编排化**。它们不是「未原生化的回退」，而是「外部
+数据源调用」——包装器显式标注、严格模式放行。
+
+### 包装器三类命令分层（scripts/czsc-native-cli.sh + rust/scripts/ 同步）
+
+| 类别 | 命令 | 路由 | 严格模式 |
+|---|---|---|---|
+| 1) Rust 原生（本模块编排） | sync/sync-major-indexes/sector-sync-kline/sync-shares/sync-turnover/audit/cleanup/rebuild-meta/rebuild/rebuild-targets/minute-macd/mifav-sync/notify **+ scan/watch/daily** | `mystery-server --cli` | 放行 |
+| 2) 外部数据源（在线源取数） | daily-rebuild / valuation-sync | Python `czsc-mi`，stderr 标注「W525 边界，非回退」 | 放行 |
+| 3) 未知命令 | 其他 | 回退 Python | exit 2 拦截 |
+
+### 严格模式零回退验收（O3，探针脚本隔离，MYSTERY_NATIVE_FALLBACK=0）
+
+- [1] 16 个 Rust 原生命令（含新切 scan/watch/daily）：全部 `ROUTE=RUST` ✅
+- [2] 2 个外部数据源命令：全部 `ROUTE=PYTHON` + 标注「非回退」，严格模式放行 ✅
+- [3] 未知命令 `totally-unknown-cmd`：exit=2 + 「严格模式」拦截 ✅
+- **结果：0 项失败，E-2 回退路径清零**
+
+生产实际调用面核对：cron/shell 触发的子命令共 11 个
+（analyze/audit/cleanup/daily/daily-rebuild/scan/sector-sync-kline/sync/sync-shares/sync-turnover/watch），
+其中 `analyze` 仅为 `verify_unified_analysis.py` 文档注释中的本地验证命令，不经过包装器、不在
+生产 cron 链路；`valuation-sync` 经 `valuation_sync.sh` 走包装器。白名单覆盖完整，无遗漏。
+
+## 八、E-2 结论与批次 F 边界
+
+- **E-2 完成**：czsc_mi 本模块 16 个编排入口全部 Rust 原生化；2 个在线源取数命令归类外部
+  数据源保留 Python；严格模式零意外回退。
+- **批次 F（删除 Python 实现）暂缓**：`mystery/adapters/*.py`（ths/tdx/financial 数据源客户端）
+  与 `daily-rebuild`/`valuation-sync` 编排仍被外部数据源链路依赖，不能随 F 一并删除。F 的
+  删除范围需按「外部数据源客户端 + 仅用于数据源取数的编排」保留、其余 Python 删除来细分，
+  单独批次执行，避免切断仍在服务的数据链路。
