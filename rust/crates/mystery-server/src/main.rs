@@ -29,6 +29,7 @@ mod native_watchlist;
 mod native_tdx;
 mod native_watch_check;
 mod native_report;
+mod native_sql_gateway;
 mod native_accum;
 mod native_sector;
 mod native_scan;
@@ -177,6 +178,20 @@ async fn main() {
             Ok(None) => { eprintln!("[watchlist-native] 子命令回退Python（不应发生）"); std::process::exit(2); }
             Err(e) => { eprintln!("[watchlist-native] {}", e); std::process::exit(1); }
         }
+        return;
+    }
+
+    // W521：SQL-over-HTTP 网关子命令（替代 Python sql_server.py，Rust server 自身数据源）。
+    // 用法：mystery-server --sql-gateway
+    // 环境变量：MYSTERY_DB_PATH / MYSTERY_SQL_TOKEN / MYSTERY_SQL_PORT / MYSTERY_SQL_BIND / MYSTERY_SQL_MAX_ROWS
+    if args.len() >= 2 && args[1] == "--sql-gateway" {
+        let db_path = std::env::var("MYSTERY_DB_PATH")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string());
+        let token = std::env::var("MYSTERY_SQL_TOKEN").unwrap_or_default();
+        let port: u16 = std::env::var("MYSTERY_SQL_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(18610);
+        let bind = std::env::var("MYSTERY_SQL_BIND").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let max_rows: usize = std::env::var("MYSTERY_SQL_MAX_ROWS").ok().and_then(|s| s.parse().ok()).unwrap_or(200000);
+        native_sql_gateway::run_gateway(db_path, token, port, bind, max_rows).await;
         return;
     }
 
