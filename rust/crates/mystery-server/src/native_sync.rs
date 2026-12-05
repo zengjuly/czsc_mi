@@ -289,15 +289,224 @@ fn resolve_unclosed(args: &[&str]) -> Option<String> {
     arg(args, "--now").map(|s| s.to_string())
 }
 
-pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
-    if args.first() != Some(&"sync-major-indexes") {
-        return None;
+/// 读可重复参数：--sector a --sector b → [a, b]。
+fn args_multi<'a>(args: &'a [&'a str], key: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == key && i + 1 < args.len() {
+            out.push(args[i + 1]);
+            i += 2;
+        } else {
+            i += 1;
+        }
     }
-    let result = run_impl(args);
-    Some(result)
+    out
 }
 
-fn run_impl(args: &[&str]) -> Result<Value, String> {
+/// 板块码归一：任意 sc → ths_XXXX（等价 Python base = sc if startswith ths_ else ths_{split('.')[0]}）。
+fn sector_base(sc: &str) -> String {
+    if sc.starts_with("ths_") {
+        sc.to_string()
+    } else {
+        format!("ths_{}", sc.split('.').next().unwrap_or(sc))
+    }
+}
+
+/// 板块 base → fuyao thscode：ths_880008 → 880008.TI。
+fn sector_fuyao_code(base: &str) -> String {
+    let digits = base.strip_prefix("ths_").unwrap_or(base);
+    format!("{}.TI", digits)
+}
+
+/// 写板块日K（等价 sector_repo.upsert_sector_kline）。
+/// volume 用 int（NaN→0）、amount 用 float（NaN→0.0）、无 turn/pctChg、
+/// source_type='ths'、update_time=CURRENT_TIMESTAMP。返回写入行数。
+fn upsert_sector_bars(
+    conn: &mut Connection,
+    base: &str,
+    name: &str,
+    bars: &[Bar],
+) -> Result<usize, String> {
+    let sql = "INSERT INTO sector_kline (sector_code, sector_name, trade_date, \
+        open, high, low, close, volume, amount, source_type) \
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'ths') \
+        ON CONFLICT(sector_code, trade_date) DO UPDATE SET \
+        open=excluded.open, high=excluded.high, low=excluded.low, \
+        close=excluded.close, volume=excluded.volume, amount=excluded.amount, \
+        update_time=CURRENT_TIMESTAMP";
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut n = 0usize;
+    {
+        let mut st = tx.prepare(sql).map_err(|e| e.to_string())?;
+        for b in bars {
+            // int(v) if pd.notna(v) else 0
+            let vol = b.volume.map(|v| v as i64).unwrap_or(0);
+            // float(a) if pd.notna(a) else 0.0
+            let amt = b.amount.unwrap_or(0.0);
+            st.execute(params![
+                base,
+                if name.is_empty() { base } else { name },
+                norm_d(Some(&Value::String(b.date.clone()))),
+                b.open.unwrap_or(0.0),
+                b.high.unwrap_or(0.0),
+                b.low.unwrap_or(0.0),
+                b.close.unwrap_or(0.0),
+                vol,
+                amt,
+            ]).map_err(|e| e.to_string())?;
+            n += 1;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(n)
+}
+
+/// 读板块库底：sector_code → (MAX(trade_date), MIN(sector_name))。
+fn sector_db_state(conn: &Connection) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Ok(mut st) = conn.prepare(
+        "SELECT sector_code, MAX(trade_date), MIN(sector_name) FROM sector_kline GROUP BY sector_code") {
+        let rows: Vec<(String, String, String)> = st.query_map([], |r| Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        ))).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+        for (code, date, name) in rows {
+            out.insert(code, json!({"date": date, "name": name}));
+        }
+    }
+    out
+}
+
+/// sector-sync-kline 主实现。
+fn run_sector_sync_kline(args: &[&str]) -> Result<Value, String> {
+    let fuyao_dir = arg(args, "--fuyao-json");
+    let now = resolve_unclosed(args).or_else(|| Some(Local::now().format("%Y-%m-%d").to_string()))
+        .unwrap_or_default(); // 用作 today（end 日期）
+    let latest = arg(args, "--latest").map(|s| s.to_string()).unwrap_or_else(|| now.clone());
+    let days: i64 = arg(args, "--days").and_then(|s| s.parse().ok()).unwrap_or(15);
+    let limit: Option<usize> = arg(args, "--limit").and_then(|s| s.parse().ok());
+    let full_since = arg(args, "--full-since").map(|s| s.to_string());
+    let fresh_skip = !has_flag(args, "--no-fresh-skip") && full_since.is_none();
+    let min_ratio: f64 = arg(args, "--min-ratio").and_then(|s| s.parse().ok()).unwrap_or(0.9);
+
+    let path = db_path();
+    let mut conn = Connection::open(&path).map_err(|e| format!("打开 DB 失败: {}", e))?;
+
+    // 板块清单
+    let mut codes: Vec<String> = {
+        let specified = args_multi(args, "--sector");
+        if !specified.is_empty() {
+            specified.iter().map(|s| sector_base(s)).collect()
+        } else {
+            let mut st = conn.prepare("SELECT DISTINCT sector_code FROM sector_kline ORDER BY sector_code")
+                .map_err(|e| e.to_string())?;
+            let v: Vec<String> = st.query_map([], |r| r.get::<_, String>(0))
+                .map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+            v
+        }
+    };
+    // 去重（保序）
+    let mut seen = std::collections::HashSet::new();
+    codes.retain(|c| seen.insert(c.clone()));
+    if let Some(n) = limit {
+        codes.truncate(n);
+    }
+    if codes.is_empty() {
+        return Ok(json!({
+            "sectors": 0, "skipped_fresh": false, "synced": 0, "failed": 0,
+            "rows": 0, "max_date": now, "note": "板块清单为空"
+        }));
+    }
+
+    let state = sector_db_state(&conn);
+
+    // full_since：清空表
+    if let Some(fs) = &full_since {
+        conn.execute("DELETE FROM sector_kline", []).map_err(|e| e.to_string())?;
+    }
+
+    // 注意：sector_kline 写入路径（upsert_sector_kline）无 drop_unclosed，
+    // 与个股/指数的 _cache_online_bars 不同——板块不过滤当日 bar。
+
+    // 新鲜度快速通道
+    if fresh_skip {
+        let fresh_n = codes.iter().filter(|c| {
+            let d = state.get(c.as_str()).and_then(|v| v.get("date")).and_then(|x| x.as_str()).unwrap_or("");
+            !d.is_empty() && d >= latest.as_str()
+        }).count();
+        let ratio = fresh_n as f64 / codes.len() as f64;
+        if ratio >= min_ratio {
+            let remaining: Vec<String> = codes.into_iter().filter(|c| {
+                let d = state.get(c.as_str()).and_then(|v| v.get("date")).and_then(|x| x.as_str()).unwrap_or("");
+                d.is_empty() || d < latest.as_str()
+            }).collect();
+            if remaining.is_empty() {
+                return Ok(json!({
+                    "sectors": 0, "skipped_fresh": true, "synced": 0, "failed": 0,
+                    "rows": 0, "max_date": now, "note": "所有板块已最新，跳过在线拉取"
+                }));
+            }
+            codes = remaining;
+        }
+    }
+
+    let mut synced = 0i64;
+    let mut failed = 0i64;
+    let mut rows_total = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for base in &codes {
+        let fuyao_code = sector_fuyao_code(base);
+        // 增量 start：库内最新日 - days；无库底或 full_since 用对应基准
+        let anchor = if full_since.is_none() {
+            state.get(base.as_str()).and_then(|v| v.get("date")).and_then(|x| x.as_str()).filter(|s| !s.is_empty())
+        } else { None };
+        let start = if let Some(fs) = &full_since {
+            fs.clone()
+        } else if let Some(a) = anchor {
+            NaiveDate::parse_from_str(a, "%Y-%m-%d")
+                .unwrap_or_else(|_| NaiveDate::parse_from_str(&now, "%Y-%m-%d").unwrap_or_else(|_| Local::now().date_naive()))
+                .checked_sub_signed(chrono::Duration::days(days))
+                .map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_else(|| now.clone())
+        } else {
+            NaiveDate::parse_from_str(&now, "%Y-%m-%d")
+                .unwrap_or_else(|_| Local::now().date_naive())
+                .checked_sub_signed(chrono::Duration::days(days))
+                .map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_else(|| now.clone())
+        };
+
+        let raw = fetch_index_raw(fuyao_dir, &fuyao_code, &start, &now);
+        let bars = parse_fuyao(&raw);
+        if bars.is_empty() {
+            failed += 1;
+            errors.push(format!("{}: 空返回", base));
+            continue;
+        }
+        let sname = state.get(base.as_str()).and_then(|v| v.get("name")).and_then(|x| x.as_str()).unwrap_or("");
+        match upsert_sector_bars(&mut conn, base, sname, &bars) {
+            Ok(n) => { synced += 1; rows_total += n; }
+            Err(e) => { failed += 1; errors.push(format!("{}: {}", base, e)); }
+        }
+    }
+
+    Ok(json!({
+        "sectors": codes.len(), "synced": synced, "failed": failed,
+        "rows": rows_total, "max_date": now,
+        "errors": errors.iter().take(10).cloned().collect::<Vec<_>>(),
+    }))
+}
+
+pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
+    match args.first() {
+        Some(&"sync-major-indexes") => Some(run_major_indexes(args)),
+        Some(&"sector-sync-kline") => Some(run_sector_sync_kline(args)),
+        _ => None,
+    }
+}
+
+fn run_major_indexes(args: &[&str]) -> Result<Value, String> {
     let force = has_flag(args, "--force");
     let fuyao_dir = arg(args, "--fuyao-json");
     let latest = resolve_latest(args);
@@ -401,5 +610,17 @@ mod tests {
         let bars = parse_fuyao(&raw);
         assert_eq!(bars.len(), 1);
         assert_eq!(bars[0].close, Some(3050.0));
+    }
+
+    #[test]
+    fn test_sector_base() {
+        assert_eq!(sector_base("ths_880008"), "ths_880008");
+        assert_eq!(sector_base("880008.TI"), "ths_880008");
+        assert_eq!(sector_base("880008"), "ths_880008");
+    }
+
+    #[test]
+    fn test_sector_fuyao_code() {
+        assert_eq!(sector_fuyao_code("ths_880008"), "880008.TI");
     }
 }
