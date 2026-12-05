@@ -62,8 +62,11 @@ fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
     // 只有日线；weekly 由日线按周重采样，30m/60m 板块无数据返回空。
     if symbol.trim().to_ascii_lowercase().starts_with("tdx_") {
         if matches!(period, "30m" | "60m") { return Vec::new(); }
+        // W537 修复：原 `ORDER BY trade_date ASC LIMIT 400` 取最早 400 根（陈旧价），
+        // 对齐 Python load_kline 取最新数据——改为取最近 400 根再升序。
         let daily = match sql(c,
-            "SELECT close FROM sector_kline WHERE sector_code=? ORDER BY trade_date ASC LIMIT 400",
+            "SELECT close FROM (SELECT close, trade_date FROM sector_kline \
+             WHERE sector_code=? ORDER BY trade_date DESC LIMIT 400) ORDER BY trade_date ASC",
             vec![json!(symbol.trim())]) {
             Ok(rs) => rs.rows.iter().filter_map(|r| r.first().and_then(|v| v.as_f64())
                 .or_else(|| r.first().and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()))).collect::<Vec<_>>(),
@@ -71,10 +74,12 @@ fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
         };
         if period == "weekly" {
             // sector_kline 无独立周线：按自然周取每周最后交易日收盘（对齐原版 _weekly_from_daily 的 W-FRI 重采样）。
+            // W537：先限定最近 400 根日线再分周重采样，避免取到陈旧周。
             let rs = match sql(c,
                 "SELECT close FROM (SELECT close, trade_date, \
                  ROW_NUMBER() OVER (PARTITION BY strftime('%Y-%W', trade_date) ORDER BY trade_date DESC) rn \
-                 FROM sector_kline WHERE sector_code=?) WHERE rn=1 ORDER BY trade_date ASC",
+                 FROM (SELECT close, trade_date FROM sector_kline WHERE sector_code=? \
+                       ORDER BY trade_date DESC LIMIT 400)) WHERE rn=1 ORDER BY trade_date ASC",
                 vec![json!(symbol.trim())]) {
                 Ok(v) => v,
                 Err(_) => return Vec::new(),
@@ -84,16 +89,22 @@ fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
         }
         return daily;
     }
+    // W537 修复：原 `ORDER BY ... ASC LIMIT N` 取最早 N 根（陈旧价，如 600415 读到 2.79 而非 12.18），
+    // 与 Python `load_kline()`（取全部、用末尾最新值）严重不符，导致 145/783 命中误判。
+    // 改为：子查询取最近 N 根（DESC LIMIT），外层按时间升序还原，供 watch_eval 用末尾做判定。
     let sqlstr = match period {
         "30m" | "60m" => {
             // min30 表按 period 聚合出 30m/60m；原版 _minute_df 读 stock_kline_min30
-            "SELECT close FROM stock_kline_min30 WHERE code=? AND period=? ORDER BY dt ASC LIMIT 320".to_string()
+            "SELECT close FROM (SELECT close, dt FROM stock_kline_min30 WHERE code=? AND period=? \
+             ORDER BY dt DESC LIMIT 320) ORDER BY dt ASC".to_string()
         }
         "weekly" => {
-            "SELECT close FROM stock_kline_data WHERE code=? AND period='weekly' ORDER BY date ASC LIMIT 400".to_string()
+            "SELECT close FROM (SELECT close, date FROM stock_kline_data WHERE code=? AND period='weekly' \
+             ORDER BY date DESC LIMIT 400) ORDER BY date ASC".to_string()
         }
         _ => {
-            "SELECT close FROM stock_kline_data WHERE code=? AND period='daily' ORDER BY date ASC LIMIT 400".to_string()
+            "SELECT close FROM (SELECT close, date FROM stock_kline_data WHERE code=? AND period='daily' \
+             ORDER BY date DESC LIMIT 400) ORDER BY date ASC".to_string()
         }
     };
     let params: Vec<Value> = match period {
