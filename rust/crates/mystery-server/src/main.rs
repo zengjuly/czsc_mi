@@ -350,6 +350,8 @@ async fn main() {
         // P3：个股页完整明细（自动取最新 job 的 payload）
         .route("/api/stock/full", get(stock_full_handler))
         .route("/api/stock/analyze-live", get(stock_analyze_live_handler))
+        // W547：流动性清扫+结构突破+回踩确认（个股分析详情区块）
+        .route("/api/stock/liquidity", get(stock_liquidity_handler))
         // W217：缠论交互图（复用原版 CzscAdapter.plot_html 生成自包含 HTML）
         .route("/api/stock/chan-image", get(chan_image_handler))
         // W218：运行时配置覆盖层网页读写（5组，复用原版函数原子写）
@@ -1786,6 +1788,35 @@ async fn stock_full_handler(
 /// 复用原版 analyze_one_stock 现算 8 区（口径与扫描快照零偏差），
 /// 消除"必须先跑一次全量扫描才能看完整明细"的依赖。
 /// 先尝试扫描快照（快），未命中则实时计算兜底。
+#[derive(Debug, Deserialize)]
+struct LiquidityQuery {
+    symbol: String,
+    #[serde(default = "default_liquidity_style")]
+    style: String,
+    #[serde(default = "default_liquidity_days")]
+    days: usize,
+}
+fn default_liquidity_style() -> String { "balanced".to_string() }
+fn default_liquidity_days() -> usize { 220 }
+
+/// W547：个股分析详情——流动性结构分析（宽松展示形态 + 严格风控标注）。
+async fn stock_liquidity_handler(
+    State(st): State<AppState>, Query(q): Query<LiquidityQuery>,
+) -> Result<Json<Value>, StatusCode> {
+    if q.symbol.trim().is_empty() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    guard_sql(&st)?;
+    let sql = st.sql.clone();
+    let symbol = q.symbol.clone();
+    let style = q.style.clone();
+    let days = q.days.clamp(40, 2000);
+    let out = tokio::task::spawn_blocking(move || {
+        native_liquidity::analyze_for_detail(&sql, &symbol, &style, days)
+    }).await.map_err(|e| { eprintln!("[liquidity join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    Ok(Json(out))
+}
+
 async fn stock_analyze_live_handler(
     State(st): State<AppState>, Query(q): Query<StockFullQuery>,
 ) -> Result<Json<Value>, StatusCode> {

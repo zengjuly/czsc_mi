@@ -92,6 +92,102 @@ fn detect_one(
     Some(sig)
 }
 
+/// W547：详情页用——对单只标的做流动性结构分析，宽松展示形态 + 严格风控标注。
+///
+/// 与 CLI 默认严格模式不同：详情页需要"看到形态是否出现"，因此用 min_rr=None
+/// 做形态识别（绕过盈亏比过滤），再把严格风控结论挂在 signal 上，避免 RR 不达标
+/// 就把整个区块渲染成空白。前端据此展示形态链路 + RR/评分 + 是否触发买点。
+pub fn analyze_for_detail(sql: &SqlClient, symbol: &str, style: &str, days: usize) -> Value {
+    let mut symbol = symbol.trim().to_string();
+    if symbol.is_empty() {
+        return json!({"ok": false, "error": "symbol 不能为空"});
+    }
+    // 裸 6 位代码补后缀，与 CLI 单只模式一致
+    if !symbol.contains('.') {
+        symbol = if symbol.starts_with('6') {
+            format!("{}.SH", symbol)
+        } else {
+            format!("{}.SZ", symbol)
+        };
+    }
+    let bars = match load_bars(sql, &symbol, days) {
+        Ok(b) => b,
+        Err(e) => return json!({"ok": false, "symbol": symbol, "error": e}),
+    };
+    if bars.len() < 40 {
+        return json!({
+            "ok": true, "type": "liquidity_structure", "symbol": symbol,
+            "n_bars": bars.len(), "signal": null,
+            "note": "K线不足40根，无法检测流动性结构"
+        });
+    }
+    let params = ls::StrategyParams::by_style(style);
+    // 宽松形态识别：绕过 RR/评分过滤，先看形态是否成立
+    let mut sig = match ls::detect_liquidity_structure_buy(
+        &bars,
+        params.lookback,
+        params.swing_n,
+        params.max_sweep_bars,
+        params.atr_period,
+        params.atr_multiplier,
+        params.require_volume,
+        None,
+    ) {
+        Some(s) => s,
+        None => {
+            return json!({
+                "ok": true, "type": "liquidity_structure", "symbol": symbol,
+                "style": style, "n_bars": bars.len(),
+                "last_date": bars.last().map(|b| b.date.as_str()).unwrap_or(""),
+                "signal": null,
+                "note": "近端未形成完整的「清扫→突破→回踩确认」形态，继续观察"
+            })
+        }
+    };
+    // 评分（含明细）+ 可视化标记
+    let score = ls::score_signal(&bars, &sig);
+    let sc = json!({
+        "total": (score.total * 10.0).round() / 10.0,
+        "grade": score.grade,
+        "breakdown": {
+            "sweep_depth": (score.sweep_depth * 10.0).round() / 10.0,
+            "breakout_strength": (score.breakout_strength * 10.0).round() / 10.0,
+            "confirm_quality": (score.confirm_quality * 10.0).round() / 10.0,
+            "volume": (score.volume_score * 10.0).round() / 10.0,
+            "risk_reward": (score.rr_score * 10.0).round() / 10.0
+        }
+    });
+    let visual = ls::build_visual_markers(&bars, &sig);
+    // 缠论笔元数据（best-effort，失败不影响主信号）
+    let chan_bi = ls::detect_with_chan_bi(
+        &bars, 120, 3, 14, 1.2, false, None,
+    ).and_then(|s| s.get("chan_bi").cloned());
+    // 严格风控：用风格自带 min_rr/min_score 判定是否触发买点
+    let strict = ls::detect_with_params(&bars, &params).is_some();
+    if let Some(obj) = sig.as_object_mut() {
+        obj.insert("score".to_string(), sc);
+        obj.insert("visual".to_string(), visual);
+        obj.insert("strict_pass".to_string(), json!(strict));
+        if let Some(cb) = chan_bi {
+            obj.insert("chan_bi".to_string(), cb);
+        }
+    }
+    json!({
+        "ok": true,
+        "type": "liquidity_structure",
+        "symbol": symbol,
+        "style": style,
+        "n_bars": bars.len(),
+        "last_date": bars.last().map(|b| b.date.as_str()).unwrap_or(""),
+        "signal": sig,
+        "risk_note": if strict {
+            "形态成立且通过盈亏比/评分门槛，可作为买点候选"
+        } else {
+            "形态已识别，但盈亏比或评分未达门槛（不追高），仅作观察"
+        }
+    })
+}
+
 /// CLI 入口：由 native_cli_orch::run 分发。
 pub fn run(args: &[&str]) -> Result<Value, String> {
     if args.is_empty() {

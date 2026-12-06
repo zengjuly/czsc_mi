@@ -3185,6 +3185,8 @@ fn StockFullView() -> impl IntoView {
     let (detail, set_detail) = signal::<Option<Value>>(None);
     // W247：板块分析（个股所属行业板块的技术研判）
     let (sector_analysis, set_sector_analysis) = signal::<Option<Value>>(None);
+    // W547：流动性清扫+结构突破+回踩确认（个股分析详情区块）
+    let (liquidity, set_liquidity) = signal::<Option<Value>>(None);
     // W217：缠论交互图（复用原版 czsc plot_html）。默认收起，点按钮展开 iframe。
     let (show_chart, set_show_chart) = signal(false);
     // W227：缠论图强制刷新（重建数据后手动更新，绕过 5 分钟缓存）
@@ -3281,6 +3283,7 @@ fn StockFullView() -> impl IntoView {
         set_analysis.set(None);
         set_detail.set(None);
         set_sector_analysis.set(None);
+        set_liquidity.set(None);
         set_show_suggest.set(false);
         let k = detect_kind(&c).to_string();
         set_kind.set(k.clone());
@@ -3314,6 +3317,18 @@ fn StockFullView() -> impl IntoView {
         // 不再要求先跑全量扫描：任意标的即时产出与扫描快照同构的 8 区 payload。
         set_loading.set(true);
         let cc = c.clone();
+        // W547：并行拉取流动性结构分析（失败不影响主明细）
+        {
+            let lq = cc.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let url = format!("/api/stock/liquidity?symbol={}", urlencode(&lq));
+                if let Ok(v) = fetch_json(&url).await {
+                    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        set_liquidity.set(Some(v));
+                    }
+                }
+            });
+        }
         wasm_bindgen_futures::spawn_local(async move {
             let url = format!("/api/stock/analyze-live?symbol={}", urlencode(&cc));
             match fetch_json(&url).await {
@@ -3478,7 +3493,7 @@ fn StockFullView() -> impl IntoView {
     view! {
         <section class="card">
             <h2>"📈 个股分析 · 完整研判（8 区实时）"</h2>
-            <p class="muted">"输入名称 / 代码 / 首字母即时分析，无需先跑全量扫描。个股展示缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹及板块分析，并可一键加入自选；指数与板块展示实时技术分析。"</p>
+            <p class="muted">"输入名称 / 代码 / 首字母即时分析，无需先跑全量扫描。个股展示缠论结构 / 主升浪8项 / 判定依据 / 分析明细 / 流动性清扫结构突破回踩确认 / 高级形态 / K线组合 / 30-60分MACD / 主力吸筹及板块分析，并可一键加入自选；指数与板块展示实时技术分析。"</p>
             <div class="search-box">
                 <input type="text" placeholder="名称 / 代码 / 首字母，如 600872、gzmt、hs300、银行板块"
                     prop:value=code on:input=on_input />
@@ -3726,6 +3741,64 @@ fn StockFullView() -> impl IntoView {
                                 <p class="muted">"主要形态: " {jstr(&pat,"主要形态")}"  形态置信度 " {jfmt(&pat,"形态置信度")}</p>
                             </details>
 
+                            // W547：流动性清扫 + 结构突破 + 回踩确认（mistery0789 第239期买点逻辑）
+                            {move || match liquidity.get() {
+                                Some(lq) => {
+                                    let sig = jobject(&lq, "signal");
+                                    let has_sig = sig.get("date").is_some();
+                                    let strict = jbool(&sig, "strict_pass");
+                                    let sc = jobject(&sig, "score");
+                                    let vis = jobject(&sig, "visual");
+                                    let markers = jobject(&vis, "markers");
+                                    let cb = jobject(&sig, "chan_bi");
+                                    let note = jstr(&lq, "risk_note");
+                                    let empty_note = jstr(&lq, "note");
+                                    view! { <details open=has_sig>
+                                        <summary>"流动性清扫 · 结构突破 · 回踩确认（mistery0789 #239）" {
+                                            if has_sig { format!(" · {}", jstr(&sig,"confirm_type")) } else { " · 暂无形态".to_string() }
+                                        }</summary>
+                                        {if has_sig {
+                                            view! { <div>
+                                                <p><strong>"信号日期: "</strong>{jstr(&sig,"date")}"  风格: " {jstr(&lq,"style")}
+                                                    "  评分: " {jfmt(&sc,"total")}"（" {jstr(&sc,"grade")} "级）"
+                                                    "  盈亏比 RR: " {jfmt(&sig,"risk_reward")}</p>
+                                                <p><strong>"形态链路: "</strong>{jstr(&sig,"detail")}</p>
+                                                <div class="table-wrap"><table class="grid">
+                                                    <tr><th>"清扫低点"</th><th>"前摆动低"</th><th>"结构高点"</th><th>"需求区"</th><th>"入场价"</th><th>"止损"</th><th>"目标"</th><th>"确认"</th></tr>
+                                                    <tr>
+                                                        <td class="num">{jfmt(&sig,"sweep_low")}</td>
+                                                        <td class="num">{jfmt(&sig,"prior_low")}</td>
+                                                        <td class="num">{jfmt(&sig,"structure_high")}</td>
+                                                        <td>{format!("{} ~ {}", jfmt(&sig,"demand_zone_low"), jfmt(&sig,"demand_zone_high"))}</td>
+                                                        <td class="num">{jfmt(&sig,"entry_price")}</td>
+                                                        <td class="num">{jfmt(&sig,"stop")}" (" {jstr(&sig,"stop_type")} ")"</td>
+                                                        <td class="num">{if sig.get("target").is_some() { jfmt(&sig,"target") } else { "—".into() }}</td>
+                                                        <td>{jstr(&sig,"confirm_type")}</td>
+                                                    </tr>
+                                                </table></div>
+                                                <p><strong>"评分明细: "</strong>
+                                                    "清扫深度 " {jfmt(&jobject(&sc,"breakdown"),"sweep_depth")}
+                                                    " · 突破强度 " {jfmt(&jobject(&sc,"breakdown"),"breakout_strength")}
+                                                    " · 确认质量 " {jfmt(&jobject(&sc,"breakdown"),"confirm_quality")}
+                                                    " · 量能 " {jfmt(&jobject(&sc,"breakdown"),"volume")}
+                                                    " · 盈亏比 " {jfmt(&jobject(&sc,"breakdown"),"risk_reward")}</p>
+                                                <p class="muted">"可视化标记: " {jstr(&jobject(&markers,"sweep"),"label")}
+                                                    "@" {jfmt(&jobject(&markers,"sweep"),"price")}
+                                                    " → " {jstr(&jobject(&markers,"structure_break"),"label")}
+                                                    "@" {jfmt(&jobject(&markers,"structure_break"),"price")}
+                                                    " → " {jstr(&jobject(&markers,"entry"),"label")}</p>
+                                                {if cb.get("bi_count").is_some() {
+                                                    view! { <p class="muted">"缠论笔融合: " {format!("{} 笔 · 末笔 {}", jfmt(&cb,"bi_count"), jstr(&cb,"last_bi_dir"))}</p> }.into_any()
+                                                } else { view! { <span></span> }.into_any() }}
+                                                <p class={if strict {"ok"} else {"bad"}}>{note}</p>
+                                            </div> }.into_any()
+                                        } else {
+                                            view! { <p class="muted">{if empty_note.is_empty() { "近端未形成完整的「清扫→突破→回踩确认」形态，继续观察。".to_string() } else { empty_note }}</p> }.into_any()
+                                        }}
+                                    </details> }.into_any()
+                                },
+                                None => view! { <span></span> }.into_any(),
+                            }}
                             <details>
                                 <summary>"高级形态（强势反包阳 / 缺口 / 低位地量）"</summary>
                                 <p><strong>"强势反包阳: "</strong>{if jbool(&eng,"hit") {"✅ 命中"} else {"仅基础吞没"}}"  " {jstr(&jobject(&eng,"detail"),"原因")}</p>
