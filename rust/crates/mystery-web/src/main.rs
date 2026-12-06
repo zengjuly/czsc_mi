@@ -1963,7 +1963,7 @@ fn WatchRulesView() -> impl IntoView {
     let (err, set_err) = signal::<Option<String>>(None);
     let (msg, set_msg) = signal::<Option<String>>(None);
     // W221：手动触发观测检测结果
-    let (check_res, set_check_res) = signal::<Option<(usize, usize)>>(None);
+    let (check_res, set_check_res) = signal::<Option<(usize, usize, usize)>>(None);
     let (checking, set_checking) = signal(false);
 
     // 表单字段（W220）
@@ -2085,7 +2085,11 @@ fn WatchRulesView() -> impl IntoView {
                 Ok(v) => {
                     let n = v.get("data").and_then(|d| d.get("n_rules")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
                     let notified = v.get("data").and_then(|d| d.get("notified")).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
-                    set_check_res.set(Some((n, notified)));
+                    // W538：命中条数（rows 中 hit=true），避免"通知0条"被误读为"没成立"。
+                    let hit = v.get("data").and_then(|d| d.get("rows")).and_then(|x| x.as_array())
+                        .map(|a| a.iter().filter(|r| r.get("hit").and_then(|h| h.as_bool()).unwrap_or(false)).count())
+                        .unwrap_or(0);
+                    set_check_res.set(Some((n, hit, notified)));
                 }
                 Err(e) => set_msg.set(Some(format!("检测失败: {}", e))),
             }
@@ -2251,8 +2255,11 @@ fn WatchRulesView() -> impl IntoView {
                 <button on:click=on_check>"🧪 运行观测检测（含飞书通知）"</button>
                 {move || if checking.get() { view! { <span class="muted">"检测中…"</span> }.into_any() } else { view! { <span></span> }.into_any() }}
             </div>
-            {move || check_res.get().map(|(n, notified)| view! {
-                <p class="ok">"检测完成：" {n} " 条规则，本次通知 " {notified} " 条"</p>
+            {move || check_res.get().map(|(n, hit, notified)| view! {
+                <p class="ok">"检测完成：" {n} " 条规则，命中 " {hit} " 条，本次通知 " {notified} " 条"</p>
+                {move || if notified == 0 && hit > 0 { view! {
+                    <p class="muted">"命中条件已于今日首次检测时通知过，按「每日每规则一次」不再重复发送。"</p>
+                }.into_any() } else { view! { <span></span> }.into_any() }}
             })}
 
             {move || if show_form.get() {
