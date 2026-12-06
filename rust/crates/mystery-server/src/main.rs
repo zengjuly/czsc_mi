@@ -2484,7 +2484,31 @@ async fn wl_add_handler(
     if !valid_wl_code(&code) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let name = req.name.clone();
+    // W544：个股详情页加入自选时 name 为空串 —— 后端兜底按代码查 stock_industry_info.code_name，
+    // 避免 watchlist.json 落库空 name 导致列表不显示名称（覆盖所有写入口，非仅前端）。
+    let mut name = req.name.clone();
+    if name.trim().is_empty() {
+        let dbc = crate::data::db_code_of(&code);
+        if let Ok(rs) = st.sql.exec_blocking(
+            "SELECT code_name FROM stock_industry_info WHERE code=? LIMIT 1",
+            vec![serde_json::json!(dbc)],
+        ) {
+            if let Some(n) = rs.rows.first().and_then(|r| r.first()).and_then(|v| v.as_str()) {
+                name = n.to_string();
+            }
+        }
+        if name.trim().is_empty() {
+            // 再兜底查 stock_meta（native_tdx 口径）
+            if let Ok(rs) = st.sql.exec_blocking(
+                "SELECT name FROM stock_meta WHERE code=? LIMIT 1",
+                vec![serde_json::json!(dbc)],
+            ) {
+                if let Some(n) = rs.rows.first().and_then(|r| r.first()).and_then(|v| v.as_str()) {
+                    name = n.to_string();
+                }
+            }
+        }
+    }
     let source = if matches!(req.source.as_str(), "tdx_local" | "manual" | "scan") {
         req.source.clone()
     } else { "manual".to_string() };

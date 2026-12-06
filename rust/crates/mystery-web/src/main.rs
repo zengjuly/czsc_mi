@@ -3253,8 +3253,10 @@ fn StockFullView() -> impl IntoView {
             let sym = market_code(&code.get());
             if sym.trim().is_empty() { set_watch_msg.set("请先查询一只股票".into()); return; }
             let adding = !in_watch.get();
+            // W544：带上当前个股名称，避免 watchlist.json 落库空 name 导致列表不显示名称。
+            let nm = full.get().map(|p| jstr(&p, "name")).unwrap_or_default();
             let body = if adding {
-                serde_json::json!({"code": sym, "name": "", "source": "manual"})
+                serde_json::json!({"code": sym, "name": nm, "source": "manual"})
             } else {
                 serde_json::json!({"code": sym})
             };
