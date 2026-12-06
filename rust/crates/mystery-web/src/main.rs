@@ -3804,15 +3804,19 @@ fn SectorView() -> impl IntoView {
     let (top10_rows, set_top10_rows) = signal::<Vec<Value>>(Vec::new());
     let (show_top10, set_show_top10) = signal(false);
 
+    // W539：板块钻取页主清单切通达信经典 56 行业（口径同日报/强度表），
+    // 不再用同花顺 /api/sectors?kind=industry。
     let load_sectors = move || {
         set_err.set(None);
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch_json("/api/sectors?kind=industry").await {
+            match fetch_json("/api/sector/tdx/list").await {
                 Ok(v) => set_sectors.set(arr_of(&v, "items")),
                 Err(e) => set_err.set(Some(e)),
             }
         });
     };
+    // 初始化即加载（原版需手点"刷新板块"，体验不佳）。
+    load_sectors();
 
     // P1-b：板块强度表点板块跳转过来时自动钻取
     {
@@ -3862,7 +3866,7 @@ fn SectorView() -> impl IntoView {
         }
         set_show_sec.set(true);
         wasm_bindgen_futures::spawn_local(async move {
-            let url = format!("/api/sector/search?kind=industry&limit=12&q={}", urlencode(v.trim()));
+            let url = format!("/api/sector/search?kind=tdx&limit=12&q={}", urlencode(v.trim()));
             if let Ok(res) = fetch_json(&url).await {
                 set_sec_items.set(arr_of(&res, "items"));
             }
@@ -3989,10 +3993,10 @@ fn SectorView() -> impl IntoView {
         </section>
 
         <section class="card">
-            <h2>"行业板块清单（881/884 行业口径，对齐原版日报「行业板块」）"</h2>
+            <h2>"行业板块清单（通达信经典行业 56 个，口径同日报「行业板块」）"</h2>
             <button on:click=move |_| load_sectors()>"刷新板块"</button>
             {move || err.get().map(|e| view! { <p class="bad">"错误: " {e}</p> })}
-            <p class="muted">"共 " {move || sectors.get().len()} " 个行业板块（点击查看详情；支持首字母，如 yd/bd）"</p>
+            <p class="muted">"共 " {move || sectors.get().len()} " 个通达信行业（tdx_880xxx；点击看成分股与研判，支持首字母，如 ny/ls）"</p>
             <div class="search-box">
                 <input type="text" placeholder="板块名称 / 代码 / 首字母，如 yd、bd、881" prop:value=sec_q
                     on:input=on_sec_input />

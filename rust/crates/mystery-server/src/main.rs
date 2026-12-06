@@ -301,6 +301,8 @@ async fn main() {
         .route("/api/scan/report-context", get(scan_report_context_handler))
         .route("/api/sector/strength", get(sector_strength_handler))
         .route("/api/sector/strength/tdx", get(sector_strength_tdx_handler))
+        // W539：板块钻取页通达信经典 56 行业清单（口径同日报/强度表）
+        .route("/api/sector/tdx/list", get(sector_tdx_list_handler))
         .route("/api/system/status", get(system_status_handler))
         .route("/api/scan/payload", get(scan_payload_handler))
         // W263：网络板块信息层（injoyai/tdx 经通达信协议直取，非 tdx_local）
@@ -722,6 +724,22 @@ async fn sector_strength_tdx_handler(State(st): State<AppState>) -> Result<Json<
     Ok(Json(json!({"ok": true, "n": n, "source": "tdx_api:880", "items": items})))
 }
 
+/// W539：板块钻取页通达信经典 56 行业清单（口径与日报「行业板块」sheet、板块强度表一致）。
+/// 返回字段对齐前端板块清单：sector_code=tdx_880xxx / sector_name / parent_type=一级归口 /
+/// initials=首字母。零外部依赖，清单编译进二进制。
+async fn sector_tdx_list_handler() -> Result<Json<Value>, StatusCode> {
+    let items: Vec<Value> = tdx_industries::list().iter().map(|(name, code, l1)| {
+        json!({
+            "sector_code": tdx_industries::kline_code(code),
+            "sector_name": name,
+            "parent_type": l1,
+            "initials": pinyin::initials(name).to_lowercase(),
+            "index_code": code,
+        })
+    }).collect();
+    Ok(Json(json!({"ok": true, "n": items.len(), "source": "tdx_classic_56", "items": items})))
+}
+
 /// P0-3：列出生产 output 目录的扫描报告 Excel（复用 Python 生成的 4-sheet/65+ 列文件）。
 /// 返回 {items:[{name, job_id, date, size_kb, url}], n}；url 指向 nginx /reports/ 静态直链。
 async fn scan_reports_handler(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
@@ -960,6 +978,24 @@ async fn sector_search_handler(
 ) -> Result<Json<Value>, StatusCode> {
     guard_sql(&st)?;
     let kw = q.q.trim().to_lowercase();
+    // W539：kind=tdx → 通达信经典 56 行业检索（口径同钻取页主清单），不走同花顺 sectors 表。
+    if q.kind.as_str() == "tdx" {
+        let mut items: Vec<Value> = tdx_industries::list().iter().map(|(name, code, l1)| {
+            json!({
+                "sector_code": tdx_industries::kline_code(code),
+                "sector_name": name,
+                "parent_type": l1,
+                "initials": pinyin::initials(name).to_lowercase(),
+            })
+        }).filter(|it| {
+            let name = it.get("sector_name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let code = it.get("sector_code").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let py = it.get("initials").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            kw.is_empty() || name.contains(&kw) || code.contains(&kw) || py.contains(&kw)
+        }).collect();
+        items.truncate(q.limit);
+        return Ok(Json(json!({"ok": true, "n": items.len(), "source": "tdx_classic_56", "items": items})));
+    }
     let rs = st.sql.sectors().await
         .map_err(|e| { eprintln!("[sector/search] {}", e); StatusCode::BAD_GATEWAY })?;
     let mut items: Vec<Value> = Vec::new();

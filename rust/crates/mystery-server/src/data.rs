@@ -372,8 +372,18 @@ impl SqlClient {
 
     /// 板块概览补数：成分股数（rel 表 .TI 格式）+ 板块K线最新日期（ths_ 格式）。
     pub async fn sector_stats(&self, sector_code: &str) -> Result<RowSet, String> {
-        let ti = sector_ti_code(sector_code);
         let ths = sector_kline_code(sector_code);
+        // W539：通达信行业（tdx_880xxx）成分股数走 tdx_industry_member，
+        // 同花顺（ths_/880xxx.TI）保持 stock_sector_rel，两体系严格隔离。
+        if sector_code.trim().starts_with("tdx_") {
+            return self.query(
+                "SELECT \
+                 (SELECT COUNT(*) FROM tdx_industry_member WHERE sector_code=?) AS n_stocks, \
+                 (SELECT MAX(trade_date) FROM sector_kline WHERE sector_code=?) AS last_date",
+                vec![serde_json::json!(sector_code.trim()), serde_json::json!(ths)],
+            ).await;
+        }
+        let ti = sector_ti_code(sector_code);
         self.query(
             "SELECT \
              (SELECT COUNT(*) FROM stock_sector_rel WHERE sector_code=?) AS n_stocks, \
@@ -396,6 +406,17 @@ impl SqlClient {
 
     /// 板块成分股。自动归一为 .TI 格式。
     pub async fn sector_stocks(&self, sector_code: &str) -> Result<RowSet, String> {
+        // W539：通达信行业成分走 tdx_industry_member；股票名仍从 stock_industry_info
+        // 按代码 JOIN（两表 stock_code 同为 sz.000001 格式）。
+        if sector_code.trim().starts_with("tdx_") {
+            return self.query(
+                "SELECT r.stock_code, i.code_name \
+                 FROM tdx_industry_member r \
+                 LEFT JOIN stock_industry_info i ON i.code=r.stock_code \
+                 WHERE r.sector_code=? ORDER BY r.stock_code ASC",
+                vec![serde_json::json!(sector_code.trim())],
+            ).await;
+        }
         let code = sector_ti_code(sector_code);
         self.query(
             "SELECT r.stock_code, i.code_name \
