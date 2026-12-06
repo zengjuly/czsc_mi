@@ -29,6 +29,8 @@ if [ ! -f "$BASE_DIR/.stockrc" ] && [ -f "$STOCK_DIR/.stockrc" ]; then CFG_DIR="
 source "${CZSC_MI_STOCKRC:-${CFG_DIR:-$BASE_DIR/.stockrc}}"
 source "${VENV:-$VENV_BASE}/bin/activate"
 cd "$ROOT"
+# W541：统一 CLI 入口——.stockrc 的 CZSC_MI_CLI 指向 Rust 原生包装器
+CLI="${CZSC_MI_CLI:-$VENV_BASE/bin/czsc-mi}"
 export MYSTERY_DB_PATH="${MYSTERY_DB_PATH:-$STOCK_DIR/data/db/mystery_cache.db}"
 
 LOG="${CZSC_MI_STATE_DIR:-$HOME/.local/state/czsc_mi}/weekly_shares.log"
@@ -38,18 +40,18 @@ echo "===== $(date '+%F %T') weekly_shares 开始 ====="
 echo "[weekly_shares] db=${MYSTERY_DB_PATH}"   # W31c（012.md）：验收先看打的是哪套库
 
 echo "[weekly_shares] 1/2 自选对账..."
-czsc-mi sync-shares --watchlist --fresh-skip-days 6 \
+"$CLI" sync-shares --watchlist --fresh-skip-days 6 \
   || echo "[weekly_shares] ⚠️ 自选对账有失败批次（fetched=0 也算非零退出，正常）"
 
 echo "[weekly_shares] 2/2 全市场铺快照（100/批 auction final）..."
-czsc-mi sync-shares --fresh-skip-days 6 \
+"$CLI" sync-shares --fresh-skip-days 6 \
   || echo "[weekly_shares] ⚠️ 全市场对账中断 —— 直接重跑本脚本即可续（已刷票自动跳过）"
 
 # W81（可选）数据质量审计：RUN_DATA_AUDIT=1 时执行（默认关，生产库约 4 分钟）；
 # 换手全 0 / OHLC 异常 / 重复主键告警写本日志，失败不影响铺盘与退出码判定。
 if [ "${RUN_DATA_AUDIT:-0}" = "1" ]; then
   echo "[weekly_shares] 数据质量审计（audit，RUN_DATA_AUDIT=1）..."
-  timeout "${DATA_AUDIT_TIMEOUT:-900}" czsc-mi audit --period daily \
+  timeout "${DATA_AUDIT_TIMEOUT:-900}" "$CLI" audit --period daily \
     || echo "[weekly_shares] ⚠️ audit 失败/超时（不影响铺盘结果）"
 fi
 
@@ -113,7 +115,7 @@ rc=$?
 # 不越 as_of、无 HTTP），省掉「周日铺完还得人工 backfill」一步。
 if [ "$rc" -eq 0 ]; then
   echo "[weekly_shares] 3/3 近端回填 turn（backfill-days 20，不越 as_of）..."
-  czsc-mi sync-turnover --backfill-days 20 | tail -c 300 \
+  "$CLI" sync-turnover --backfill-days 20 | tail -c 300 \
     || echo "[weekly_shares] ⚠️ 回填步骤失败（不影响铺盘结果，可人工重跑）"
 fi
 echo "===== $(date '+%F %T') weekly_shares 结束 exit=$rc ====="

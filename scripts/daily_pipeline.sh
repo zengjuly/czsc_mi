@@ -34,6 +34,9 @@ if [ ! -f "$BASE_DIR/.stockrc" ] && [ -f "$STOCK_DIR/.stockrc" ]; then CFG_DIR="
 source "${CZSC_MI_STOCKRC:-${CFG_DIR:-$BASE_DIR/.stockrc}}"
 source "${VENV:-$VENV_BASE}/bin/activate"
 cd "$ROOT"
+# W541：统一 CLI 入口——.stockrc 的 CZSC_MI_CLI 指向 Rust 原生包装器
+# （czsc-native-cli.sh）；未配置的机器回退 Python CLI，保证老环境兼容。
+CLI="${CZSC_MI_CLI:-$VENV_BASE/bin/czsc-mi}"
 
 export MYSTERY_DB_PATH="${MYSTERY_DB_PATH:-$STOCK_DIR/data/db/mystery_cache.db}"
 # 两个缠论开关显式声明（W20）：结构展示默认开，混合分默认关（综合分=Mystery 1.22.30）
@@ -56,7 +59,7 @@ if [ "${SYNC_USE_BATCHED:-0}" = "1" ] && [ -x "${ROOT}/scripts/sync_batched.sh" 
   SYNC_DAYS="${SYNC_DAYS}" SYNC_BATCH_SIZE="${SYNC_BATCH_SIZE:-1000}" \
     bash "${ROOT}/scripts/sync_batched.sh" || { rc=$?; exit "$rc"; }
 else
-  nice -n 5 czsc-mi sync --period daily --days "${SYNC_DAYS}" || { rc=$?
+  nice -n 5 "$CLI" sync --period daily --days "${SYNC_DAYS}" || { rc=$?
     if [ "$rc" -eq 3 ]; then
       echo "[daily_pipeline] 已有 sync 任务进行中（W49 写库互斥），本管线让路退出"
     fi
@@ -66,7 +69,7 @@ fi
 # W39 板块指数日K增量（三振行业腿数据源）：fuyao index-historical 归一通道，
 # 每板块从库内断点前扩 15 天幂等 UPSERT；失败不阻塞主流程。
 echo "[daily_pipeline] 2/5 同步板块指数日K（sector-sync-kline）..."
-if czsc-mi sector-sync-kline --days 15; then SECTOR_OK=ok; else \
+if "$CLI" sector-sync-kline --days 15; then SECTOR_OK=ok; else \
   echo "[daily_pipeline] ⚠️ sector-sync-kline 失败（不阻塞主流程）"; fi
 
 # W26c（007.md）股本事件触发重拉：本地 MarketDB raw_adjustment_events 筛
@@ -78,14 +81,14 @@ STATUS_JSON="${MYSTERY_REPORT_DIR:-$(pwd)/output}/pipeline_status.json"
 mkdir -p "$(dirname "${STATUS_JSON}")"
 SHARES_OK=fail; TURNOVER_OK=fail; SECTOR_OK=${SECTOR_OK:-fail}
 echo "[daily_pipeline] 3/5 除权事件股本重拉（无事件零 HTTP）..."
-if czsc-mi sync-shares --from-adjustments; then SHARES_OK=ok; else \
+if "$CLI" sync-shares --from-adjustments; then SHARES_OK=ok; else \
   echo "[daily_pipeline] ⚠️ sync-shares --from-adjustments 失败（不阻塞主流程）"; fi
 
 # W22 换手派生：纯本地（读股本快照 → 回算当日空 turn + ≤5日洞），不打 HTTP。
 # 股本快照本身低频：每周单独 cron 跑 `czsc-mi sync-shares --watchlist`
 #（全市场加 --force），不进 18:00 主链。`--backfill-days` 只挂 CLI 手动，不进管线。
 echo "[daily_pipeline] 4/5 回算换手率（turn IS NULL → calc_float/ffill）..."
-if czsc-mi sync-turnover --date "$(date '+%F')"; then TURNOVER_OK=ok; else \
+if "$CLI" sync-turnover --date "$(date '+%F')"; then TURNOVER_OK=ok; else \
   echo "[daily_pipeline] ⚠️ sync-turnover 失败（不阻塞主流程）"; fi
 
 # W81（可选）数据质量审计：换手全 0 / OHLC 异常 / 重复主键告警。
@@ -95,7 +98,7 @@ AUDIT_OK=skip
 if [ "${RUN_DATA_AUDIT:-0}" = "1" ]; then
   echo "[daily_pipeline] 4.5/5 数据质量审计（audit，RUN_DATA_AUDIT=1）..."
   AUDIT_LOG="$(dirname "${STATUS_JSON}")/audit_$(date '+%F').log"
-  if timeout "${DATA_AUDIT_TIMEOUT:-900}" czsc-mi audit --period daily \
+  if timeout "${DATA_AUDIT_TIMEOUT:-900}" "$CLI" audit --period daily \
       > "${AUDIT_LOG}" 2>&1; then
     AUDIT_OK=ok
     grep -E "重复主键|收盘价|OHLC|额缺失|跳空|换手缺失" "${AUDIT_LOG}" \
@@ -116,13 +119,13 @@ echo "[daily_pipeline] 5/5 后台扫描自选股（落 scan_jobs/scan_results）
 # W17：从 `daily --watchlist`（只出报告不落库）改为 `scan --watchlist --report`——
 # 自选股走 scan_market 落库，Web 真三振池/扫描页可查，同时生成 Excel/HTML 日报
 # （文件名与 daily 一致，飞书 xlsx 链接与 git push 段无需改动）。
-czsc-mi scan --watchlist --report
+"$CLI" scan --watchlist --report
 
 # 全市场扫描（可选，默认关）：真三振池页面只读 latest_scan_job，
 # 不要用自选扫描冒充全市场；缺 job 时页面提示手动跑 scan --limit。
 if [ "${RUN_MARKET_SCAN:-0}" = "1" ]; then
   echo "[daily_pipeline] 全市场扫描（写 scan_jobs/scan_results）..."
-  czsc-mi scan --limit "${SCAN_LIMIT:-100}"
+  "$CLI" scan --limit "${SCAN_LIMIT:-100}"
 fi
 
 # W156 定制观测条件检测（W164 周期分频）：本步骤在收盘同步后执行（时刻不固定），显式按
@@ -135,7 +138,7 @@ if [ "${RUN_WATCH_CHECK:-1}" = "1" ]; then
   WATCH_LOG="$(dirname "${STATUS_JSON}")/watch_check_$(date '+%F').log"
   WATCH_PERIODS="--period daily"
   case "$(date +%u)" in 5) WATCH_PERIODS="${WATCH_PERIODS} --period weekly";; esac
-  if timeout "${WATCH_CHECK_TIMEOUT:-600}" czsc-mi watch check ${WATCH_PERIODS} > "${WATCH_LOG}" 2>&1; then
+  if timeout "${WATCH_CHECK_TIMEOUT:-600}" "$CLI" watch check ${WATCH_PERIODS} > "${WATCH_LOG}" 2>&1; then
     WATCH_OK=ok
     grep -E "命中|成立|通知|检测" "${WATCH_LOG}" | tail -20 | sed 's/^/[watch] /' || true
   else
@@ -166,7 +169,7 @@ CLEANUP_OK=skip
 if [ "${RUN_CLEANUP:-1}" = "1" ]; then
   echo "[daily_pipeline] 5.6/5 清理历史数据（过期扫描/陈旧缓存/冗余日K + 阈值VACUUM）..."
   CLEANUP_LOG="$(dirname "${STATUS_JSON}")/cleanup_$(date '+%F').log"
-  if timeout "${CLEANUP_TIMEOUT:-900}" czsc-mi cleanup --apply > "${CLEANUP_LOG}" 2>&1; then
+  if timeout "${CLEANUP_TIMEOUT:-900}" "$CLI" cleanup --apply > "${CLEANUP_LOG}" 2>&1; then
     CLEANUP_OK=ok
     grep -E "扫描历史|陈旧缓存|冗余日K|VACUUM" "${CLEANUP_LOG}" | sed 's/^/[cleanup] /' || true
   else

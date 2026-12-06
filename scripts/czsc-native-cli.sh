@@ -14,6 +14,10 @@
 #   MYSTERY_NATIVE_BIN  : Rust 二进制路径（默认自动探测 release > debug）
 #   CZSC_MI_PY_CLI      : 外部数据源 / 回退用的 Python CLI（默认 venv/bin/czsc-mi）
 #   MYSTERY_NATIVE_FALLBACK=0 : 严格模式，仅拦截第 3 类未知命令。
+#
+# W541 参数级外部源特判：sync-shares --from-adjustments 读 Financial-API 的
+#   duckdb(raw_adjustment_events)，属外部数据源链路（W525 保留 Python），
+#   Rust 实现暂不支持该参数，故显式放行 Python，严格模式亦不拦截。
 
 set -uo pipefail
 
@@ -54,6 +58,19 @@ fi
 # 1) 原生命令 → Rust
 for c in $NATIVE_CMDS; do
   if [ "$sub" = "$c" ]; then
+    # W541：sync-shares --from-adjustments 读外部 duckdb(MarketDB)，保留 Python。
+    if [ "$sub" = "sync-shares" ]; then
+      for a in "$@"; do
+        if [ "$a" = "--from-adjustments" ]; then
+          if [ -z "$PY_CLI" ] || [ ! -x "$PY_CLI" ]; then
+            echo "[native-cli] sync-shares --from-adjustments 无 Python CLI 可用" >&2
+            exit 127
+          fi
+          echo "[native-cli] sync-shares --from-adjustments → Python（W525 外部数据源，非回退）" >&2
+          exec "$PY_CLI" "$@"
+        fi
+      done
+    fi
     exec "$BIN" --cli "$@"
   fi
 done
