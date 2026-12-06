@@ -256,6 +256,23 @@ pub fn live_payload_for_analyze(sql: &SqlClient, symbol: &str, include_detail: b
     if let Some(tv) = payload.get("turnover_20").and_then(|v| v.as_f64()) {
         payload["turnover_20"] = json!((tv * 10000.0).round() / 10000.0);
     }
+    // W548：补齐三浪(wave3)/250日线主升浪(yearline_wave)。
+    // assemble_payload 不产这两区，历史上只有扫描快照经 attach_strategies 附加；
+    // 个股实时兜底(live)路径未扫描时这两区恒空。此处复用同一函数（幂等），
+    // 使详情页与扫描快照同构。失败降级为空对象，不影响主 payload。
+    crate::native_bg_scan::attach_strategies(sql, &mut payload);
+
+    // W548：为 sector 补「行业代码 + 板块源」（前端据此直接调通达信板块分析 API）。
+    // assemble_payload 只产 name/score/up；enrich 因名称非空会跳过，故在此单独补。
+    if let Some(obj) = payload.get_mut("sector").and_then(|v| v.as_object_mut()) {
+        if let Some((sc, nm, src)) = crate::native_industry::resolve(sql, symbol) {
+            obj.insert("行业代码".into(), json!(sc));
+            obj.insert("板块源".into(), json!(src));
+            if src == crate::native_industry::SOURCE_TDX {
+                obj.insert("行业名称".into(), json!(nm));
+            }
+        }
+    }
     let enriched = crate::native_accum::enrich(&payload);
     let mut enriched = enriched;
     crate::native_sector::enrich(&mut enriched, sql);

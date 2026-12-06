@@ -334,7 +334,9 @@ fn strategy_bars(sql: &SqlClient, symbol: &str) -> Vec<Value> {
 
 /// 对单只票的 payload 附加三浪/250 字段（幂等）。
 /// 已有字段（历史 Python 快照）则保留，不覆盖、不重算。
-fn attach_strategies(sql: &SqlClient, payload: &mut Value) {
+/// W548：`pub(crate)` 供个股实时兜底路径（live_payload_for_analyze）复用，
+/// 使 live 路径与扫描快照同构，三浪/250 不再因未扫描而空白。
+pub(crate) fn attach_strategies(sql: &SqlClient, payload: &mut Value) {
     if !payload.is_object() { return; }
     let symbol = payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if symbol.is_empty() { return; }

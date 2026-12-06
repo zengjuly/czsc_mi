@@ -3336,12 +3336,22 @@ fn StockFullView() -> impl IntoView {
                     if v.get("found").and_then(|x| x.as_bool()).unwrap_or(false) {
                         let p = jobject(&v, "payload");
                         set_full.set(Some(p.clone()));
-                        // W247：个股明细带出所属一级行业板块的技术研判
-                        // 行业名称 → 板块代码（/api/sectors），再用代码查 sector/analysis
-                        let sname = jstr(&jobject(&p, "sector"), "行业名称").to_string();
-                        if !sname.is_empty() && sname != "未知" {
+                        // W548：个股明细带出所属主板块的技术研判（板块源已统一为通达信经典行业）。
+                        // 优先用 payload.sector.行业代码（tdx_880xxx / 881xxx.TI）直接查；
+                        // 仅当后端未带代码时才回退名称反查（限定 industry，避免命中概念板块）。
+                        let sec = jobject(&p, "sector");
+                        let sname = jstr(&sec, "行业名称").to_string();
+                        let scode = jstr(&sec, "行业代码").to_string();
+                        if !scode.is_empty() {
                             wasm_bindgen_futures::spawn_local(async move {
-                                if let Ok(all) = fetch_json("/api/sectors").await {
+                                let url = format!("/api/sector/analysis?code={}&n=120", urlencode(&scode));
+                                if let Ok(v) = fetch_json(&url).await {
+                                    set_sector_analysis.set(v.get("data").cloned());
+                                }
+                            });
+                        } else if !sname.is_empty() && sname != "未知" {
+                            wasm_bindgen_futures::spawn_local(async move {
+                                if let Ok(all) = fetch_json("/api/sectors?kind=industry").await {
                                     let code = arr_of(&all, "items").into_iter()
                                         .find(|s| jstr(s, "sector_name") == sname)
                                         .map(|s| jstr(&s, "sector_code").to_string())
@@ -3610,7 +3620,13 @@ fn StockFullView() -> impl IntoView {
                             </div>
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
-                            <p><strong>"一级行业板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}</p>
+                            <p><strong>"所属主板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}
+                                "  （" {match jstr(&jobject(&p,"sector"),"板块源").as_str() {
+                                    "tdx_classic_56" => "通达信经典56".to_string(),
+                                    "ths_881" | "ths_881_fallback" => "同花顺(回退)".to_string(),
+                                    "" => "来源未标记".to_string(),
+                                    other => other.to_string(),
+                                }} "）"</p>
 
                             // W496：财务信息（与 Excel 报表财务列同源）
                             <details>
@@ -3664,10 +3680,25 @@ fn StockFullView() -> impl IntoView {
                             // W496：三浪主升结构（wave3）
                             <details>
                                 <summary>"三浪主升结构"</summary>
-                                <p><strong>"判定: "</strong>{jstr(&w3,"verdict")}"  阶段: " {jstr(&w3,"stage")}"  置信度: " {jfmt(&w3,"confidence")}</p>
-                                <ul>{jarr(&w3,"reasons").into_iter().map(|r| view! { <li>{vstr(&r)}</li> }).collect::<Vec<_>>()}</ul>
-                                {if !labels.is_empty() { view! { <p class="muted">"标签: " {labels.iter().map(vstr).collect::<Vec<_>>().join("、")}</p> }.into_any() }
-                                 else { view! { <span></span> }.into_any() }}
+                                {if w3.get("verdict").is_some() {
+                                    view! { <div>
+                                        <p><strong>"判定: "</strong>{jstr(&w3,"verdict")}"  阶段: "
+                                            {if jstr(&w3,"stage_name").is_empty() { jstr(&w3,"phase") } else { jstr(&w3,"stage_name") }}
+                                            "  质量: " {jstr(&w3,"quality")}"  硬条件: " {jstr(&w3,"hard")}</p>
+                                        <p class="muted">"仓位: " {jstr(&jobject(&w3,"position"),"位置摘要")}
+                                            "  共振: " {jfmt(&jobject(&w3,"resonance"),"score")}
+                                            "  入场 " {jfmt(&w3,"entry")}"  止损 " {jfmt(&w3,"stop")}</p>
+                                        <ul>{match w3.get("reason") {
+                                            Some(Value::Array(a)) => a.iter().map(|r| view! { <li>{vstr(r)}</li> }).collect::<Vec<_>>(),
+                                            Some(Value::String(s)) => vec![view! { <li>{s.clone()}</li> }],
+                                            _ => Vec::new(),
+                                        }}</ul>
+                                        {if !labels.is_empty() { view! { <p class="muted">"标签: " {labels.iter().map(vstr).collect::<Vec<_>>().join("、")}</p> }.into_any() }
+                                         else { view! { <span></span> }.into_any() }}
+                                    </div> }.into_any()
+                                } else {
+                                    view! { <p class="muted">"该标的暂无三浪主升结构数据。"</p> }.into_any()
+                                }}
                             </details>
 
                             <details open>
@@ -3836,17 +3867,21 @@ fn StockFullView() -> impl IntoView {
 
                             <details>
                                 <summary>"30 / 60 分钟 MACD 状态"</summary>
-                                <div class="table-wrap"><table class="grid">
-                                    <tr><th>"周期"</th><th>"状态"</th><th>"DIF"</th><th>"DEA"</th><th>"柱"</th><th>"时间"</th></tr>
-                                    {["30m","60m"].iter().map(|k| {
-                                        let m = jobject(&macd, k);
-                                        view! { <tr>
-                                            <td>{*k}</td><td>{jstr(&m,"state")}</td>
-                                            <td class="num">{jfmt(&m,"dif")}</td><td class="num">{jfmt(&m,"dea")}</td>
-                                            <td class="num">{jfmt(&m,"hist")}</td><td>{jstr(&m,"ts")}</td>
-                                        </tr> }
-                                    }).collect::<Vec<_>>()}
-                                </table></div>
+                                {if macd.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+                                    view! { <div class="table-wrap"><table class="grid">
+                                        <tr><th>"周期"</th><th>"状态"</th><th>"DIF"</th><th>"DEA"</th><th>"柱"</th><th>"时间"</th></tr>
+                                        {["30m","60m"].iter().filter(|k| jobject(&macd, k).get("state").is_some()).map(|k| {
+                                            let m = jobject(&macd, k);
+                                            view! { <tr>
+                                                <td>{*k}</td><td>{jstr(&m,"state")}</td>
+                                                <td class="num">{jfmt(&m,"dif")}</td><td class="num">{jfmt(&m,"dea")}</td>
+                                                <td class="num">{jfmt(&m,"hist")}</td><td>{jstr(&m,"ts")}</td>
+                                            </tr> }
+                                        }).collect::<Vec<_>>()}
+                                    </table></div> }.into_any()
+                                } else {
+                                    view! { <p class="muted">"该标的暂无 30/60 分钟 MACD 数据（分钟K线未覆盖该标的，可先在数据维护页同步分钟K线后再查）。"</p> }.into_any()
+                                }}
                             </details>
 
                             <details open=if ["strong","medium"].contains(&jstr(&acc,"level").as_str()) { true } else { false }>
@@ -3863,13 +3898,23 @@ fn StockFullView() -> impl IntoView {
                                 </table>
                                 <ul>{acc_ev.into_iter().map(|e| view! { <li>{vstr(&e)}</li> }).collect::<Vec<_>>()}</ul>
                                 <p><strong>"结论: "</strong>{jstr(&acc,"conclusion")}</p>
-                                <p class="muted">"vap_atr: " {jstr(&vap,"break")}"  " {jstr(&vap,"state")}</p>
+                                <p class="muted">"自适应平台(VAP-ATR): " {if jbool(&vap,"突破信号") {"✅ 实体突破上轨"} else {"未突破上轨"}}
+                                    "  方式 " {if jstr(&vap,"平台方式").is_empty() {"—".to_string()} else {jstr(&vap,"平台方式")}}
+                                    "  周期 " {jfmt(&jobject(&vap,"自适应周期"),"adaptive_n")}
+                                    " · " {jstr(&jobject(&vap,"平台范围"),"上沿")}"~"{jstr(&jobject(&vap,"平台范围"),"下沿")}</p>
+                                <ul>{jarr(&vap,"详情").into_iter().take(6).map(|d| view! { <li>{vstr(&d)}</li> }).collect::<Vec<_>>()}</ul>
                             </details>
 
                             <details>
-                                <summary>"板块分析（所属一级行业： " {jstr(&jobject(&p,"sector"),"行业名称")} "）"</summary>
+                                <summary>"板块分析（所属主板块： " {jstr(&jobject(&p,"sector"),"行业名称")} "）"</summary>
                                 <p><strong>"行业趋势: "</strong>{if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}
-                                    "  板块: " {jstr(&jobject(&p,"sector"),"行业名称")}</p>
+                                    "  板块: " {jstr(&jobject(&p,"sector"),"行业名称")}
+                                    "  板块源: " {match jstr(&jobject(&p,"sector"),"板块源").as_str() {
+                                        "tdx_classic_56" => "通达信经典56行业".to_string(),
+                                        "ths_881" | "ths_881_fallback" => "同花顺一级行业(回退)".to_string(),
+                                        "" => "—".to_string(),
+                                        other => other.to_string(),
+                                    }}</p>
                                 {move || match sector_analysis.get() {
                                     Some(v) => view! { <AnalysisView data=v/> }.into_any(),
                                     None => view! { <p class="muted">"该行业板块暂无技术分析数据。"</p> }.into_any(),

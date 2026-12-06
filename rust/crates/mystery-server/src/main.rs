@@ -40,6 +40,7 @@ mod native_maintain;
 mod native_sync;
 mod native_cli_orch;
 mod native_liquidity; // W546: liquidity CLI
+mod native_industry; // W548: 个股主板块归属单表 + 板块源解耦
 
 mod native_minute_macd;
 mod native_mifav;
@@ -108,6 +109,8 @@ async fn main() {
                           else if let Some(r) = native_notify::run(&sub) { Some(r) }
                           // W546：流动性清扫+结构突破+回踩确认 CLI
                           else if sub.first().copied() == Some("liquidity") { Some(native_liquidity::run(&sub[1..])) }
+                          // W548：个股主板块归属单表回填
+                          else if sub.first().copied() == Some("industry-backfill") { Some(native_industry::run(&sub[1..])) }
                           // E-2（W537）：编排层子命令（scan/watch/daily），在 native_maintain 之前拦截。
                           else if let Some(r) = native_cli_orch::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };
@@ -1828,9 +1831,23 @@ async fn stock_analyze_live_handler(
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             {
                 if !payload.is_null() {
+                    let mut payload = payload;
+                    // W548：幂等补齐三浪/250——板块扫描/top10 写的快照可能未挂这两区。
+                    native_bg_scan::attach_strategies(&st.sql, &mut payload);
                     let mut payload = native_accum::enrich(&payload);
                     // W254：一级行业板块兜底（生产库 is_primary 缺回填 → 行业未知）。
                     native_sector::enrich(&mut payload, &st.sql);
+                    // W548：为 sector 补「行业代码 + 板块源」，并对通达信口径同步名称
+                    // （历史快照的「行业名称」是同花顺名，与通达信代码口径不一致）。
+                    if let Some(obj) = payload.get_mut("sector").and_then(|v| v.as_object_mut()) {
+                        if let Some((sc, nm, src)) = native_industry::resolve(&st.sql, &q.symbol) {
+                            obj.insert("行业代码".into(), json!(sc));
+                            obj.insert("板块源".into(), json!(src));
+                            if src == native_industry::SOURCE_TDX {
+                                obj.insert("行业名称".into(), json!(nm));
+                            }
+                        }
+                    }
                     return Ok(Json(json!({
                         "ok": true, "symbol": q.symbol, "found": true,
                         "source": "snapshot", "payload": payload,

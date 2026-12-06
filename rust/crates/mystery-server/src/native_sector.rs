@@ -42,33 +42,45 @@ fn priority(code: &str) -> u8 {
 /// 注入 PayloadInput（对齐 Python build_market_context → sector.get_industry 口径）。
 pub(crate) fn resolve_primary_industry(sql: &SqlClient, symbol: &str) -> Option<(String, String, f64, bool)> {
     if !sql.enabled() { return None; }
-    let db_code = db_code_of(symbol);
-    // 主板块优先（is_primary DESC），取有 sector_name 的 881/884 行业。
-    let rs: RowSet = sql.exec_blocking(
-        "SELECT r.sector_code, m.sector_name FROM stock_sector_rel r \
-         LEFT JOIN sector_meta m ON m.sector_code=r.sector_code \
-         WHERE r.stock_code=? ORDER BY r.is_primary DESC, r.sector_code ASC",
-        vec![json!(db_code)],
-    ).ok()?;
-    let mut best: Option<(String, String, u8)> = None;
-    for row in &rs.rows {
-        let code = rs.str_at(row, "sector_code").unwrap_or_default();
-        let name = rs.str_at(row, "sector_name").unwrap_or_default();
-        if !is_industry_code(&code) || is_unknown(&name) { continue; }
-        let p = priority(&code);
-        if best.as_ref().map(|(_, _, bp)| p < *bp).unwrap_or(true) {
-            best = Some((code, name, p));
+
+    // W548：优先从「个股主板块归属单表」读取（带 source 标记，通达信优先）。
+    // 解耦后切换口径只需改单表 source 或配置，不改本函数签名/调用方。
+    let (code, name) = if let Some((sc, nm, _src)) = crate::native_industry::resolve(sql, symbol) {
+        (sc, nm)
+    } else {
+        // 回退：单表未回填时沿用原 stock_sector_rel（881 一级行业优先）。
+        let db_code = db_code_of(symbol);
+        let rs: RowSet = sql.exec_blocking(
+            "SELECT r.sector_code, m.sector_name FROM stock_sector_rel r \
+             LEFT JOIN sector_meta m ON m.sector_code=r.sector_code \
+             WHERE r.stock_code=? ORDER BY r.is_primary DESC, r.sector_code ASC",
+            vec![json!(db_code)],
+        ).ok()?;
+        let mut best: Option<(String, String, u8)> = None;
+        for row in &rs.rows {
+            let c = rs.str_at(row, "sector_code").unwrap_or_default();
+            let n = rs.str_at(row, "sector_name").unwrap_or_default();
+            // 回退路径仍只认 881/884；tdx_ 代码由单表路径提供。
+            if !is_industry_code(&c) || is_unknown(&n) { continue; }
+            let p = priority(&c);
+            if best.as_ref().map(|(_, _, bp)| p < *bp).unwrap_or(true) {
+                best = Some((c, n, p));
+            }
         }
-    }
-    let (code, name, _) = best?;
+        let (c, n, _) = best?;
+        (c, n)
+    };
+    if is_unknown(&name) { return None; }
+
     // 板块 K 线（最近 120 根）算行业趋势分，口径同原版 industry_score。
-    let ths = sector_kline_code(&code);
+    // tdx_880xxx 原样保留，881xxx.TI 归一为 ths_881xxx。
+    let kl_code = sector_kline_code(&code);
     // 内层按日期倒序取最近 120 根，外层按日期正序恢复时间顺序（industry_score 依赖升序）。
     let bars: RowSet = sql.exec_blocking(
         "SELECT close, amount FROM \
          (SELECT trade_date, close, amount FROM sector_kline WHERE sector_code=? \
           ORDER BY trade_date DESC LIMIT 120) ORDER BY trade_date ASC",
-        vec![json!(ths)],
+        vec![json!(kl_code)],
     ).ok()?;
     let mut closes = Vec::new();
     let mut amounts = Vec::new();
@@ -101,11 +113,18 @@ pub fn enrich(payload: &mut Value, sql: &SqlClient) -> bool {
     let Some((code, ind_name, score, up)) = resolve_primary_industry(sql, symbol) else {
         return false;
     };
+    // W548：tdx_880xxx 原样透出（前端据此直接调 /api/sector/analysis），
+    // 同花顺 881xxx.TI 走 sector_ti_code 归一。板块源单独标记，便于前端/后期切换。
+    let sector_code = if code.starts_with("tdx_") { code.clone() } else { sector_ti_code(&code) };
+    let source = crate::native_industry::resolve(sql, symbol)
+        .map(|(_, _, s)| s)
+        .unwrap_or_else(|| "ths_881_fallback".to_string());
     payload["sector"] = json!({
         "行业名称": ind_name,
-        "行业代码": sector_ti_code(&code),
+        "行业代码": sector_code,
         "行业趋势分": score,
         "行业趋势": up,
+        "板块源": source,
         "来源": "native_fallback",
     });
     true
