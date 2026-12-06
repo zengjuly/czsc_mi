@@ -167,18 +167,20 @@
         var ths = headerCells(t); if (!ths.length) return;
         var nativeSort = ths.some(function (th) { return th.querySelector('.th-sort'); });
         t.__teNativeSort = nativeSort;
-        if (!nativeSort) {
-          ths.forEach(function (th, i) {
-            if (!th.querySelector('.te-sort-mark')) {
-              var mk = document.createElement('span'); mk.className = 'te-sort-mark'; th.appendChild(mk);
-              var fb = document.createElement('button');
-              fb.type = 'button'; fb.className = 'te-filter-btn'; fb.textContent = '▾';
-              fb.title = '筛选本列'; fb.setAttribute('data-te-col', i);
-              th.insertBefore(fb, mk);
-            }
-            th.classList.add('te-head');
-          });
-        }
+        // W542-2：原生排序表（扫描结果表）此前被整体跳过，导致表头没有筛选按钮。
+        // 现改为：始终为每列补筛选按钮 ▾；排序标记仅在无原生排序时注入，避免与 Rust th-sort 双重箭头冲突。
+        ths.forEach(function (th, i) {
+          if (!th.querySelector('.te-filter-btn')) {
+            var fb = document.createElement('button');
+            fb.type = 'button'; fb.className = 'te-filter-btn'; fb.textContent = '▾';
+            fb.title = '筛选本列'; fb.setAttribute('data-te-col', i);
+            th.appendChild(fb);
+          }
+          if (!nativeSort && !th.querySelector('.te-sort-mark')) {
+            var mk = document.createElement('span'); mk.className = 'te-sort-mark'; th.appendChild(mk);
+          }
+          th.classList.add('te-head');
+        });
         t.__teEnhanced = true;
         t.__teRowCount = dataRows(t).length;
         apply(t);

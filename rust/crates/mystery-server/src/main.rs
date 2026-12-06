@@ -817,6 +817,9 @@ async fn scan_table_handler(
     let rs = st.sql.scan_payloads(q.job_id, sql_sig, q.min_score, fetch_n).await
         .map_err(|e| { eprintln!("[scan/table] {}", e); StatusCode::BAD_GATEWAY })?;
     let items = rs.as_items();
+    // W542-3：与 rows 平行的拼音首字母数组（小写），供前端筛选框做首字母匹配；
+    // 不改变 build_row 的 66 列金标结构，仅新增一个响应字段。
+    let mut initials: Vec<String> = Vec::new();
     let rows: Vec<Value> = items.iter().filter_map(|item| {
         let payload = item.get("payload_json")?;
         let keep = match adv {
@@ -829,11 +832,14 @@ async fn scan_table_handler(
     }).enumerate().take(q.n).map(|(i, payload)| {
         let board = payload.get("sector").and_then(|s| s.get("行业名称"))
             .and_then(|v| v.as_str()).unwrap_or("");
+        let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        initials.push(pinyin::initials(name).to_lowercase());
         Value::Array(scan_table::build_row(&payload, i + 1, board))
     }).collect();
     Ok(Json(json!({
         "ok": true, "job_id": q.job_id, "n": rows.len(),
         "columns": scan_table::columns_meta(), "rows": rows,
+        "initials": initials,
     })))
 }
 

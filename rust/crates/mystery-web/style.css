@@ -365,8 +365,8 @@ details li { margin: 2px 0; }
 /* W221 Web原则：分页/排序/统计/名称跳转 */
 .idx-row { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
 .idx-name { font-weight: 600; }
-.th-sort { background: none; border: none; cursor: pointer; font: inherit; color: inherit; padding: 0; text-align: left; }
-.th-sort:hover { color: var(--primary); }
+.th-sort { background: none; border: none; cursor: pointer; font: inherit; color: inherit; padding: 0; text-align: left; border-bottom: 1px dashed var(--border); }
+.th-sort:hover { color: var(--primary); border-bottom-color: var(--primary); }
 .table-pager { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 10px 0; font-size: 13px; }
 .table-stats { margin: 6px 0 12px; }
 .table-stats p { margin: 4px 0; }

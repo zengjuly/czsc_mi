@@ -600,6 +600,8 @@ fn ScanView() -> impl IntoView {
     let (sig_filter, set_sig_filter) = signal::<String>(String::new());
     let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
     let (raw, set_raw) = signal::<Vec<Vec<Value>>>(Vec::new());
+    // W542-3：与 raw 平行的拼音首字母（小写），供筛选框做首字母匹配
+    let (initials, set_initials) = signal::<Vec<String>>(Vec::new());
     let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
     let (err, set_err) = signal::<Option<String>>(None);
     let (keyword, set_keyword) = signal::<String>(String::new());
@@ -616,12 +618,16 @@ fn ScanView() -> impl IntoView {
         let kw = keyword.get().trim().to_lowercase();
         let selections = sels.get();
         let data = raw.get();
-        let mut out: Vec<Vec<Value>> = data.into_iter().filter(|row| {
+        let ini = initials.get();
+        let mut out: Vec<Vec<Value>> = data.into_iter().enumerate().filter(|(ri, row)| {
             if !kw.is_empty() {
-                let hay = format!("{} {} {}",
+                // W542-3：名称 + 代码 + 板块 + 拼音首字母（与行索引对齐）
+                let py = ini.get(*ri).map(|s| s.as_str()).unwrap_or("");
+                let hay = format!("{} {} {} {}",
                     row.get(NAME_COL).map(cell_text).unwrap_or_default(),
                     row.get(CODE_COL).map(cell_text).unwrap_or_default(),
-                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                    row.get(4).map(cell_text).unwrap_or_default(),
+                    py).to_lowercase();
                 if !hay.contains(&kw) { return false; }
             }
             for (k, &ci) in FILTER_COLS.iter().enumerate() {
@@ -632,7 +638,7 @@ fn ScanView() -> impl IntoView {
                 }
             }
             true
-        }).collect();
+        }).map(|(_, row)| row).collect();
         let si = SORT_COLS[sort_idx.get()].1;
         let desc = sort_desc.get();
         // 空值恒末尾；数值列(0,5,10,13,14,15,24)按 float 比，其余按文本
@@ -679,7 +685,7 @@ fn ScanView() -> impl IntoView {
                         let id = first.get("id").and_then(|x| x.as_f64()).unwrap_or(0.0) as i64;
                         if id > 0 && job_id.get() == 0 {
                             set_job_id.set(id);
-                            load_table(id, sig_filter.get(), set_columns, set_raw, set_err);
+                            load_table(id, sig_filter.get(), set_columns, set_raw, set_initials, set_err);
                         }
                     }
                     set_jobs.set(items);
@@ -690,11 +696,11 @@ fn ScanView() -> impl IntoView {
     };
     let on_job = move |id: i64| {
         set_job_id.set(id);
-        load_table(id, sig_filter.get(), set_columns, set_raw, set_err);
+        load_table(id, sig_filter.get(), set_columns, set_raw, set_initials, set_err);
     };
     let on_sig = move |s: String| {
         set_sig_filter.set(s.clone());
-        load_table(job_id.get(), s, set_columns, set_raw, set_err);
+        load_table(job_id.get(), s, set_columns, set_raw, set_initials, set_err);
     };
     // raw 变化时自动重算展示
     {
@@ -770,7 +776,7 @@ fn ScanView() -> impl IntoView {
             </div>
             // W188 筛选条 + W189 排序控件
             <div class="filter-bar">
-                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <input type="text" placeholder="筛选：名称/代码/板块/首字母，如 gzmt" prop:value=keyword on:input=on_keyword />
                 <label>"排序"</label>
                 <select on:change=on_sort>
                     {SORT_COLS.iter().map(|(n, _)| {
@@ -930,6 +936,8 @@ fn ScanDetailView() -> impl IntoView {
     let (job_id, set_job_id) = signal::<i64>(0);
     let (columns, set_columns) = signal::<Vec<Value>>(Vec::new());
     let (rows, set_rows) = signal::<Vec<Vec<Value>>>(Vec::new());
+    // W542-3：详情表平行拼音首字母（小写），供筛选框首字母匹配
+    let (initials, set_initials) = signal::<Vec<String>>(Vec::new());
     // W222：详情页同样支持全量筛选 / 排序 / 统计（与主扫描表口径一致）
     let (shown, set_shown) = signal::<Vec<Vec<Value>>>(Vec::new());
     let (keyword, set_keyword) = signal::<String>(String::new());
@@ -965,6 +973,10 @@ fn ScanDetailView() -> impl IntoView {
             match fetch_json(&url).await {
                 Ok(v) => {
                     set_columns.set(arr_of(&v, "columns"));
+                    // W542-3：平行首字母数组
+                    set_initials.set(v.get("initials").and_then(|x| x.as_array())
+                        .map(|a| a.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect())
+                        .unwrap_or_default());
                     set_rows.set(arr_of(&v, "rows").into_iter()
                         .filter_map(|r| r.as_array().cloned()).collect());
                 }
@@ -979,12 +991,16 @@ fn ScanDetailView() -> impl IntoView {
     let recompute = move || {
         let kw = keyword.get().trim().to_lowercase();
         let selections = sels.get();
-        let mut out: Vec<Vec<Value>> = rows.get().into_iter().filter(|row| {
+        let ini = initials.get();
+        let mut out: Vec<Vec<Value>> = rows.get().into_iter().enumerate().filter(|(ri, row)| {
             if !kw.is_empty() {
-                let hay = format!("{} {} {}",
+                // W542-3：名称 + 代码 + 板块 + 拼音首字母（与行索引对齐）
+                let py = ini.get(*ri).map(|s| s.as_str()).unwrap_or("");
+                let hay = format!("{} {} {} {}",
                     row.get(NAME_COL).map(cell_text).unwrap_or_default(),
                     row.get(CODE_COL).map(cell_text).unwrap_or_default(),
-                    row.get(4).map(cell_text).unwrap_or_default()).to_lowercase();
+                    row.get(4).map(cell_text).unwrap_or_default(),
+                    py).to_lowercase();
                 if !hay.contains(&kw) { return false; }
             }
             for (k, &ci) in FILTER_COLS.iter().enumerate() {
@@ -993,7 +1009,7 @@ fn ScanDetailView() -> impl IntoView {
                 }
             }
             true
-        }).collect();
+        }).map(|(_, row)| row).collect();
         let si = SORT_COLS[sort_idx.get()].1;
         let desc = sort_desc.get();
         let numeric = matches!(si, 0 | 5 | 10 | 13 | 14 | 15 | 24);
@@ -1131,7 +1147,7 @@ fn ScanDetailView() -> impl IntoView {
                 </div> }.into_any()
             }}
             <div class="filter-bar">
-                <input type="text" placeholder="筛选：名称/代码/板块" prop:value=keyword on:input=on_keyword />
+                <input type="text" placeholder="筛选：名称/代码/板块/首字母，如 gzmt" prop:value=keyword on:input=on_keyword />
                 <label>"排序"</label>
                 <select on:change=on_sort>
                     {SORT_COLS.iter().map(|(n, _)| {
@@ -1427,9 +1443,15 @@ fn TaskPanel() -> impl IntoView {
                     </tr> }
                 }).collect::<Vec<_>>()}
                 // ② 历史扫描 job（详情新标签独立打开 + Excel 下载链接 + 删除）
+                // W542-1：被编排任务关联的 job 不再在历史扫描区重复显示——
+                // 编排任务行已带详情/Excel/删除，若历史区再次列出同一 job_id 即为重复记录。
                 {move || {
+                    let linked: std::collections::HashSet<i64> = tasks.get().iter()
+                        .map(|t| jf64(t, "job_id") as i64).filter(|x| *x > 0).collect();
                     let offset = tasks.get().len();
-                    scan_jobs.get().into_iter().enumerate().map(|(idx, j)| {
+                    scan_jobs.get().into_iter()
+                        .filter(|j| !linked.contains(&(jf64(j, "id") as i64)))
+                        .enumerate().map(|(idx, j)| {
                     let id = jf64(&j, "id") as i64;
                     let jid2 = id;
                     // 匹配该 job 的落盘报告（Excel 4 sheet / MACD 明细）
@@ -1477,6 +1499,7 @@ fn TaskPanel() -> impl IntoView {
 
 fn load_table(job_id: i64, sig: String,
     set_columns: WriteSignal<Vec<Value>>, set_raw: WriteSignal<Vec<Vec<Value>>>,
+    set_initials: WriteSignal<Vec<String>>,
     set_err: WriteSignal<Option<String>>) {
     wasm_bindgen_futures::spawn_local(async move {
         let url = format!("/api/scan/table?job_id={}&signal={}&n=3000", job_id, urlencode(&sig));
@@ -1485,6 +1508,10 @@ fn load_table(job_id: i64, sig: String,
                 set_columns.set(arr_of(&v, "columns"));
                 let rows = arr_of(&v, "rows").into_iter()
                     .filter_map(|r| r.as_array().cloned()).collect();
+                // W542-3：平行首字母数组
+                set_initials.set(v.get("initials").and_then(|x| x.as_array())
+                    .map(|a| a.iter().map(|s| s.as_str().unwrap_or("").to_string()).collect())
+                    .unwrap_or_default());
                 set_raw.set(rows);
                 set_err.set(None);
             }
