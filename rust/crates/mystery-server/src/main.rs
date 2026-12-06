@@ -39,6 +39,8 @@ mod native_scan_report;
 mod native_maintain;
 mod native_sync;
 mod native_cli_orch;
+mod native_liquidity; // W546: liquidity CLI
+
 mod native_minute_macd;
 mod native_mifav;
 mod native_rebuild;
@@ -104,6 +106,8 @@ async fn main() {
                           else if let Some(r) = native_mifav::run(&sub) { Some(r) }
                           else if let Some(r) = native_rebuild::run(&sub) { Some(r) }
                           else if let Some(r) = native_notify::run(&sub) { Some(r) }
+                          // W546：流动性清扫+结构突破+回踩确认 CLI
+                          else if sub.first().copied() == Some("liquidity") { Some(native_liquidity::run(&sub[1..])) }
                           // E-2（W537）：编排层子命令（scan/watch/daily），在 native_maintain 之前拦截。
                           else if let Some(r) = native_cli_orch::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };

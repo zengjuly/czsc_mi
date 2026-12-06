@@ -266,3 +266,64 @@ mod tests {
         assert_eq!(py_round4(0.12355), 0.1236); // 1235.5 → 偶 1236
     }
 }
+
+// ==================== W546：流动性清扫+结构突破+回踩确认（grok 设计） ====================
+// 桥接：把 candlestick::Bar 转给 liquidity_structure 模块，供扫描器/报告系统调用。
+// 核心算法在 liquidity_structure.rs，这里只做类型转换与风格路由，不重算。
+
+/// candlestick::Bar → liquidity_structure::Bar
+pub fn convert_bars(bars: &[crate::candlestick::Bar]) -> Vec<crate::liquidity_structure::Bar> {
+    bars.iter()
+        .map(|b| crate::liquidity_structure::Bar {
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+            date: b.date.clone(),
+        })
+        .collect()
+}
+
+/// 扫描单只股票的流动性结构信号（style: conservative/balanced/aggressive/weekly/daily）。
+pub fn scan_liquidity_structure_signal(
+    bars: &[crate::candlestick::Bar],
+    style: &str,
+) -> Option<serde_json::Value> {
+    use crate::liquidity_structure::{self, StrategyParams};
+    let ls_bars = convert_bars(bars);
+    let params = StrategyParams::by_style(style);
+    liquidity_structure::detect_with_params(&ls_bars, &params)
+}
+
+/// 批量扫描多只股票，按 min_grade 过滤并按评分降序。
+pub fn batch_scan_liquidity(
+    stocks: &[(String, Vec<crate::candlestick::Bar>)],
+    style: &str,
+    min_grade: &str,
+) -> Vec<(String, serde_json::Value)> {
+    let mut results = Vec::new();
+    for (code, bars) in stocks {
+        if let Some(sig) = scan_liquidity_structure_signal(bars, style) {
+            let grade = sig
+                .get("score")
+                .and_then(|s| s.get("grade"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("D");
+            let pass = match min_grade {
+                "A" => grade == "A",
+                "B" => grade == "A" || grade == "B",
+                _ => true,
+            };
+            if pass {
+                results.push((code.clone(), sig));
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        let sa = a.1.get("score").and_then(|s| s.get("total")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sb = b.1.get("score").and_then(|s| s.get("total")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    results
+}

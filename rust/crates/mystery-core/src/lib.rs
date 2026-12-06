@@ -8,6 +8,7 @@ pub mod candlestick;
 pub mod chan;
 pub mod display;
 pub mod indicators;
+pub mod liquidity_structure; // W546: 流动性清扫+结构突破+回踩确认（grok 设计）
 pub mod main_wave;
 pub mod native_analyze;
 pub mod native_signals;
