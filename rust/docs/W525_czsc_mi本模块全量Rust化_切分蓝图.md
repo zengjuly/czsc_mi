@@ -103,7 +103,10 @@ mystery-server --cli <subcommand> [args...]
 - [x] 本蓝图归档
 - [x] 批次 A：纯本地三件套（W526 已完成，4 项对拍零差异）
 - [x] 批次 B：取数写库类（W527 sync-major-indexes + W528 sector-sync-kline + W529 sync-shares + W530 rebuild-meta + W531 sync-daily 全部完成，对拍零差异）
-- [x] 批次 C：分钟 MACD（W532 minute-macd 5 action + format-notify，对拍零差异）
-- [x] 批次 D：mifav-sync + rebuild 8 类 + launch_rebuild 切 Rust（W533，对拍零差异）
-- [x] 批次 E：日报通知 Rust 化（W534 native_notify --cli notify，对拍逐字符一致）+ cron 已覆盖子命令切换（包装器 + .stockrc + crontab 3 处）；scan/watch/daily/daily-rebuild/valuation-sync 编排层待 E-2
-- [ ] 批次 E-2 + F
+- [x] 批次 C：分钟 MACD（W532 完成，5 action + DB 快照 + 通知文本逐字符零差异，96 tests）
+- [x] 批次 D：mifav + rebuild 8 类 + launch_rebuild（W533 完成，4 场景零差异，104 tests）
+- [x] 批次 E：日报通知 + cron 编排（W534 完成，日报全文逐字符一致，112 tests；E-2 残留回退项另计）
+- [x] 专项 W535：通达信经典 56 行业口径切换（日报「行业板块」sheet + 前端强度表从同花顺切到 `tdx_880`，56/56 逐字段零差异，117 tests）
+- [x] 专项 W536：个股→通达信 56 行业归属映射（injoyai 网络源，5520 行全覆盖，related 逐字段 56/56 零差异，117 tests）
+- [x] E-2 残留：scan / watch check / daily 的 Rust `--cli` 编排入口（W537-539 完成并进入包装器白名单）；daily-rebuild / valuation-sync / sync-shares --from-adjustments 属外部数据源适配层，按 W525 边界保留 Python
+- [x] 批次 F：GitHub main 已是纯 Rust（业务 Python 代码不在版本库）；O3 运行时层于 W545 完成双版本收敛——Python 包搬家到 external-tools、数据/cron 到 mystery-runtime、删除 czsc_mi 旧仓库、symlink 兜底，服务零中断（详见 W545 交付文档）
