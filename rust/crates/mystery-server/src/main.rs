@@ -2176,18 +2176,33 @@ fn now_secs() -> u64 {
 /// 直接输出同源 `/api/plotly.js`，不再需要字符串替换。
 
 /// W227：本地 plotly.js（缠论交互图依赖）。随源码部署，不受 trunk 清空 dist 影响。
-async fn plotly_js_handler() -> Result<Response<Body>, StatusCode> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("resources").join("plotly.min.js");
-    let bytes = tokio::fs::read(&path).await.map_err(|e| {
-        eprintln!("[plotly.js] read {} failed: {}", path.display(), e);
+/// W543-1：4.6MB 裸传公网约 2.6s，是缠论图「出图慢」主因（nginx gzip_types 未含 JS）。
+/// 这里做 Accept-Encoding 内容协商：客户端支持 gzip 时直接返回随源码预压缩的
+/// plotly.min.js.gz（1.4MB，-70%），并带 Vary 头避免 CDN/浏览器缓存串味。
+async fn plotly_js_handler(
+    headers: axum::http::HeaderMap,
+) -> Result<Response<Body>, StatusCode> {
+    let accept = headers.get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok()).unwrap_or("");
+    let use_gzip = accept.to_ascii_lowercase().contains("gzip");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let (file, gz) = if use_gzip {
+        (dir.join("plotly.min.js.gz"), true)
+    } else {
+        (dir.join("plotly.min.js"), false)
+    };
+    let bytes = tokio::fs::read(&file).await.map_err(|e| {
+        eprintln!("[plotly.js] read {} failed: {}", file.display(), e);
         StatusCode::NOT_FOUND
     })?;
-    Ok(Response::builder()
+    let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
         .header(header::CACHE_CONTROL, "public, max-age=86400")
-        .body(Body::from(bytes))
-        .unwrap())
+        .header(header::VARY, "Accept-Encoding");
+    if gz {
+        builder = builder.header(header::CONTENT_ENCODING, "gzip");
+    }
+    Ok(builder.body(Body::from(bytes)).unwrap())
 }
 
 #[cfg(test)]

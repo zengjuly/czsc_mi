@@ -368,6 +368,10 @@ details li { margin: 2px 0; }
 .th-sort { background: none; border: none; cursor: pointer; font: inherit; color: inherit; padding: 0; text-align: left; border-bottom: 1px dashed var(--border); }
 .th-sort:hover { color: var(--primary); border-bottom-color: var(--primary); }
 .table-pager { display: flex; gap: 12px; align-items: center; justify-content: center; margin: 10px 0; font-size: 13px; }
+.nav-strip { display: flex; gap: 10px; align-items: center; justify-content: center; margin: 8px 0 12px; padding: 6px 10px; background: var(--th-bg); border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+.nav-strip button { cursor: pointer; }
+.nav-strip button:disabled { opacity: 0.4; cursor: not-allowed; }
+.nav-strip .muted { flex: 0 1 auto; }
 .table-stats { margin: 6px 0 12px; }
 .table-stats p { margin: 4px 0; }
 

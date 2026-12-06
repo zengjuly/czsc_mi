@@ -209,6 +209,8 @@ fn App() -> impl IntoView {
     let goto_sector = RwSignal::new(String::new());
     // W221：扫描任务详情（?scan_job=ID 新标签直达）
     let scan_job_id = RwSignal::new(0i64);
+    // W543-3：个股详情是否显示「上一个/下一个」（从列表新页签打开时 nav=1）
+    let nav_from_list = RwSignal::new(false);
     {
         if let Some(win) = web_sys::window() {
             if let Ok(search) = win.location().search() {
@@ -226,10 +228,14 @@ fn App() -> impl IntoView {
                         set_tab.set(Tab::StockDetail);
                     }
                 }
+                // W543-3：nav=1 表示从列表新页签打开，详情页启用前后导航
+                if search.split('&').any(|kv| kv == "nav=1" || kv == "?nav=1") {
+                    nav_from_list.set(true);
+                }
             }
         }
     }
-    provide_context(AppCtx { goto_stock, goto_sector, scan_job_id, set_tab });
+    provide_context(AppCtx { goto_stock, goto_sector, scan_job_id, nav_from_list, set_tab });
     // 选中导航后切页并关闭抽屉（移动端点完侧栏要消失）
     let pick = move |t: Tab| {
         set_tab.set(t);
@@ -563,6 +569,7 @@ struct AppCtx {
     goto_stock: RwSignal<String>,
     goto_sector: RwSignal<String>,
     scan_job_id: RwSignal<i64>,
+    nav_from_list: RwSignal<bool>,
     set_tab: WriteSignal<Tab>,
 }
 
@@ -594,7 +601,6 @@ fn cell_num(v: &Value) -> Option<f64> {
 
 #[component]
 fn ScanView() -> impl IntoView {
-    let ctx = use_context::<AppCtx>();
     let (jobs, set_jobs) = signal::<Vec<Value>>(Vec::new());
     let (job_id, set_job_id) = signal::<i64>(0);
     let (sig_filter, set_sig_filter) = signal::<String>(String::new());
@@ -841,34 +847,32 @@ fn ScanView() -> impl IntoView {
                         </th> }
                     }).collect::<Vec<_>>()}
                 </tr>
-                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                {move || {
+                    // W543-2/3：主扫描表同样新页签打开 + 写入前后导航上下文
+                    let all = shown.get();
+                    let codes: Vec<String> = all.iter()
+                        .map(|r| r.get(CODE_COL).map(cell_text).unwrap_or_default()).collect();
+                    let start = page.get() * page_size;
+                    all.into_iter().skip(start).take(page_size).enumerate().map(|(pi, row)| {
+                    let gpos = start + pi;
                     let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
-                    let ctx2 = ctx;
                     view! { <tr>
                         {row.into_iter().enumerate().map(|(i, v)| {
                             let cls = if i == 0 { "pin pin-0" } else if i == NAME_COL { "pin pin-1" } else if i == DETAIL_COL { "detail-col" } else { "" };
                             if i == NAME_COL || i == DETAIL_COL {
                                 let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
                                 let c = code.clone();
-                                let is_detail = i == DETAIL_COL;
+                                let nav_codes = codes.clone();
                                 view! { <td class=cls><button class="name-link" on:click=move |_| {
-                                    if is_detail {
-                                        // W225：详情列新开标签直达个股完整明细
-                                        if let Some(w) = web_sys::window() {
-                                            let url = format!("/?stock={}", urlencode(&c));
-                                            let _ = w.open_with_url_and_target(&url, "_blank");
-                                        }
-                                    } else if let Some(cx) = ctx2 {
-                                        cx.goto_stock.set(c.clone());
-                                        cx.set_tab.set(Tab::StockDetail);
-                                    }
+                                    open_stock_with_nav(&nav_codes, gpos, &c);
                                 }>{label}</button></td> }.into_any()
                             } else {
                                 view! { <td class=cls>{cell_text(&v)}</td> }.into_any()
                             }
                         }).collect::<Vec<_>>()}
                     </tr> }
-                }).collect::<Vec<_>>()}
+                    }).collect::<Vec<_>>()
+                }}
             </table>
             </div>
             // Web原则：分页控件 + 统计摘要
@@ -1204,29 +1208,29 @@ fn ScanDetailView() -> impl IntoView {
                         view! { <th>{name}</th> }.into_any()
                     }
                 }).collect::<Vec<_>>()}</tr>
-                {move || shown.get().into_iter().skip(page.get() * page_size).take(page_size).map(|row| {
+                {move || {
+                    // W543-2/3：当前筛选结果的代码序列 + 全局位置，供新页签个股详情前后导航
+                    let all = shown.get();
+                    let codes: Vec<String> = all.iter()
+                        .map(|r| r.get(CODE_COL).map(cell_text).unwrap_or_default()).collect();
+                    let start = page.get() * page_size;
+                    all.into_iter().skip(start).take(page_size).enumerate().map(|(pi, row)| {
+                    let gpos = start + pi;
                     let code = row.get(CODE_COL).map(cell_text).unwrap_or_default();
                     view! { <tr>{row.into_iter().enumerate().map(|(i, v)| {
                         if i == NAME_COL || i == DETAIL_COL {
                             let c = code.clone();
+                            let nav_codes = codes.clone();
                             let label = if i == DETAIL_COL { "详情↗".to_string() } else { cell_text(&v) };
-                            let is_detail = i == DETAIL_COL;
                             view! { <td><button class="name-link" on:click=move |_| {
-                                if is_detail {
-                                    if let Some(w) = web_sys::window() {
-                                        let url = format!("/?stock={}", urlencode(&c));
-                                        let _ = w.open_with_url_and_target(&url, "_blank");
-                                    }
-                                } else if let Some(cx) = ctx {
-                                    cx.goto_stock.set(c.clone());
-                                    cx.set_tab.set(Tab::StockDetail);
-                                }
+                                open_stock_with_nav(&nav_codes, gpos, &c);
                             }>{label}</button></td> }.into_any()
                         } else {
                             view! { <td>{cell_text(&v)}</td> }.into_any()
                         }
                     }).collect::<Vec<_>>()}</tr> }
-                }).collect::<Vec<_>>()}
+                    }).collect::<Vec<_>>()
+                }}
             </table>
             </div>
             <div class="table-pager">
@@ -3193,6 +3197,23 @@ fn StockFullView() -> impl IntoView {
     // W252：自选状态（当前标的是否已在自选 + 操作提示）
     let (in_watch, set_in_watch) = signal(false);
     let (watch_msg, set_watch_msg) = signal(String::new());
+    // W543-3：从列表新页签打开时的「上一个/下一个」导航上下文
+    let (nav_codes, set_nav_codes) = signal::<Vec<String>>(Vec::new());
+    let (nav_pos, set_nav_pos) = signal::<usize>(0);
+    let (nav_enabled, set_nav_enabled) = signal(false);
+
+    // W543-3：页面初始化读取导航上下文（URL nav=1 + localStorage）
+    {
+        let ctx_nav = use_context::<AppCtx>().map(|x| x.nav_from_list).unwrap_or_else(|| RwSignal::new(false));
+        create_effect(move |_| {
+            if !ctx_nav.get() { return; }
+            let (codes, pos) = read_nav_context();
+            if codes.is_empty() { return; }
+            set_nav_pos.set(pos.min(codes.len().saturating_sub(1)));
+            set_nav_codes.set(codes);
+            set_nav_enabled.set(true);
+        });
+    }
 
     let load_comments = move || {
         let sym = code.get();
@@ -3327,6 +3348,34 @@ fn StockFullView() -> impl IntoView {
             set_loading.set(false);
         });
     };
+    // W543-3：前后导航——切换列表中的上一只/下一只，更新 URL 与 localStorage 位置
+    let goto_nav = {
+        let f = do_query.clone();
+        move |delta: isize| {
+            if !nav_enabled.get() { return; }
+            let codes = nav_codes.get();
+            if codes.is_empty() { return; }
+            let cur = nav_pos.get() as isize;
+            let target = cur + delta;
+            if target < 0 || target >= codes.len() as isize { return; }
+            let np = target as usize;
+            let sym = codes[np].clone();
+            set_nav_pos.set(np);
+            set_code.set(sym.clone());
+            // 同步 localStorage 位置；更新地址栏 stock= 便于刷新后仍是该标的
+            if let Some(w) = web_sys::window() {
+                if let Ok(Some(ls)) = w.local_storage() {
+                    let _ = ls.set_item(NAV_POS_KEY, &np.to_string());
+                }
+                if let Ok(hist) = w.history() {
+                    let _ = hist.replace_state_with_url(
+                        &wasm_bindgen::JsValue::null(),
+                        "", Some(&format!("/?stock={}&nav=1", urlencode(&sym))));
+                }
+            }
+            f(sym);
+        }
+    };
     let do_query_btn = {
         let f = do_query;
         move |_| {
@@ -3447,6 +3496,17 @@ fn StockFullView() -> impl IntoView {
                     </div> })
                 } else { None }}
             </div>
+            // W543-3：从列表打开时的「上一个/下一个」导航条（只在有列表上下文时显示）
+            {move || if nav_enabled.get() {
+                let total = nav_codes.get().len();
+                let pos = nav_pos.get();
+                let nm = nav_codes.get().get(pos).cloned().unwrap_or_default();
+                view! { <div class="nav-strip">
+                    <button on:click=move |_| goto_nav(-1) prop:disabled=pos == 0>"← 上一个"</button>
+                    <span class="muted">{format!("列表 {}/{} · {}", pos + 1, total, nm)}</span>
+                    <button on:click=move |_| goto_nav(1) prop:disabled=pos + 1 >= total>"下一个 →"</button>
+                </div> }.into_any()
+            } else { view! { <span></span> }.into_any() }}
             {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
             {move || err.get().map(|e| view! { <p class="bad">"提示: " {e}</p> })}
             // W247：指数/板块 → 实时技术分析
@@ -4854,6 +4914,36 @@ fn urlencode(s: &str) -> String {
         }
     }
     out
+}
+
+// W543-3：从列表打开个股详情时的「上一个/下一个」导航上下文。
+// 点击列表项时把当前筛选结果的代码序列 + 位置写入 localStorage；
+// 新页签的个股详情页读取该上下文，提供前后翻页按钮。
+const NAV_CODES_KEY: &str = "czsc_nav_codes";
+const NAV_POS_KEY: &str = "czsc_nav_pos";
+
+/// 把当前列表的代码序列与点击位置写入 localStorage，并新页签打开个股详情。
+fn open_stock_with_nav(codes: &[String], pos: usize, code: &str) {
+    if let Some(w) = web_sys::window() {
+        if let Ok(Some(ls)) = w.local_storage() {
+            let json = serde_json::to_string(codes).unwrap_or_else(|_| "[]".to_string());
+            let _ = ls.set_item(NAV_CODES_KEY, &json);
+            let _ = ls.set_item(NAV_POS_KEY, &pos.to_string());
+        }
+        let url = format!("/?stock={}&nav=1", urlencode(code));
+        let _ = w.open_with_url_and_target(&url, "_blank");
+    }
+}
+
+/// 读取导航上下文（代码序列 + 当前位置）。无上下文返回空。
+fn read_nav_context() -> (Vec<String>, usize) {
+    let w = match web_sys::window() { Some(w) => w, None => return (Vec::new(), 0) };
+    let ls = match w.local_storage().ok().flatten() { Some(ls) => ls, None => return (Vec::new(), 0) };
+    let codes: Vec<String> = ls.get_item(NAV_CODES_KEY).ok().flatten()
+        .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let pos: usize = ls.get_item(NAV_POS_KEY).ok().flatten()
+        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    (codes, pos)
 }
 
 // ===========================================================================
