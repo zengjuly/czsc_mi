@@ -4755,6 +4755,8 @@ async fn fetch_json(url: &str) -> Result<Value, String> {
     let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
     let opts = web_sys::RequestInit::new();
     opts.set_method("GET");
+    // W540：显式同源携带 cookie（登录态 HttpOnly cookie 随每次请求发送）
+    opts.set_credentials(web_sys::RequestCredentials::SameOrigin);
     let request = web_sys::Request::new_with_str_and_init(url, &opts)
         .map_err(|_| "build request failed".to_string())?;
     let resp_value = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&request))
@@ -4779,6 +4781,7 @@ async fn fetch_post(url: &str, body: &Value) -> Result<Value, String> {
     let opts = web_sys::RequestInit::new();
     opts.set_method("POST");
     opts.set_headers(&headers);
+    opts.set_credentials(web_sys::RequestCredentials::SameOrigin);
     opts.set_body(&wasm_bindgen::JsValue::from_str(&body.to_string()));
     let request = web_sys::Request::new_with_str_and_init(url, &opts)
         .map_err(|_| "build request failed".to_string())?;

@@ -5,6 +5,9 @@
 //! - token：`<exp_unix>.<nonce>.<hmac_hex32>`，密钥派生自凭据 hash，`msg =
 //!   "<exp>.<nonce>|<user>"`，HMAC-SHA256 取前 32 hex——与 Python `make_auth_token`
 //!   / `verify_auth_token` 互通（已签发的旧 token 仍有效）。
+//! - 免登录持久化（W540）：token 有效期与 cookie `Max-Age` 统一为 **48 小时（2 天）**；
+//!   登录成功写 HttpOnly cookie，`/api/auth/status` 启动时读该 cookie 验签，
+//!   验证通过即续期写回 cookie —— 刷新页面不再要求重新登录，持续使用期间免登录。
 //! - 失败限速：文件级 fails 计数 + 锁定时长，与原版同一套 `web_auth_fails.json`。
 //! - 保护范围：所有 `/api/*`，白名单 `/api/health`、`/api/auth/*`、`/api/plotly.js`。
 
@@ -13,7 +16,7 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::Query;
-use axum::http::{header, HeaderValue, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 use hmac::{Hmac, Mac};
@@ -22,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const TOKEN_TTL: u64 = 24 * 3600;
+/// W540：鉴权信息保持 2 天。token 有效期与 cookie Max-Age 统一为 48 小时。
+const TOKEN_TTL: u64 = 48 * 3600;
+const COOKIE_NAME: &str = "mystery_auth";
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Credential {
@@ -152,6 +157,37 @@ fn save_fail_state(fails: u32, locked: u64) {
     }
 }
 
+// ---------------- token 提取（status 与 middleware 共用） ----------------
+
+/// 从 HeaderMap 中取 token，优先级与 middleware 一致：
+/// `Authorization: Bearer` > cookie `mystery_auth`。
+/// W540：status_handler 也走这里，从而认得登录写入的 HttpOnly cookie。
+fn token_from_cookie(headers: &HeaderMap) -> Option<String> {
+    headers.get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').find_map(|kv| {
+            kv.trim().strip_prefix(&format!("{}=", COOKIE_NAME))
+        }))
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Bearer > cookie，供 status_handler 使用（无 ?at= 时）。
+fn token_from_headers(headers: &HeaderMap) -> Option<String> {
+    let bearer = headers.get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    bearer.or_else(|| token_from_cookie(headers))
+}
+
+/// 生成 2 天有效的 HttpOnly cookie 头（SameSite=Lax，同源 API 自动携带）。
+fn auth_cookie_header(token: &str) -> String {
+    format!("{}={}; Path=/; Max-Age={}; SameSite=Lax; HttpOnly",
+            COOKIE_NAME, token, TOKEN_TTL)
+}
+
 // ---------------- handlers ----------------
 
 #[derive(Debug, Deserialize)]
@@ -161,19 +197,25 @@ pub struct StatusQuery {
 }
 
 /// 鉴权状态：未启用凭据时 `required=false`；已启用时返回是否需要登录。
-pub async fn status_handler(Query(q): Query<StatusQuery>) -> Response {
+///
+/// W540：token 来源 = URL `?at=` 或登录写入的 HttpOnly cookie（经 `token_from_headers`）。
+/// 只要任一来源验签通过即 `authenticated=true`；验过即续期写回 cookie，
+/// 实现「持续使用期间 2 天免登录」，刷新页面不再要求重新登录。
+pub async fn status_handler(Query(q): Query<StatusQuery>, headers: HeaderMap) -> Response {
     if !auth_enabled() {
         return (StatusCode::OK, Json(json!({"ok": true, "required": false, "authenticated": true}))).into_response();
     }
-    let authed = verify_token(&q.at);
+    // ?at= 优先，其次 Bearer/cookie；统一走 token_from_headers 兼容两者
+    let effective = if !q.at.is_empty() { Some(q.at.clone()) } else { token_from_headers(&headers) };
+    let authed = effective.as_deref().map(verify_token).unwrap_or(false);
     let mut resp = (StatusCode::OK,
                     Json(json!({"ok": true, "required": true, "authenticated": authed}))).into_response();
-    // 跨标签 ?at= token 验过即转写 cookie，后续同源 API 请求自动携带（新标签免登录）
-    if authed && !q.at.is_empty() {
-        let cookie = format!("mystery_auth={}; Path=/; Max-Age={}; SameSite=Lax; HttpOnly",
-                             q.at, 48 * 3600);
-        if let Ok(v) = HeaderValue::from_str(&cookie) {
-            resp.headers_mut().insert(header::SET_COOKIE, v);
+    // 验过即（重）写 cookie：跨标签 ?at= 转写、cookie 命中则滑动续期，都是 2 天。
+    if authed {
+        if let Some(t) = effective {
+            if let Ok(v) = HeaderValue::from_str(&auth_cookie_header(&t)) {
+                resp.headers_mut().insert(header::SET_COOKIE, v);
+            }
         }
     }
     resp
@@ -208,10 +250,8 @@ pub async fn login_handler(Json(body): Json<LoginBody>) -> Response {
     save_fail_state(0, 0);
     let token = make_token(c);
     let mut resp = (StatusCode::OK, Json(json!({"ok": true, "token": token}))).into_response();
-    // 同时写 cookie（与原版 48h 免登录一致）
-    let cookie = format!("mystery_auth={}; Path=/; Max-Age={}; SameSite=Lax; HttpOnly",
-                         token, 48 * 3600);
-    if let Ok(v) = HeaderValue::from_str(&cookie) {
+    // 同时写 2 天有效的 HttpOnly cookie（W540：与 token TTL 统一为 48h）
+    if let Ok(v) = HeaderValue::from_str(&auth_cookie_header(&token)) {
         resp.headers_mut().insert(header::SET_COOKIE, v);
     }
     resp
@@ -232,9 +272,8 @@ pub async fn auth_middleware(request: Request<axum::body::Body>, next: Next) -> 
     if !path.starts_with("/api/") {
         return next.run(request).await; // 静态文件不拦（登录页本身要能加载）
     }
-    // 取 token：Authorization: Bearer xxx 或 ?at=xxx
-    let header_tok = request.headers()
-        .get(header::AUTHORIZATION)
+    // 取 token：Authorization: Bearer > ?at= > cookie（W540：与 status 共用提取口径）
+    let bearer = request.headers().get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .map(|s| s.trim().to_string())
@@ -243,13 +282,8 @@ pub async fn auth_middleware(request: Request<axum::body::Body>, next: Next) -> 
         .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("at=")))
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
-    let cookie_tok = request.headers()
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(';').find_map(|kv| kv.trim().strip_prefix("mystery_auth=")))
-        .map(|s| s.to_string())
-        .filter(|s| !s.is_empty());
-    let token: Option<String> = header_tok.or(query_tok).or(cookie_tok);
+    let cookie_tok = token_from_cookie(request.headers());
+    let token: Option<String> = bearer.or(query_tok).or(cookie_tok);
     let authed = token.as_deref().map(verify_token).unwrap_or(false);
     if authed {
         return next.run(request).await;
@@ -308,5 +342,40 @@ mod tests {
         assert!(!verify_token(bad)); // 全局 CRED 在测试进程可能未加载 → false 也符合
         assert!(!verify_token(""));
         assert!(!verify_token("a.b"));
+    }
+
+    // ---- W540：鉴权信息保持 2 天 / 刷新免登录 ----
+
+    #[test]
+    fn token_ttl_is_48_hours() {
+        assert_eq!(TOKEN_TTL, 48 * 3600);
+    }
+
+    #[test]
+    fn cookie_header_carries_48h_max_age_and_httponly() {
+        let h = auth_cookie_header("abc.def.ghi");
+        assert!(h.starts_with("mystery_auth=abc.def.ghi;"));
+        assert!(h.contains("Max-Age=172800"), "{}", h); // 48*3600
+        assert!(h.contains("HttpOnly"), "{}", h);
+        assert!(h.contains("SameSite=Lax"), "{}", h);
+        assert!(h.contains("Path=/"), "{}", h);
+    }
+
+    #[test]
+    fn token_extracted_from_cookie_header() {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, HeaderValue::from_static(
+            "foo=bar; mystery_auth=1764600000.nonce.sig; theme=dark"));
+        assert_eq!(token_from_cookie(&h).as_deref(), Some("1764600000.nonce.sig"));
+        // Bearer 优先于 cookie
+        h.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer bearer.token.sig"));
+        assert_eq!(token_from_headers(&h).as_deref(), Some("bearer.token.sig"));
+    }
+
+    #[test]
+    fn token_missing_when_no_cookie() {
+        let h = HeaderMap::new();
+        assert!(token_from_cookie(&h).is_none());
+        assert!(token_from_headers(&h).is_none());
     }
 }
