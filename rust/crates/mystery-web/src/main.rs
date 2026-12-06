@@ -3501,10 +3501,12 @@ fn StockFullView() -> impl IntoView {
                 let total = nav_codes.get().len();
                 let pos = nav_pos.get();
                 let nm = nav_codes.get().get(pos).cloned().unwrap_or_default();
+                let at_start = pos == 0;
+                let at_end = pos + 1 >= total;
                 view! { <div class="nav-strip">
-                    <button on:click=move |_| goto_nav(-1) prop:disabled=pos == 0>"← 上一个"</button>
+                    <button on:click=move |_| goto_nav(-1) prop:disabled=at_start>"← 上一个"</button>
                     <span class="muted">{format!("列表 {}/{} · {}", pos + 1, total, nm)}</span>
-                    <button on:click=move |_| goto_nav(1) prop:disabled=pos + 1 >= total>"下一个 →"</button>
+                    <button on:click=move |_| goto_nav(1) prop:disabled=at_end>"下一个 →"</button>
                 </div> }.into_any()
             } else { view! { <span></span> }.into_any() }}
             {move || if loading.get() { view! { <p class="muted">"加载中…"</p> }.into_any() } else { view! { <span></span> }.into_any() }}
