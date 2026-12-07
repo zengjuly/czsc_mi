@@ -18,6 +18,12 @@
 # W541 参数级外部源特判：sync-shares --from-adjustments 读 Financial-API 的
 #   duckdb(raw_adjustment_events)，属外部数据源链路（W525 保留 Python），
 #   Rust 实现暂不支持该参数，故显式放行 Python，严格模式亦不拦截。
+#
+# W551：sync 的 Rust 实现（native_sync::run_sync_market）仅支持 --bars-json
+#   fixture 对拍，不具备生产在线取数（tdx-api / duckdb）。生产日报入口
+#   daily_pipeline.sh 的 `sync --period daily --days N` 必须走 Python；
+#   故把 sync 从 NATIVE_CMDS 移到 EXTERNAL_CMDS，严格模式亦放行。
+#   需要 Rust fixture 对拍时直接调用 mystery-server --cli sync --bars-json ...。
 
 set -uo pipefail
 
@@ -44,10 +50,11 @@ if [ -z "$PY_CLI" ]; then
 fi
 
 # 1) Rust --cli 原生白名单（czsc_mi 本模块编排，含 E-2 第一批 scan/watch/daily）
-NATIVE_CMDS="sync sync-major-indexes sector-sync-kline sync-shares sync-turnover audit cleanup rebuild-meta rebuild rebuild-targets minute-macd mifav-sync notify scan watch daily"
+NATIVE_CMDS="sync-major-indexes sector-sync-kline sync-shares sync-turnover audit cleanup rebuild-meta rebuild rebuild-targets minute-macd mifav-sync notify scan watch daily"
 
 # 2) 外部数据源白名单（直连在线源，按 W525 边界保留 Python，不算回退）
-EXTERNAL_CMDS="daily-rebuild valuation-sync"
+# W551: sync 即 tdx-api/duckdb 在线取数，Rust 侧仅 fixture 对拍，生产放行 Python。
+EXTERNAL_CMDS="sync daily-rebuild valuation-sync"
 
 sub="${1:-}"
 if [ -z "$sub" ]; then

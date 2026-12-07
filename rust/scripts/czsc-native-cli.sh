@@ -14,6 +14,11 @@
 #   MYSTERY_NATIVE_BIN  : Rust 二进制路径（默认自动探测 release > debug）
 #   CZSC_MI_PY_CLI      : 外部数据源 / 回退用的 Python CLI（默认 venv/bin/czsc-mi）
 #   MYSTERY_NATIVE_FALLBACK=0 : 严格模式，仅拦截第 3 类未知命令。
+#
+# W551：sync 的 Rust 实现仅支持 --bars-json fixture 对拍，生产在线取数
+#   （tdx-api / duckdb）须走 Python；daily_pipeline.sh 的 `sync --period daily`
+#   因此改走 EXTERNAL_CMDS，严格模式亦放行。Rust fixture 对拍请直接调用
+#   mystery-server --cli sync --bars-json ...。
 
 set -uo pipefail
 
@@ -40,10 +45,11 @@ if [ -z "$PY_CLI" ]; then
 fi
 
 # 1) Rust --cli 原生白名单（czsc_mi 本模块编排，含 E-2 第一批 scan/watch/daily）
-NATIVE_CMDS="sync sync-major-indexes sector-sync-kline sync-shares sync-turnover audit cleanup rebuild-meta rebuild rebuild-targets minute-macd mifav-sync notify scan watch daily"
+NATIVE_CMDS="sync-major-indexes sector-sync-kline sync-shares sync-turnover audit cleanup rebuild-meta rebuild rebuild-targets minute-macd mifav-sync notify scan watch daily"
 
 # 2) 外部数据源白名单（直连在线源，按 W525 边界保留 Python，不算回退）
-EXTERNAL_CMDS="daily-rebuild valuation-sync"
+# W551: sync 即 tdx-api/duckdb 在线取数，Rust 侧仅 fixture 对拍，生产放行 Python。
+EXTERNAL_CMDS="sync daily-rebuild valuation-sync"
 
 sub="${1:-}"
 if [ -z "$sub" ]; then
