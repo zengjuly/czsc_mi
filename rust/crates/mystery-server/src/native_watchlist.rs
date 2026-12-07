@@ -44,6 +44,11 @@ pub fn symbol_kind(sym: &str) -> &'static str {
     let base = low.split('.').next().unwrap_or("");
     if base.len() == 6 && base.chars().all(|c| c.is_ascii_digit())
         && (base.starts_with("881") || base.starts_with("884")) { return "sector"; }
+    // W549：ETF 段（深 15xxxx / 沪 51xxxx、56xxxx、58xxxx）识别为 etf，
+    // 供自选股 sec_type 与观测条件标的分类使用（港股指数跟踪 ETF 即走此段）。
+    let pure: String = low.chars().filter(|c| c.is_ascii_digit()).collect();
+    if pure.len() == 6 && (pure.starts_with("15") || pure.starts_with("51")
+        || pure.starts_with("56") || pure.starts_with("58")) { return "etf"; }
     if low.starts_with("sh.0") || low.starts_with("sh.3") || low.starts_with("sz.39") {
         return "index";
     }

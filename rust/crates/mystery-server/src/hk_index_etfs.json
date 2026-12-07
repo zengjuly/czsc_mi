@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "港股指数→跟踪ETF映射。Rust(include_str!)与Python同步脚本共用本文件；新增指数只需在此追加一项并跑 etf-sync。",
+  "items": [
+    {
+      "index_code": "HSTECH",
+      "index_name": "恒生科技指数",
+      "etf_code": "sz.159742",
+      "etf_name": "恒生科技ETF",
+      "tdx_code": "SZ159742",
+      "enabled": true
+    },
+    {
+      "index_code": "HSI",
+      "index_name": "恒生指数",
+      "etf_code": "sz.159920",
+      "etf_name": "恒生ETF",
+      "tdx_code": "SZ159920",
+      "enabled": true
+    }
+  ]
+}

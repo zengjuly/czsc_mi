@@ -41,6 +41,7 @@ mod native_sync;
 mod native_cli_orch;
 mod native_liquidity; // W546: liquidity CLI
 mod native_industry; // W548: 个股主板块归属单表 + 板块源解耦
+mod native_hk_index; // W549: 港股指数跟踪（ETF 行情映射）
 
 mod native_minute_macd;
 mod native_mifav;
@@ -466,7 +467,10 @@ async fn indices(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> 
             "close": rs.f64_at(r, "close").unwrap_or(0.0),
         })
     }).collect();
-    // 按 MAJOR_INDEXES 原始顺序展示（上证→深成→创业板→…）
+    // W549：追加港股指数跟踪（用对应 ETF 行情驱动，如恒生科技指数→159742）。
+    let hk = native_hk_index::index_items(&st.sql).await;
+    items.extend(hk);
+    // 按 MAJOR_INDEXES 原始顺序展示（上证→深成→创业板→…），港股指数排末尾。
     let order = ["sh.000001","sz.399001","sz.399006","sh.000300","sh.000016","sh.000905","sh.000688","sh.000852"];
     items.sort_by_key(|it| {
         let c = it["code"].as_str().unwrap_or("");
@@ -1464,8 +1468,9 @@ async fn unified_search_handler(
     };
 
     let mut hits: Vec<Value> = Vec::new();
-    // 个股（代码/名称/首字母）
+    // 个股（代码/名称/首字母）——W549：跳过已配置的跟踪 ETF，避免与 ETF 分支重复。
     for (code, name, py) in stocks.iter() {
+        if native_hk_index::is_tracking_etf(code) { continue; }
         if code.to_ascii_uppercase().contains(&kw_up)
             || name.to_ascii_uppercase().contains(&kw_up)
             || py.contains(&kw_up) {
@@ -1479,6 +1484,24 @@ async fn unified_search_handler(
             || name.to_ascii_uppercase().contains(&kw_up)
             || py.contains(&kw_up) {
             hits.push(json!({"code": code, "name": name, "initials": py, "kind": "index"}));
+        }
+    }
+    // W549：港股指数跟踪 ETF（恒生科技指数→159742 等）；kind=etf 供条件标的联想写 sec_type。
+    for m in native_hk_index::entries() {
+        if !m.enabled { continue; }
+        let name = &m.index_name;
+        let py = pinyin::initials(name);
+        if name.to_ascii_uppercase().contains(&kw_up)
+            || m.index_code.to_ascii_uppercase().contains(&kw_up)
+            || m.etf_code.to_ascii_lowercase().contains(&kw_low)
+            || m.etf_name.contains(&kw)
+            || py.contains(&kw_up) {
+            hits.push(json!({
+                "code": m.etf_code, "name": name, "initials": py,
+                "kind": "etf", "sec_type": "etf",
+                "etf_code": m.etf_code, "etf_name": m.etf_name,
+                "index_code": m.index_code
+            }));
         }
     }
     // 板块（sector_meta，仅行业/概念活跃项）

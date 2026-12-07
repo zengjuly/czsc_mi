@@ -343,7 +343,10 @@ fn App() -> impl IntoView {
 // 大盘指数（M3 原功能）
 // ===========================================================================
 #[derive(Clone, Debug)]
-struct IndexItem { code: String, name: String, date: String, close: f64 }
+struct IndexItem {
+    code: String, name: String, date: String, close: f64,
+    kind: String, etf_name: String,
+}
 
 #[component]
 fn IndicesView() -> impl IntoView {
@@ -364,6 +367,7 @@ fn IndicesView() -> impl IntoView {
                             items.push(IndexItem {
                                 code: jstr(it, "code"), name: jstr(it, "name"),
                                 date: jstr(it, "date"), close: jf64(it, "close"),
+                                kind: jstr(it, "kind"), etf_name: jstr(it, "etf_name"),
                             });
                         }
                     }
@@ -405,7 +409,14 @@ fn IndicesView() -> impl IntoView {
                     let code = it.code.clone();
                     let code2 = code.clone();
                     let is_sel = selected.get().as_deref() == Some(code.as_str());
-                    let label = if it.name.is_empty() { code.clone() } else { format!("{}（{}）", it.name, code) };
+                    // W549：港股指数用 ETF 行情驱动，标注跟踪 ETF（如恒生科技指数≈159742）。
+                    let label = if it.name.is_empty() {
+                        code.clone()
+                    } else if it.kind == "hk_index" {
+                        format!("{}（{}·ETF跟踪）", it.name, it.etf_name)
+                    } else {
+                        format!("{}（{}）", it.name, code)
+                    };
                     view! {
                         <div class="idx-row">
                             <button class="name-link idx-name" on:click={
@@ -2349,7 +2360,7 @@ fn WatchRulesView() -> impl IntoView {
                                         let cd = jstr(&s, "code");
                                         let py = jstr(&s, "initials");
                                         let kd = jstr(&s, "kind");
-                                        let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", _ => "个股" };
+                                        let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", "etf" => "ETF", _ => "个股" };
                                         let label = format!("[{}] {}（{}） · {}", tag, nm, cd, py);
                                         view! { <button class="suggest-item" on:click=move |_| {
                                             let cur = f_targets.get();
@@ -3160,6 +3171,10 @@ fn detect_kind(c: &str) -> &'static str {
     if lower.ends_with(".ti") { return "sector"; }
     if base.len() == 6 && base.bytes().all(|b| b.is_ascii_digit())
         && (base.starts_with("881") || base.starts_with("884")) { return "sector"; }
+    // W549：ETF 段（深 15xxxx / 沪 51xxxx、56xxxx、58xxxx）——港股指数跟踪 ETF 走此类型。
+    let pure: String = c.chars().filter(|x| x.is_ascii_digit()).collect();
+    if pure.len() == 6 && (pure.starts_with("15") || pure.starts_with("51")
+        || pure.starts_with("56") || pure.starts_with("58")) { return "etf"; }
     // 指数：sh.000xxx / sh.300xxx / sz.399xxx 等宽基指数段
     if lower.starts_with("sh.0") || lower.starts_with("sh.3") || lower.starts_with("sz.39") {
         return "index";
@@ -3515,7 +3530,7 @@ fn StockFullView() -> impl IntoView {
                             let nm = jstr(&s, "name");
                             let cd = jstr(&s, "code");
                             let kd = jstr(&s, "kind");
-                            let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", _ => "个股" };
+                            let tag = match kd.as_str() { "index" => "指数", "sector" => "板块", "etf" => "ETF", _ => "个股" };
                             let label = format!("[{}] {}（{}） · {}", tag, nm, cd, jstr(&s, "initials"));
                             let f = pick;
                             view! { <button class="suggest-item" on:click=move |_| f(cd.clone())>{label}</button> }
@@ -3541,7 +3556,7 @@ fn StockFullView() -> impl IntoView {
             // W247：指数/板块 → 实时技术分析
             {move || if kind.get() != "stock" && !code.get().trim().is_empty() {
                 let kd = kind.get();
-                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
+                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", "etf" => "ETF", _ => "个股" };
                 Some(view! { <div class="analysis-box">
                     <h3>{format!("实时技术分析（{} · {}）", tag, code.get())}</h3>
                     // W267：指数/板块加入自选（与个股同款按钮，复用 on_toggle_watch）
@@ -4773,7 +4788,7 @@ fn StockView() -> impl IntoView {
                             let cd = jstr(&s, "code");
                             let kd = jstr(&s, "kind");
                             let tag = match kd.as_str() {
-                                "index" => "指数", "sector" => "板块", _ => "股票",
+                                "index" => "指数", "sector" => "板块", "etf" => "ETF", _ => "股票",
                             };
                             let label = format!("[{}] {}（{}） · {}", tag, nm, cd, jstr(&s, "initials"));
                             let f = pick;
@@ -4786,7 +4801,7 @@ fn StockView() -> impl IntoView {
             // W227：三类标的统一技术分析展示（个股/指数/板块同源 analyze_daily 口径）
             {move || if !code.get().is_empty() {
                 let kd = kind.get();
-                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", _ => "个股" };
+                let tag = match kd.as_str() { "index" => "大盘指数", "sector" => "行业板块", "etf" => "ETF", _ => "个股" };
                 Some(view! { <div class="analysis-box">
                     <h3>{format!("实时技术分析（{}）", tag)}</h3>
                     {move || if ana_loading.get() {
