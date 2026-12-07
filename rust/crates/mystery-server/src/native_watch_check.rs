@@ -42,17 +42,38 @@ fn db_code(symbol: &str) -> String {
 }
 
 fn minute_code(symbol: &str) -> String {
-    // min30 表内部 code 用纯 6 位数字（Min30Repo 口径）
+    // W550 修复：stock_kline_min30 表 code 用带后缀内部格式（600372.SH / 000001.SZ），
+    // 与 Python watch_service._minute_df / Min30Repo 写库口径一致。
+    // 旧实现返回纯 6 位（600372），与表格式不符——数据其实已同步在库，却查不到，
+    // 导致观测条件 30m/60m 一律误报「无K线数据」。
     let s = symbol.trim();
-    if let Some((a, b)) = s.split_once('.') {
-        // sh.000001 → 000001（前缀在左）；600150.SH → 600150（前缀在右）
-        if a.len() == 6 && a.chars().all(|c| c.is_ascii_digit()) { return a.to_string(); }
-        if b.len() == 6 && b.chars().all(|c| c.is_ascii_digit()) { return b.to_string(); }
-        a.to_string()
+    let low = s.to_ascii_lowercase();
+    // 已是标准内部格式（600372.SH / 000001.SZ / 430047.BJ）：原样大写后缀返回。
+    if let Some((base, ex)) = s.split_once('.') {
+        if base.len() == 6 && base.chars().all(|c| c.is_ascii_digit())
+            && matches!(ex.to_ascii_lowercase().as_str(), "sh" | "sz" | "bj") {
+            return format!("{}.{}", base, ex.to_ascii_uppercase());
+        }
     }
-    else if s.starts_with("sh") || s.starts_with("sz") || s.starts_with("bj") {
-        s[2..].to_string()
-    } else { s.to_string() }
+    // sh.600372 / sz.000001（前缀在左）：转 600372.SH。
+    if let Some((ex, base)) = low.split_once('.') {
+        if matches!(ex, "sh" | "sz" | "bj") && base.len() == 6 && base.chars().all(|c| c.is_ascii_digit()) {
+            return format!("{}.{}", base, ex.to_ascii_uppercase());
+        }
+    }
+    // sh600372 / 600372 / 600372.sh 等：提取 6 位数字，按首位判交易所补后缀。
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() == 6 {
+        let ex = if low.starts_with("sh") || matches!(digits.chars().next(), Some('5'|'6'|'9')) {
+            "SH"
+        } else if low.starts_with("bj") || matches!(digits.chars().next(), Some('4'|'8')) {
+            "BJ"
+        } else {
+            "SZ"
+        };
+        return format!("{}.{}", digits, ex);
+    }
+    s.to_string()
 }
 
 /// 取某标的某周期的收盘序列（对齐 watch_service._bars）。
@@ -411,10 +432,24 @@ mod w267_tests {
 
     #[test]
     fn w267_minute_code_both_prefix_positions() {
-        assert_eq!(minute_code("600150.SH"), "600150");
-        assert_eq!(minute_code("sh.000001"), "000001");
-        assert_eq!(minute_code("000001.SZ"), "000001");
-        assert_eq!(minute_code("sh600519"), "600519");
+        // W550：库内格式为带后缀（600150.SH），须与 Python Min30Repo 写库口径一致。
+        assert_eq!(minute_code("600150.SH"), "600150.SH");
+        assert_eq!(minute_code("sh.600150"), "600150.SH");
+        assert_eq!(minute_code("sh600519"), "600519.SH");
+        assert_eq!(minute_code("600372"), "600372.SH");
+        // 指数段（sh.000001）分钟K表无数据，但格式仍应正确转换。
+        assert_eq!(minute_code("sh.000001"), "000001.SH");
+        assert_eq!(minute_code("000001.SZ"), "000001.SZ");
+        assert_eq!(minute_code("002385.SZ"), "002385.SZ");
+        assert_eq!(minute_code("430047.BJ"), "430047.BJ");
+    }
+
+    #[test]
+    fn w550_minute_code_matches_stock_kline_min30_format() {
+        // 这 4 只在观测条件通知里误报「无K线数据」的标的，数据实际已在库（带后缀格式）。
+        for sym in ["600372.SH", "002385.SZ", "002129.SZ", "603533.SH"] {
+            assert_eq!(minute_code(sym), sym, "{} should keep suffixed format", sym);
+        }
     }
 }
 
