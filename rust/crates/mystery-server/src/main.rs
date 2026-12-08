@@ -1752,8 +1752,18 @@ async fn cron_remove_handler(
 // ===========================================================================
 /// 只读：自选股条目（含 priority/tier，对齐 W192 五档）。
 async fn watchlist_items_handler(State(_st): State<AppState>) -> Result<Json<Value>, StatusCode> {
-    let items = watchlist::list_items()
+    let mut items = watchlist::list_items()
         .map_err(|e| { eprintln!("[watchlist/items] {}", e); StatusCode::BAD_GATEWAY })?;
+    // W553：每项补拼音首字母（小写），供前端按名称/首字母做部分匹配筛选。
+    // 口径复用 pinyin::initials（与全市场扫描 W542-3、统一搜索 W247 一致）；
+    // 名称为空的条目 initials 为空串，前端可继续按代码匹配。
+    for it in &mut items {
+        if let Some(obj) = it.as_object_mut() {
+            let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let py = pinyin::initials(name).to_lowercase();
+            obj.insert("initials".to_string(), Value::String(py));
+        }
+    }
     let n = items.len();
     Ok(Json(json!({"ok": true, "n": n, "items": items})))
 }

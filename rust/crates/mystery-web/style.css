@@ -308,6 +308,9 @@ td.cron-ops button { padding: 3px 8px; font-size: 11px; margin-right: 4px; }
 .cron-add input[placeholder="/bin/bash /path/to/script.sh"] { width: 260px; }
 /* P2-b 自选股分级页 */
 .tier-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+/* W553 自选股列表名称筛选 */
+.name-filter-bar input[type=text] { min-width: 240px; }
+.name-filter-bar span.muted { font-size: 11px; }
 button.chip { padding: 4px 10px; font-size: 11px; border: 1px solid var(--border-input);
   background: var(--card); border-radius: 14px; cursor: pointer; color: var(--head); }
 button.chip.sel { background: var(--scope-bg); color: var(--scope-text); border-color: var(--scope-border); }

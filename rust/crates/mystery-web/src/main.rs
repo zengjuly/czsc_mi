@@ -2941,6 +2941,8 @@ fn WatchlistTierView() -> impl IntoView {
     let (filter, set_filter) = signal(String::from("all"));
     // W226：自选股子目录（board）筛选
     let (board_filter, set_board_filter) = signal(String::from("all"));
+    // W553：股票名筛选（部分匹配 + 代码 + 拼音首字母，与全市场扫描 W542-3 口径一致）
+    let (name_kw, set_name_kw) = signal(String::new());
     // W253：子目录编辑表单（目录名 + 模式 add/remove/replace）
     let (board_name, set_board_name) = signal(String::new());
     let (board_mode, set_board_mode) = signal(String::from("add"));
@@ -3080,14 +3082,29 @@ fn WatchlistTierView() -> impl IntoView {
                     }).collect::<Vec<_>>()
                 }}
             </div>
+            <div class="filter-bar name-filter-bar">
+                <label>"名称筛选："</label>
+                <input type="text" placeholder="部分匹配 / 首字母，如 茅台、gzmt" prop:value=name_kw
+                    on:input=move |ev| set_name_kw.set(event_target_value(&ev)) />
+                <button on:click=move |_| set_name_kw.set(String::new())>"清除"</button>
+                <span class="muted">"支持名称部分匹配、代码、拼音首字母（如 gzmt→贵州茅台）"</span>
+            </div>
             <div class="table-wrap"><table class="grid">
                 <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"子目录/板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
                 {move || {
                     let f = filter.get();
                     let bf = board_filter.get();
+                    // W553：名称部分匹配 + 代码 + 拼音首字母（后端补 initials），与全市场扫描 W542-3 同口径
+                    let nk = name_kw.get().trim().to_lowercase();
                     items.get().into_iter()
                         .filter(|x| f == "all" || jstr(x, "tier") == f)
                         .filter(|x| bf == "all" || board_text(x).split('、').any(|s| s == bf))
+                        .filter(|x| {
+                            if nk.is_empty() { return true; }
+                            let hay = format!("{} {} {}",
+                                jstr(x, "name"), jstr(x, "symbol"), jstr(x, "initials")).to_lowercase();
+                            hay.contains(&nk)
+                        })
                         .map(|x| {
                         let code = jstr(&x, "symbol");
                         let code2 = code.clone();
@@ -3112,7 +3129,17 @@ fn WatchlistTierView() -> impl IntoView {
                     }).collect::<Vec<_>>()
                 }}
             </table></div>
-            <p class="muted">"共 " {move || items.get().len()} " 只自选股；已选 " {move || sel.get().len()} " 只"</p>
+            <p class="muted">"共 " {move || items.get().len()} " 只自选股；当前筛选命中 "
+                {move || {
+                    let f = filter.get(); let bf = board_filter.get();
+                    let nk = name_kw.get().trim().to_lowercase();
+                    items.get().into_iter()
+                        .filter(|x| f == "all" || jstr(x, "tier") == f)
+                        .filter(|x| bf == "all" || board_text(x).split('、').any(|s| s == bf))
+                        .filter(|x| nk.is_empty() || format!("{} {} {}", jstr(x,"name"), jstr(x,"symbol"), jstr(x,"initials")).to_lowercase().contains(&nk))
+                        .count()
+                }}
+                " 只；已选 " {move || sel.get().len()} " 只"</p>
             <div class="cron-add">
                 <label>"应用级别到选中 "</label>
                 <select on:change=move |ev| set_level.set(event_target_value(&ev))>
