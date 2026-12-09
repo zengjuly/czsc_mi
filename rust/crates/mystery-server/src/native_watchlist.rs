@@ -582,7 +582,7 @@ fn looks_like_code(s: &str) -> bool {
     s.len()==6 && s.chars().all(|c| c.is_ascii_digit())
 }
 
-pub fn import_wl(text: &str, fmt: &str, mode: &str, bkdir: &str) -> Result<Value, String> {
+pub fn import_wl(text: &str, fmt: &str, mode: &str, bkdir: &str, names_b64: &str) -> Result<Value, String> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(json!({"ok":true,"data":{"added":0,"skipped":0,"total":load_items().len(),"mode":mode,"fmt":fmt,"symbols":[]},"backup":[],"error":""}));
@@ -594,6 +594,26 @@ pub fn import_wl(text: &str, fmt: &str, mode: &str, bkdir: &str) -> Result<Value
     let incoming = parse_incoming(text, fmt);
     let before = load_items();
     let existing: std::collections::HashSet<String> = before.iter().filter_map(|it| it.get("symbol").and_then(|x|x.as_str()).map(|s|s.to_string())).collect();
+    // W558：导入常只带代码（TXT/CSV无名称列/通达信），按 symbol→name 映射回填空名称，
+    // 对齐 W544 单只加入的兜底口径，避免 watchlist.json 落库空 name 导致列表不显示名称。
+    let names: std::collections::HashMap<String, String> = if names_b64.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        let raw = base64::decode(names_b64).unwrap_or_default();
+        String::from_utf8(raw).ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    };
+    let mut incoming = incoming;
+    for d in incoming.iter_mut() {
+        let nm = d.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        if nm.is_empty() {
+            let sym = d.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
+            if let Some(v) = names.get(sym) {
+                if !v.is_empty() { d["name"] = json!(v); }
+            }
+        }
+    }
     let mut added_syms = Vec::new();
     let mut final_items = if mode=="replace" { Vec::new() } else { before.clone() };
     if mode=="replace" {
@@ -635,10 +655,10 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
             let prio: i64 = args[2].parse().map_err(|e| format!("bad priority: {}",e))?;
             set_priority_rust(prio, &codes).map(Some)
         }
-        "import" if args.len()>=5 => {
+        "import" if args.len()>=6 => {
             let raw = base64::decode(args[3]).map_err(|e| e.to_string())?;
             let text = String::from_utf8(raw).map_err(|e| e.to_string())?;
-            import_wl(&text, args[1], args[2], args[4]).map(Some)
+            import_wl(&text, args[1], args[2], args[4], args[5]).map(Some)
         }
         // W240：通达信 .blk 3 子命令原生化（去 Python 桥接）。
         "sync-boards" | "import-tdx" | "refresh-board-names" => {

@@ -4410,6 +4410,23 @@ fn download_text(filename: &str, text: &str, mime: &str) {
     }
 }
 
+/// W558：读取 <input type=file> 选中的本地文件文本，回调 (filename, content)。
+/// FileReader 异步 onload 通过 Closure 转成 Rust 闭包；只取第一个文件。
+fn read_local_file(file: web_sys::File, on_done: impl FnOnce(String, String) + 'static) {
+    use wasm_bindgen::closure::Closure;
+    let reader = match web_sys::FileReader::new() { Ok(r) => r, Err(_) => return };
+    let name = file.name();
+    let reader2 = reader.clone();
+    let on_load = Closure::once(move |_: web_sys::ProgressEvent| {
+        let text = reader2.result().ok().and_then(|v| v.as_string()).unwrap_or_default();
+        on_done(name, text);
+    });
+    reader.set_onload(Some(on_load.as_ref().unchecked_ref()));
+    // 用 read_as_text 读 UTF-8 文本（通达信 zxg.blk / CSV / JSON 均为文本）。
+    let _ = reader.read_as_text(&file);
+    on_load.forget(); // 一次性读取，回调持有 reader 引用；forget 后由 GC 回收，避免悬垂。
+}
+
 #[component]
 fn WatchlistOpsView() -> impl IntoView {
     let (ov, set_ov) = signal::<Value>(Value::Null);
@@ -4487,9 +4504,36 @@ fn WatchlistOpsView() -> impl IntoView {
         });
     };
 
+    // W558：<input type=file> 选中本地文件 → FileReader 读文本填入 imp_text，
+    // 同时按扩展名自动设置格式（.json/.csv/.txt/.blk），用户仍可手动改格式与方式。
+    let on_file_selected = move |ev: leptos::ev::Event| {
+        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+        let file = match input.files().and_then(|fl| fl.get(0)) {
+            Some(f) => f,
+            None => return,
+        };
+        let sfmt = set_imp_fmt.clone();
+        let stext = set_imp_text.clone();
+        let smsg = set_msg.clone();
+        read_local_file(file, move |name, text| {
+            if text.is_empty() {
+                smsg.set(format!("文件 {} 读取为空或编码不支持", name));
+                return;
+            }
+            let low = name.to_ascii_lowercase();
+            let guessed = if low.ends_with(".json") { "json" }
+                else if low.ends_with(".csv") { "csv" }
+                else if low.ends_with(".blk") { "tdx" }
+                else { "txt" };
+            sfmt.set(guessed.to_string());
+            stext.set(text);
+            smsg.set(format!("已读取本地文件 {}（格式自动设为 {}），点「确认导入」执行", name, guessed));
+        });
+    };
+
     let on_import = move |_| {
         let fmt = imp_fmt.get(); let mode = imp_mode.get(); let text = imp_text.get();
-        if text.trim().is_empty() { set_msg.set("请先粘贴导入内容".into()); return; }
+        if text.trim().is_empty() { set_msg.set("请先粘贴导入内容或选择本地文件".into()); return; }
         do_post("/api/watchlist/import",
             serde_json::json!({"fmt": fmt, "mode": mode, "text": text}),
             "导入完成".into());
@@ -4552,7 +4596,10 @@ fn WatchlistOpsView() -> impl IntoView {
                     </div>
                 </div>
                 <div class="wl-op-block">
-                    <h3>"⬆ 导入（粘贴内容）"</h3>
+                    <h3>"⬆ 导入（粘贴内容 / 选择本地文件）"</h3>
+                    <div class="cfg-actions">
+                        <label class="file-pick">"本地文件 " <input type="file" accept=".json,.csv,.txt,.blk,text/*" on:change=on_file_selected /></label>
+                    </div>
                     <div class="cfg-actions">
                         <label>"格式 " <select on:change=move |ev| set_imp_fmt.set(event_target_value(&ev))>
                             <option value="auto">"自动识别"</option>
@@ -4567,7 +4614,7 @@ fn WatchlistOpsView() -> impl IntoView {
                             <option value="replace">"覆盖全部"</option>
                         </select></label>
                     </div>
-                    <textarea rows="4" placeholder="粘贴代码/JSON/CSV 内容…" prop:value=move || imp_text.get()
+                    <textarea rows="4" placeholder="粘贴代码/JSON/CSV 内容…，或点上方选择本地文件自动填入…" prop:value=move || imp_text.get()
                         on:input=move |ev| set_imp_text.set(event_target_value(&ev))></textarea>
                     <div class="cfg-actions">
                         <button class="primary" on:click=on_import>"确认导入"</button>

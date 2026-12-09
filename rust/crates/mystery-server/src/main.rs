@@ -2459,8 +2459,26 @@ async fn wl_import_handler(
     let b64 = base64::engine::general_purpose::STANDARD.encode(req.text.as_bytes());
     let bk = wl_backup_dir(&st);
     let fmt = req.fmt.clone(); let mode = req.mode.clone();
+    // W558：一次查全表建 symbol→name 映射，导入时回填空名称（对齐 W544 单只加入口径）。
+    // 查库失败不阻断导入（best-effort，name 留空由前端兜底显示代码）。
+    let names_b64 = {
+        let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        if let Ok(rs) = st.sql.exec_blocking("SELECT code, code_name FROM stock_industry_info", vec![]) {
+            for row in &rs.rows {
+                if row.len() >= 2 {
+                    if let (Some(code), Some(nm)) = (row[0].as_str(), row[1].as_str()) {
+                        if !code.is_empty() && !nm.is_empty() {
+                            map.insert(crate::native_scan::symbol_of(code), nm.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let js = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string());
+        base64::engine::general_purpose::STANDARD.encode(js.as_bytes())
+    };
     let v = tokio::task::spawn_blocking(move || {
-        run_watchlist_script(&st, &["import", &fmt, &mode, &b64, &bk])
+        run_watchlist_script(&st, &["import", &fmt, &mode, &b64, &bk, &names_b64])
     }).await.map_err(|e| { eprintln!("[wl/import join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
