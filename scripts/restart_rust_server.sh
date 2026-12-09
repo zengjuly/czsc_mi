@@ -26,6 +26,32 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UNIT_TEMPLATE="$SCRIPT_DIR/m3-rust.service"
 UNIT_TARGET="$HOME/.config/systemd/user/$UNIT"
 
+# 关键变量体检清单（缺任一即静默降级/故障）。敏感 webhook/key 不在其中——
+# 它们走 ~/.config/czsc_mi 文件或 CLI 子进程 .stockrc，不进 git、不进 systemd env。
+# 格式：变量名|缺失后果
+REQUIRED_VARS=(
+  "MYSTERY_RUST_PORT|端口"
+  "MYSTERY_SQL_ENABLED|SQL 网关开关(缺则 indices/analysis 503)"
+  "MYSTERY_SQL_URL|SQL 网关地址"
+  "MYSTERY_WRITE_ENABLED|写开关(缺则观测检测/规则CRUD/自选股写 403)"
+  "MYSTERY_WEB_DIR|前端静态目录"
+  "MYSTERY_DB_PATH|数据库路径"
+  "MYSTERY_OUTPUT_DIR|报告输出目录"
+  "MYSTERY_LOG_DIR|日志目录"
+  "MYSTERY_REPO_DIR|原版项目根"
+  "MYSTERY_WATCHLIST|自选股数据文件"
+  "MYSTERY_CLI_PATH|Python CLI 路径"
+  "CZSC_MI_ROOT|mifav 项目根"
+  "XDG_RUNTIME_DIR|systemd-run 用户总线"
+  "MYSTERY_SERVER_NAME|飞书消息前缀"
+  "MYSTERY_WEB_BASE_URL|报告链接(缺则 fallback 到 O2 域名)"
+  "MI_FAV_INSTANCE|mi_fav 自动同步实例"
+  "MI_FAV_STOCKRC|mi_fav 自动同步 .stockrc 定位"
+  "MI_FAV_SYNC_CONFIG|mi_fav 同步配置路径"
+  "THS_FUYAO_SCRIPT|同花顺在线源脚本"
+  "THS_FUYAO_PYTHON|同花顺在线源解释器"
+)
+
 ensure_unit() {
   # unit 模板纳入仓库（scripts/m3-rust.service），含 SQL/WRITE 等全部环境变量。
   # 每次 restart/start 用模板覆盖，杜绝手工改 unit 漏带变量（W554/W555 三次踩坑）。
@@ -60,9 +86,25 @@ do_check() {
   pid=$(systemctl --user show -p MainPID --value "$UNIT" 2>/dev/null || echo 0)
   echo "MainPID=${pid:-0}"
   [ "${pid:-0}" -gt 0 ] || { echo "❌ $UNIT 未运行" >&2; return 1; }
-  echo "环境变量:"
-  tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
-    | grep -E 'MYSTERY_(SQL|WRITE|RUST_PORT|WEB_DIR|DB_PATH)' | sort || true
+  echo "环境变量体检（${#REQUIRED_VARS[@]} 项关键变量）:"
+  local envs miss=0
+  envs=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null || true)
+  local item key desc val
+  for item in "${REQUIRED_VARS[@]}"; do
+    key="${item%%|*}"; desc="${item#*|}"
+    val=$(echo "$envs" | grep -E "^${key}=" | head -1 | cut -d= -f2- || true)
+    if [ -n "$val" ]; then
+      echo "  ✅ $key=$val"
+    else
+      echo "  ❌ $key 缺失（$desc）" >&2
+      miss=$((miss+1))
+    fi
+  done
+  echo "  ── 敏感项（文件 fallback，不进 systemd env）──"
+  for f in /home/ubuntu/.config/czsc_mi/feishu_webhook /home/ubuntu/.config/czsc_mi/feishu_webhook_watch; do
+    [ -f "$f" ] && echo "  ✅ 存在 $(basename "$f")" || echo "  ⚠️  缺失 $(basename "$f")（走代码默认）"
+  done
+  [ "$miss" -eq 0 ] || { echo "❌ 关键环境变量缺失 $miss 项（unit 模板与运行态不一致，请 restart）" >&2; return 1; }
   local linger
   linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo "no")
   echo "loginctl linger=$linger $([ "$linger" = "yes" ] && echo '✅' || echo '❌ 服务会随 SSH 会话退出')"

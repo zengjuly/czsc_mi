@@ -6,12 +6,40 @@ Wants=mystery-sql-gateway.service
 [Service]
 Type=simple
 WorkingDirectory=/home/ubuntu/czsc_rust_dev/rust
+
+# ── 核心开关（W554/W555 三次踩坑，缺一即故障）────────────────────────────
 Environment="MYSTERY_RUST_PORT=18620"
-Environment="MYSTERY_WEB_DIR=/home/ubuntu/czsc_rust_dev/rust/crates/mystery-web/dist"
-Environment="MYSTERY_DB_PATH=/home/ubuntu/stock/data/db/mystery_cache.db"
 Environment="MYSTERY_SQL_ENABLED=1"
 Environment="MYSTERY_SQL_URL=http://127.0.0.1:18610/sql"
 Environment="MYSTERY_WRITE_ENABLED=1"
+
+# ── 路径类（代码有默认值，显式固化避免 .stockrc 未 source 时漂移）────────
+Environment="MYSTERY_WEB_DIR=/home/ubuntu/czsc_rust_dev/rust/crates/mystery-web/dist"
+Environment="MYSTERY_DB_PATH=/home/ubuntu/stock/data/db/mystery_cache.db"
+Environment="MYSTERY_OUTPUT_DIR=/home/ubuntu/stock/output"
+Environment="MYSTERY_LOG_DIR=/home/ubuntu/.local/state/czsc-mi"
+Environment="MYSTERY_REPO_DIR=/home/ubuntu/stock/czsc_mi"
+Environment="MYSTERY_WATCHLIST=/home/ubuntu/stock/czsc_mi/data/watchlist.json"
+Environment="MYSTERY_CLI_PATH=/home/ubuntu/stock/venv/bin/czsc-mi"
+Environment="CZSC_MI_ROOT=/home/ubuntu/stock/czsc_mi"
+Environment="XDG_RUNTIME_DIR=/run/user/1001"
+
+# ── 身份/通知/后端（原在 .stockrc，systemd 不 source → 静默降级，W556 补齐）──
+# MYSTERY_WEB_BASE_URL 缺失会让报告链接 fallback 到 O2 域名（错误）
+Environment="MYSTERY_SERVER_NAME=O3"
+Environment="MYSTERY_WEB_BASE_URL=https://o3.zzhappyxiaowu.dpdns.org/"
+# mi_fav 自动同步（Rust 侧只读 env，rc_get 仅 autosync 路径回退 .stockrc）
+Environment="MI_FAV_INSTANCE=o3"
+Environment="MI_FAV_STOCKRC=/home/ubuntu/.stockrc"
+Environment="MI_FAV_SYNC_CONFIG=/home/ubuntu/stock/mystery-runtime/config/mifav_sync.o3.yaml"
+# 同花顺 fuyao 在线源（路径与 .stockrc 一致，显式固化）
+Environment="THS_FUYAO_SCRIPT=/home/ubuntu/stock/Financial-API/python/toolkit/fuyao/scripts/fuyao.py"
+Environment="THS_FUYAO_PYTHON=/home/ubuntu/stock/venv/bin/python"
+
+# 注：FEISHU_WEBHOOK_* / HITHINK_FINANCE_API_KEY / MARKETDB_* 含敏感信息，
+#     不写入 git。飞书 webhook 走 ~/.config/czsc_mi/feishu_webhook* 文件 fallback；
+#     外部数据源 key 由 daily_pipeline.sh 等 source .stockrc 注入 CLI 子进程。
+
 ExecStart=/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server
 Restart=always
 RestartSec=3
