@@ -5,7 +5,9 @@
 # MYSTERY_SQL_URL，导致 /api/indices 503（st.sql.enabled()=false）。
 # 2026-12-09 进一步发现 systemd-run --collect 瞬态 unit 会随 SSH 会话回收，
 # 故改为持久化 m3-rust.service（~/.config/systemd/user/，Restart=always + 开机自启）。
-# 本脚本只做 systemctl 封装 + 健康检查，杜绝再漏环境变量。
+# 同日又发现 user manager 因 loginctl linger=no 随 SSH 会话销毁（nginx 502 空窗），
+# 已 sudo loginctl enable-linger ubuntu 固化；本脚本 check 会校验 linger=yes。
+# 本脚本只做 systemctl 封装 + 健康检查，杜绝再漏环境变量与会话回收。
 #
 # 用法:
 #   scripts/restart_rust_server.sh restart   # 重启（重编二进制后）
@@ -20,6 +22,15 @@ GW="mystery-sql-gateway.service"
 PORT="${MYSTERY_RUST_PORT:-18620}"
 
 ensure_gateway() {
+  # linger=no 时 user manager 会随最后一个 SSH 会话销毁，m3-rust/gateway 一并被杀，
+  # nginx 代理到 18620 即 502。必须是 yes 才能跨会话常驻。
+  local linger
+  linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo "no")
+  if [ "$linger" != "yes" ]; then
+    echo "⚠️ loginctl linger=$linger（服务会随 SSH 会话退出）→ 尝试 sudo 开启 ..."
+    sudo -n loginctl enable-linger "$(id -un)" 2>/dev/null \
+      && echo "✅ linger 已开启" || echo "❌ 开启失败，请手动 sudo loginctl enable-linger $(id -un)" >&2
+  fi
   if ! systemctl --user is-active --quiet "$GW"; then
     echo "拉起 SQL 网关 $GW ..."
     systemctl --user start "$GW"
@@ -34,6 +45,9 @@ do_check() {
   echo "环境变量:"
   tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null \
     | grep -E 'MYSTERY_(SQL|RUST_PORT|WEB_DIR|DB_PATH)' | sort || true
+  local linger
+  linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo "no")
+  echo "loginctl linger=$linger $([ "$linger" = "yes" ] && echo '✅' || echo '❌ 服务会随 SSH 会话退出')"
   echo "健康检查:"
   local body
   body=$(curl -s --max-time 5 "http://127.0.0.1:$PORT/api/health" 2>/dev/null || true)
