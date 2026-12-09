@@ -2988,6 +2988,37 @@ fn WatchlistTierView() -> impl IntoView {
         });
     };
 
+    // W557：批量移出自选股（二次确认；复用 /api/watchlist/remove-batch）
+    let on_remove_batch = move |_| {
+        let codes = sel.get();
+        if codes.is_empty() {
+            set_msg.set(Some((false, "请先勾选股票".into())));
+            return;
+        }
+        let n = codes.len();
+        if !web_sys::window().and_then(|w| w.confirm_with_message(
+            &format!("确认从自选股移除选中的 {} 只股票？此操作不可自动恢复（有本地备份）。", n)).ok()).unwrap_or(false) {
+            return;
+        }
+        set_busy.set(true);
+        set_msg.set(None);
+        let r = reload.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let body = serde_json::json!({"codes": codes});
+            let result = fetch_post("/api/watchlist/remove-batch", &body).await;
+            set_busy.set(false);
+            match result {
+                Ok(v) => {
+                    let removed = v.get("data").and_then(|d| d.get("removed")).and_then(|x| x.as_u64()).unwrap_or(0);
+                    set_msg.set(Some((true, format!("已批量移除 {} 只自选股", removed))));
+                    set_sel.set(Vec::new());
+                }
+                Err(e) => set_msg.set(Some((false, format!("批量移除失败：{}", e)))),
+            }
+            r();
+        });
+    };
+
     // W253：切换单只持仓（复用 /api/watchlist/hold）
     let on_toggle_hold = move |code: String, held: bool| {
         let r = reload.clone();
@@ -3149,6 +3180,7 @@ fn WatchlistTierView() -> impl IntoView {
                     <option value="9">"默认9"</option>
                 </select>
                 <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
+                <button class="danger" on:click=on_remove_batch disabled=move || busy.get()>"批量移除选中"</button>
             </div>
             <div class="cron-add board-edit">
                 <label>"修改子目录到选中 "</label>

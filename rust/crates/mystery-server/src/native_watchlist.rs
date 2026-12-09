@@ -393,6 +393,25 @@ pub fn remove(code: &str, bkdir: &str) -> Result<Value, String> {
     Ok(json!({"ok":true,"data":{"total":items.len(),"symbol":sym},"backup":[],"error":""}))
 }
 
+/// W557：批量移出自选——一次 load/retain/write，只备份一次；codes 为 JSON 数组字符串。
+pub fn remove_batch(codes_json: &str, bkdir: &str) -> Result<Value, String> {
+    let codes: Vec<String> = serde_json::from_str(codes_json).map_err(|e| format!("bad codes: {}", e))?;
+    let mut targets = std::collections::HashSet::new();
+    for c in &codes {
+        if let Ok(s) = normalize_symbol(c) { targets.insert(s); }
+    }
+    let mut items = load_items();
+    let before = items.len();
+    items.retain(|it| {
+        let sym = it.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
+        !targets.contains(sym)
+    });
+    let removed = before.saturating_sub(items.len());
+    if removed > 0 { write_items(&items, bkdir)?; }
+    Ok(json!({"ok":true,"data":{"total":items.len(),"removed":removed,
+        "requested":codes.len(),"symbols":codes},"backup":[],"error":""}))
+}
+
 pub fn hold(codes: &[String], on: bool, bkdir: &str) -> Result<Value, String> {
     let mut targets = std::collections::HashSet::new();
     for c in codes { if let Ok(s) = normalize_symbol(c) { targets.insert(s); } }
@@ -601,6 +620,7 @@ pub fn run_watchlist(args: &[&str]) -> Result<Option<Value>, String> {
         "export" if args.len()>=2 => export(args[1]).map(Some),
         "add" if args.len()>=5 => add(args[1], args[2], args[3], args[4]).map(Some),
         "remove" if args.len()>=3 => remove(args[1], args[2]).map(Some),
+        "remove-batch" if args.len()>=3 => remove_batch(args[1], args[2]).map(Some),
         "hold" if args.len()>=4 => {
             let codes: Vec<String> = serde_json::from_str(args[1]).map_err(|e| format!("bad codes: {}",e))?;
             hold(&codes, args[2]=="on", args[3]).map(Some)

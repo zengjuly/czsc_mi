@@ -374,6 +374,8 @@ async fn main() {
         .route("/api/watchlist/board", post(wl_board_handler))
         .route("/api/watchlist/add", post(wl_add_handler))
         .route("/api/watchlist/remove", post(wl_remove_handler))
+        // W557：批量移出自选股（写操作受 write_guard 保护，一次落盘+备份）
+        .route("/api/watchlist/remove-batch", post(wl_remove_batch_handler))
         // W220：观测条件规则 CRUD（读走 /api/watch/rules|detail；写受 write_guard 保护）
         .route("/api/watch/rule/add", post(wr_add_handler))
         .route("/api/watch/rule/update", post(wr_update_handler))
@@ -2619,6 +2621,25 @@ async fn wl_remove_handler(
     let bk = wl_backup_dir(&st);
     let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["remove", &code, &bk]))
         .await.map_err(|e| { eprintln!("[wl/remove join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
+    Ok(Json(v))
+}
+
+#[derive(Debug, Deserialize)]
+struct WlRemoveBatchReq { codes: Vec<String> }
+
+/// W557：批量移出自选，写前备份一次（对齐 /api/watchlist/board 的 codes 白名单口径）。
+async fn wl_remove_batch_handler(
+    State(st): State<AppState>, Json(req): Json<WlRemoveBatchReq>,
+) -> Result<Json<Value>, StatusCode> {
+    st.write_guard()?;
+    if req.codes.is_empty() { return Ok(Json(json!({"ok":true,"data":{"total":0,"removed":0,"requested":0,"symbols":[]},"backup":[],"error":""}))); }
+    if req.codes.len() > 1000 || !req.codes.iter().all(|c| valid_wl_code(c)) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let codes_json = serde_json::to_string(&req.codes).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let bk = wl_backup_dir(&st);
+    let v = tokio::task::spawn_blocking(move || run_watchlist_script(&st, &["remove-batch", &codes_json, &bk]))
+        .await.map_err(|e| { eprintln!("[wl/remove-batch join] {}", e); StatusCode::INTERNAL_SERVER_ERROR })??;
     Ok(Json(v))
 }
 
