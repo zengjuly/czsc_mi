@@ -55,6 +55,17 @@ pub fn symbol_kind(sym: &str) -> &'static str {
     "stock"
 }
 
+/// W560：读通达信代码表生成的「纯6位代码→交易所」缓存（权威，覆盖债券/基金/指数段）。
+/// 由 scripts/gen_market_cache.py 生成；缺失/损坏时返回空 map，回退到首数字猜测规则。
+fn market_exchange_map() -> std::collections::HashMap<String, String> {
+    let p = std::env::var("MYSTERY_MARKET_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| wl_path().with_file_name("market_cache.json"));
+    std::fs::read_to_string(&p).ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 fn normalize_symbol(s: &str) -> Result<String, String> {
     let s = s.trim();
     let up = s.to_ascii_uppercase();
@@ -102,12 +113,17 @@ fn normalize_symbol(s: &str) -> Result<String, String> {
     if digits.starts_with("400") || digits.starts_with("410") || digits.starts_with("420") {
         return Err(format!("老三板代码需带前缀: {}", s));
     }
-    let exch = if digits.starts_with("43") || digits.starts_with("83")
+    // W560：通达信 .blk 纯代码导入时，优先用通达信官方代码表判市场（覆盖沪市债券/基金/指数段），
+    // 修正「首数字 5/6/9→SH，其余→SZ」股票规则把 16/03/000 段误判为 .SZ 的问题。
+    // 缓存未命中（同码歧义/老代码）时回退原规则，保证兼容。
+    let exch = if let Some(ex) = market_exchange_map().get(&digits).cloned() {
+        ex
+    } else if digits.starts_with("43") || digits.starts_with("83")
         || digits.starts_with("87") || digits.starts_with("92") {
-        "BJ"
+        "BJ".to_string()
     } else if matches!(digits.chars().next(), Some('5'|'6'|'9')) {
-        "SH"
-    } else { "SZ" };
+        "SH".to_string()
+    } else { "SZ".to_string() };
     Ok(format!("{}.{}", digits, exch))
 }
 
