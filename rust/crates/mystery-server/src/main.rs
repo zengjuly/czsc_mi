@@ -2613,6 +2613,21 @@ async fn wl_add_handler(
                 }
             }
         }
+        if name.trim().is_empty() {
+            // W559：最后兜底读全量名称缓存（A股/基金/债券/通达信证券表，纯数字代码 key）。
+            // 由外部源脚本生成，Rust 只读文件无网络依赖；缺失/损坏静默降级。
+            let p = std::env::var("MYSTERY_NAME_CACHE")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|_| crate::native_watchlist::watchlist_path_for_backup().with_file_name("name_cache.json"));
+            let digits = code.split('.').next().unwrap_or(&code);
+            if let Ok(txt) = std::fs::read_to_string(&p) {
+                if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&txt) {
+                    if let Some(n) = map.get(digits) {
+                        if !n.trim().is_empty() { name = n.trim().to_string(); }
+                    }
+                }
+            }
+        }
     }
     let source = if matches!(req.source.as_str(), "tdx_local" | "manual" | "scan") {
         req.source.clone()

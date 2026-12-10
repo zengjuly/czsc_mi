@@ -604,12 +604,26 @@ pub fn import_wl(text: &str, fmt: &str, mode: &str, bkdir: &str, names_b64: &str
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     };
+    // W559：读全量名称缓存（纯数字代码→名称，含 A股/基金/债券/通达信证券表）。
+    // 由外部源脚本 backfill_watchlist_names.py 生成；Rust 只读文件，无网络依赖。
+    // 缓存缺失/损坏时静默降级到上面的 A股 names 映射，不阻断导入。
+    let name_cache: std::collections::HashMap<String, String> = {
+        let p = std::env::var("MYSTERY_NAME_CACHE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| wl_path().with_file_name("name_cache.json"));
+        std::fs::read_to_string(&p).ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    };
     let mut incoming = incoming;
     for d in incoming.iter_mut() {
         let nm = d.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
         if nm.is_empty() {
             let sym = d.get("symbol").and_then(|x| x.as_str()).unwrap_or("");
-            if let Some(v) = names.get(sym) {
+            // 优先 A股 symbol→name（W558），再退全量缓存的纯数字代码→name（W559）。
+            let filled = names.get(sym).cloned()
+                .or_else(|| sym.split('.').next().and_then(|digits| name_cache.get(digits).cloned()));
+            if let Some(v) = filled {
                 if !v.is_empty() { d["name"] = json!(v); }
             }
         }
