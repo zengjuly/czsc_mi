@@ -1245,8 +1245,8 @@ async fn sector_scan_bg_handler(
         .map_err(|e| { eprintln!("[sector/scan/bg ledger] {}", e); StatusCode::BAD_GATEWAY })?;
 
     // W499：拉起本二进制的 --bg-sector 子进程（原生全量扫描，去 Python 桥接）。
-    let exe = std::env::current_exe()
-        .map_err(|e| { eprintln!("[sector/scan/bg exe] {}", e); StatusCode::INTERNAL_SERVER_ERROR })?;
+    // W562：用稳健路径，避免热更新后 (deleted) 路径导致子进程 exit 127。
+    let exe = self_exe_path();
     let dbp = st.db_path.clone();
     let log_dir = st.log_dir.clone();
     let tid = task_id.clone();
@@ -1658,9 +1658,8 @@ fn launch_rebuild(
     let log_file = log_dir.join(format!("rebuild_{}_{}.log", target, task_id));
     // W533：切 Rust 原生入口——默认用本二进制（current_exe），env 可覆盖；`cli` 参数保留兼容签名。
     let native_cli = std::env::var("MYSTERY_NATIVE_CLI").unwrap_or_else(|_| {
-        std::env::current_exe().ok()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| cli.to_string())
+        let p = self_exe_path();
+        if p.is_file() { p.to_string_lossy().to_string() } else { cli.to_string() }
     });
     let mut inner = format!(
         "exec {} --cli rebuild --target {} --bg-task-id {}",
@@ -1943,8 +1942,8 @@ async fn task_start_handler(
 
     // 2) systemd-run 拉起独立 CLI（spawn_blocking 避免阻塞 tokio）
     // W516：全链路 Rust——不再拉 Python CLI，直接拉本二进制的 --bg-scan 子进程。
-    let exe = std::env::current_exe()
-        .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server"));
+    // W562：用稳健路径，避免热更新后 (deleted) 路径导致子进程 exit 127。
+    let exe = self_exe_path();
     let dbp = st.db_path.clone();
     let log_dir = st.log_dir.clone();
     let tid = task_id.clone();
@@ -2012,6 +2011,26 @@ fn launch_scan(exe: &PathBuf, dbp: &str, log_dir: &PathBuf, task_id: &str, kind:
         "log": log_file.to_string_lossy(),
         "stdout": String::from_utf8_lossy(&out.stdout).trim().to_string(),
     }))
+}
+
+/// W562：当前进程可执行文件的稳健路径。
+/// 热更新二进制后，旧进程 current_exe() 在 Linux 上返回 ".../mystery-server (deleted)"
+/// （仍是 Ok），拼进 systemd-run 的 exec 会因文件不存在而 exit 127，导致后台扫描卡在 0/0。
+/// 故：env 显式覆盖优先；否则仅当 current_exe 指向真实存在的文件才采用；
+/// 含 " (deleted)" 或文件不存在时回退到固定发布路径。
+fn self_exe_path() -> PathBuf {
+    if let Ok(p) = std::env::var("MYSTERY_SERVER_BIN") {
+        if !p.trim().is_empty() { return PathBuf::from(p); }
+    }
+    if let Ok(p) = std::env::current_exe() {
+        if exe_path_is_valid(&p) { return p; }
+    }
+    PathBuf::from("/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server")
+}
+
+/// 判断 current_exe 路径是否可作为子进程 exec 目标：不含 " (deleted)" 且文件真实存在。
+fn exe_path_is_valid(p: &PathBuf) -> bool {
+    !p.to_string_lossy().contains(" (deleted)") && p.is_file()
 }
 
 /// 极简 shell 单引号包裹（对齐 shlex.quote 的常规场景：无单引号路径）。
@@ -3197,5 +3216,23 @@ mod sector_scan_tests {
         // 长度上限
         assert!(valid_task_id(&"x".repeat(64)));
         assert!(!valid_task_id(&"x".repeat(65)));
+    }
+}
+
+#[cfg(test)]
+mod tests_w562_exe_path {
+    use super::*;
+
+    #[test]
+    fn exe_path_is_valid_rejects_deleted_and_missing() {
+        // 热更新后 Linux current_exe 返回带 (deleted) 后缀的路径，必须判为无效
+        assert!(!exe_path_is_valid(&PathBuf::from(
+            "/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server (deleted)"
+        )));
+        // 不存在的路径判为无效
+        assert!(!exe_path_is_valid(&PathBuf::from("/nonexistent/mystery-server")));
+        // 真实存在的文件判为有效（用当前测试二进制自身）
+        let real = std::env::current_exe().unwrap();
+        assert!(exe_path_is_valid(&real));
     }
 }
