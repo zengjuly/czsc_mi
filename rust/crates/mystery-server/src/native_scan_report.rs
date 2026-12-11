@@ -17,7 +17,10 @@ use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 
 use crate::data::SqlClient;
 
-const DEFAULT_BASE_URL: &str = "https://o2.zzhappyxiaowu.dpdns.org:18601";
+// W563: notify base URL fallback -> O3 (report producer + 443 detail/reports host).
+// Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
+// and systemd-run bg process does not inherit shell MYSTERY_WEB_BASE_URL.
+const DEFAULT_BASE_URL: &str = "https://o3.zzhappyxiaowu.dpdns.org";
 const SCAN_HOOK_DEFAULT: &str =
     "https://open.feishu.cn/open-apis/bot/v2/hook/63b6ae47-72ca-4f08-9d4c-6c40e0260a0f";
 const MAJOR_INDEXES: &[(&str, &str)] = &[

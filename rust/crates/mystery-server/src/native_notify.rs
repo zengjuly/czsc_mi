@@ -20,7 +20,10 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-const DEFAULT_BASE_URL: &str = "https://o2.zzhappyxiaowu.dpdns.org:18601";
+// W563: notify base URL fallback -> O3 (report producer + 443 detail/reports host).
+// Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
+// and systemd-run bg process does not inherit shell MYSTERY_WEB_BASE_URL.
+const DEFAULT_BASE_URL: &str = "https://o3.zzhappyxiaowu.dpdns.org";
 // 注：Python mystery.services.feishu 的 scan 默认 URL 由配置提供；生产由 FEISHU_WEBHOOK_SCAN / 配置文件注入。
 
 fn env_trim(k: &str) -> String {
