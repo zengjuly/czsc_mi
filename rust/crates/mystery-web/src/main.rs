@@ -4523,7 +4523,7 @@ fn WatchlistOpsView() -> impl IntoView {
             let low = name.to_ascii_lowercase();
             let guessed = if low.ends_with(".json") { "json" }
                 else if low.ends_with(".csv") { "csv" }
-                else if low.ends_with(".blk") { "tdx" }
+                else if low.ends_with(".blk") || low.ends_with(".ebk") { "tdx" }
                 else { "txt" };
             sfmt.set(guessed.to_string());
             stext.set(text);
@@ -4598,7 +4598,7 @@ fn WatchlistOpsView() -> impl IntoView {
                 <div class="wl-op-block">
                     <h3>"⬆ 导入（粘贴内容 / 选择本地文件）"</h3>
                     <div class="cfg-actions">
-                        <label class="file-pick">"本地文件 " <input type="file" accept=".json,.csv,.txt,.blk,text/*" on:change=on_file_selected /></label>
+                        <label class="file-pick">"本地文件 " <input type="file" accept=".json,.csv,.txt,.blk,.ebk,text/*" on:change=on_file_selected /></label>
                     </div>
                     <div class="cfg-actions">
                         <label>"格式 " <select on:change=move |ev| set_imp_fmt.set(event_target_value(&ev))>

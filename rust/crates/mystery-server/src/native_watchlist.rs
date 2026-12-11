@@ -552,12 +552,17 @@ fn parse_incoming(text: &str, fmt: &str) -> Vec<Value> {
                 }
             }
         }
-        _ => { // txt/ths/tdx：按空白/逗号/分号切 token，正则抓 6 位
+        _ => { // txt/ths/tdx/ebk：按空白/逗号/分号切 token；兼容 6 位纯代码与 7 位通达信市场前缀
             for tok in text.split(|c: char| c.is_whitespace() || c==',' || c==';') {
                 if tok.is_empty() { continue; }
-                // 抓 6 位数字
                 let digits: String = tok.chars().filter(|c| c.is_ascii_digit()).collect();
-                if digits.len() >= 6 {
+                // 通达信 .blk/.ebk 7 位：首位为市场标志(1沪/0深/2北)，后 6 位为代码。
+                // 对齐 native_tdx::parse_blk_file 口径；混排进 txt/tdx 时同样生效，
+                // 避免把 1601997 截成 160199 导致市场/代码全错。
+                if digits.len() == 7 && matches!(digits.as_bytes()[0], b'0' | b'1' | b'2') {
+                    let exch = match digits.as_bytes()[0] { b'1' => "SH", b'0' => "SZ", _ => "BJ" };
+                    incoming.push(json!({"symbol": format!("{}.{}", &digits[1..], exch), "name":"", "source":"manual"}));
+                } else if digits.len() >= 6 {
                     incoming.push(json!({"symbol": &digits[..6], "name":"", "source":"manual"}));
                 } else { incoming.push(json!({"symbol":tok,"name":"","source":"manual"})); }
             }
@@ -810,5 +815,22 @@ mod tests {
         assert!(normalize_symbol("tdx_880330").unwrap().starts_with("tdx_"));
         // 平安银行 000001.SZ 仍是个股（后缀 SZ，不与上证指数 sh.000001 混）
         assert_eq!(symbol_kind("000001.SZ"), "stock");
+    }
+
+    /// 通达信 .ebk/.blk 7 位市场前缀（首位 1沪/0深/2北）+ 6 位混排导入。
+    #[test]
+    fn parse_incoming_ebk_7digit_market_prefix() {
+        let out = parse_incoming("1601997\n0300676\n1600111\n600519\n", "tdx");
+        let syms: Vec<&str> = out.iter().map(|x| x["symbol"].as_str().unwrap()).collect();
+        // 7位: 首位1→SH、0→SZ；后6位为代码；6位保持原推断
+        assert_eq!(syms, vec!["601997.SH", "300676.SZ", "600111.SH", "600519.SH"]);
+    }
+
+    /// 7 位首位非市场标志（如 9 开头的其它含义）时不误当市场前缀，按前 6 位处理。
+    #[test]
+    fn parse_incoming_7digit_nonmarket_fallback() {
+        let out = parse_incoming("9000519", "txt");
+        let syms: Vec<&str> = out.iter().map(|x| x["symbol"].as_str().unwrap()).collect();
+        assert_eq!(syms, vec!["900051.SH"]);
     }
 }
