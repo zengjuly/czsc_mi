@@ -480,6 +480,31 @@ table.grid tfoot .te-stat-row td:hover { color: var(--primary); background: var(
   border: 1px dashed var(--border-input); border-radius: 5px; background: var(--panel-alt); color: var(--head); }
 .te-add-cond:hover { border-color: var(--primary); color: var(--primary); }
 
+/* W565：Excel 风格值勾选筛选面板——列出本列所有值及数量，可多选。 */
+.te-filter-pop.te-pop-v { min-width: 292px; max-width: 340px; }
+.te-val-search { width: 100%; box-sizing: border-box; padding: 6px 8px !important;
+  font-size: 12px !important; margin-bottom: 8px; }
+.te-val-quick { display: flex; gap: 5px; margin-bottom: 8px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.te-val-quick button { flex: 1; padding: 4px 6px; font-size: 11px; cursor: pointer;
+  border: 1px solid var(--border-input); border-radius: 5px; background: var(--panel); color: var(--head); }
+.te-val-quick button:hover { border-color: var(--primary); color: var(--primary); }
+.te-val-list { max-height: 240px; overflow-y: auto; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: 5px; }
+.te-val-row { display: flex; align-items: center; gap: 7px; padding: 5px 8px;
+  font-size: 12px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.te-val-row:last-child { border-bottom: none; }
+.te-val-row:hover { background: var(--hover); }
+.te-val-row input[type=checkbox] { flex: 0 0 auto; cursor: pointer; margin: 0; }
+.te-val-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.te-val-count { flex: 0 0 auto; color: var(--muted-2); font-size: 11px;
+  background: var(--panel); padding: 1px 5px; border-radius: 8px; }
+.te-adv { border-top: 1px solid var(--border); padding-top: 8px; }
+.te-adv-head { width: 100%; text-align: left; padding: 4px 0; font-size: 11px; cursor: pointer;
+  border: none; background: transparent; color: var(--muted-2); }
+.te-adv-head:hover { color: var(--primary); }
+.te-adv-body { padding-top: 6px; }
+
 /* ===== W257：观测条件结构化编辑器（指标/级别/操作 + 参数联动） ===== */
 .wr-cond-list { margin: 12px 0; }
 .wr-cond-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
