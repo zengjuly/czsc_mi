@@ -20,6 +20,8 @@ Environment="MYSTERY_OUTPUT_DIR=/home/ubuntu/stock/output"
 Environment="MYSTERY_LOG_DIR=/home/ubuntu/.local/state/czsc-mi"
 Environment="MYSTERY_REPO_DIR=/home/ubuntu/stock/czsc_mi"
 Environment="MYSTERY_WATCHLIST=/home/ubuntu/stock/czsc_mi/data/watchlist.json"
+# W566: 通达信本地板块数据源(mi_fav/tdx/T0002/blocknew 定时同步目录)
+Environment="TDX_BLOCKNEW_DIR=/home/ubuntu/stock/data/tdx_blocknew"
 Environment="MYSTERY_CLI_PATH=/home/ubuntu/stock/venv/bin/czsc-mi"
 Environment="CZSC_MI_ROOT=/home/ubuntu/stock/czsc_mi"
 Environment="XDG_RUNTIME_DIR=/run/user/1001"
