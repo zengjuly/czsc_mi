@@ -72,47 +72,31 @@ impl RowSet {
     }
 }
 
-/// 内部代码格式互转：600519.SH → sh.600519（库内格式）。
+/// W572：内部代码格式互转：600519.SH → sh.600519（库内格式）。
+/// 委托给 mystery_core::canonical_code（唯一真相源），行为与旧实现逐条等价。
 /// 已是库内格式 sh.600519 时原样返回（点号后是数字，不是交易所）。
 pub fn db_code_of(symbol: &str) -> String {
     let s = symbol.trim();
-    if let Some((left, right)) = s.split_once('.') {
-        let ru = right.to_ascii_uppercase();
-        if matches!(ru.as_str(), "SH" | "SZ" | "BJ") && !left.is_empty() {
-            format!("{}.{}", ru.to_ascii_lowercase(), left)
-        } else {
-            s.to_string()
-        }
-    } else {
-        s.to_string()
+    // 兼容旧行为：纯6位且无点号、无交易所前缀时原样返回（部分旧调用传裸代码）。
+    if !s.contains('.') && s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) {
+        return s.to_string();
+    }
+    match mystery_core::canonical_code::CanonicalCode::parse(s, None) {
+        Ok(c) => c.to_db(),
+        // 非证券码（前端偶传的中文/占位符等）原样返回，保持旧行为
+        Err(_) => s.to_string(),
     }
 }
 
-/// W568：展示/业务代码 → macd_state 存储格式（600519.SH / 000001.SH / 513130.SH）。
-/// db_code_of 的反向：库内 sh.000001 → 000001.SH；纯6位指数/ETF按段补交易所。
+/// W572：展示/业务代码 → macd_state 存储格式（600519.SH / 000001.SH / 513130.SH）。
+/// 委托给 CanonicalCode.to_macd：库内 sh.000001 → 000001.SH；纯6位指数/ETF按段补交易所。
 /// 供 stock_detail_handler 查分钟 MACD 时归一 code（前端指数传 sh.000001、ETF 传 513130）。
 pub fn display_code_of(symbol: &str) -> String {
     let s = symbol.trim();
-    if let Some((left, right)) = s.split_once('.') {
-        let l = left.trim();
-        let ru = right.to_ascii_uppercase();
-        if matches!(ru.as_str(), "SH" | "SZ" | "BJ") {
-            return format!("{}.{}", l, ru);  // 600519.SH 原样归一（代码.交易所）
-        }
-        if matches!(l.to_ascii_lowercase().as_str(), "sh" | "sz" | "bj") {
-            // sh.000001 → 000001.SH（left 是交易所前缀，right 是代码）
-            return format!("{}.{}", right, l.to_ascii_uppercase());
-        }
-        return s.to_string();
+    match mystery_core::canonical_code::CanonicalCode::parse(s, None) {
+        Ok(c) => c.to_macd(),
+        Err(_) => s.to_string(),
     }
-    // 纯6位：按 A 股代码段补交易所（51/56/58/60/68→SH，00/15/30/39→SZ，8/4→BJ）
-    if s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) {
-        let ex = if s.starts_with('5') || s.starts_with('6') || s.starts_with('9') { "SH" }
-                 else if s.starts_with('8') || s.starts_with('4') { "BJ" }
-                 else { "SZ" };
-        return format!("{}.{}", s, ex);
-    }
-    s.to_string()
 }
 
 #[cfg(test)]
@@ -129,21 +113,47 @@ mod w568_display_code_tests {
     }
 }
 
-/// 板块代码 → sector_kline 存储格式 ths_885863（对齐 Python get_sector_kline）。
+/// 板块代码 → sector_kline 存储格式（对齐 Python get_sector_kline）。
+/// W262 旧口径：tdx_880xxx 原样保留；其它归 ths_。
+/// W572：保持旧口径零回归（生产库仅存 tdx_ 与 ths_ 两类，故等价于 canonical.to_db），
+/// 归一逻辑可通过 sector_canonical_key 显式获取。
 pub fn sector_kline_code(sector_code: &str) -> String {
+    use mystery_core::canonical_code::{CanonicalCode, CodeKind};
     let s = sector_code.trim();
-    // W262：tdx_880xxx 是通达信标准行业指数（source_type=tdx_api），原样保留
+    // 旧口径：tdx_/ths_ 前缀原样保留——与 canonical.to_db 对已知前缀完全一致
     if s.starts_with("ths_") || s.starts_with("tdx_") {
-        s.to_string()
-    } else {
-        format!("ths_{}", s.split('.').next().unwrap_or(s))
+        return s.to_string();
+    }
+    // 裸 881/884/885/886/887.TI / 数字 → canonical 判定体系后给库内格式
+    match CanonicalCode::parse(s, Some(CodeKind::Sector)) {
+        Ok(c) => c.to_db(),
+        Err(_) => format!("ths_{}", s.split('.').next().unwrap_or(s)),
     }
 }
 
 /// 板块代码 → stock_sector_rel 存储格式 885863.TI（对齐 Python _norm_sector_ti）。
+/// W572：tdx_880xxx 不含 .TI（通达信成分表用 tdx_ 前缀），保持旧口径原样。
 pub fn sector_ti_code(sector_code: &str) -> String {
-    let s = sector_code.trim().strip_prefix("ths_").unwrap_or(sector_code.trim());
-    if s.contains('.') { s.to_string() } else { format!("{}.TI", s) }
+    use mystery_core::canonical_code::{CanonicalCode, CodeKind};
+    let s = sector_code.trim();
+    if s.starts_with("tdx_") { return s.to_string(); }
+    match CanonicalCode::parse(s, Some(CodeKind::Sector)) {
+        Ok(c) => {
+            let ti = c.to_ths();
+            // 旧行为：已带 .TI 的点号代码原样返回
+            if s.contains('.') { s.to_string() } else { ti }
+        }
+        Err(_) => {
+            let s2 = s.strip_prefix("ths_").unwrap_or(s);
+            if s2.contains('.') { s2.to_string() } else { format!("{}.TI", s2) }
+        }
+    }
+}
+
+/// W572：板块编码 → 归一键（SECTOR.SH.TDX.880360 / SECTOR.SH.THS.886015）。
+pub fn sector_canonical_key(sector_code: &str) -> Option<String> {
+    use mystery_core::canonical_code::{canonical_key, CodeKind};
+    canonical_key(sector_code, Some(CodeKind::Sector)).ok()
 }
 
 impl SqlClient {

@@ -40,8 +40,14 @@ class SectorClient:
         """板块 K 线记忆化读取（W优化⑦）：与 db.get_sector_kline 同归一规则，
         结果按归一后 sector_code 缓存，避免同行业被多只个股重复读库。"""
         code = str(sector_code)
-        if not code.startswith('ths_'):
-            code = f'ths_{code.split(".")[0]}'
+        # W572：经统一归一层得到 sector_kline 库内格式（tdx_880360 / ths_886015），
+        # 仅用于缓存 key；实际取数仍传原始 sector_code，保持 FakeDB 零回归。
+        from .canonical import parse as _canon_parse
+        try:
+            code = _canon_parse(code, kind='sector').to_db()
+        except (ValueError, TypeError):
+            if not code.startswith('ths_'):
+                code = f'ths_{code.split(".")[0]}'
         cache = self._sector_kline_cache
         if code in cache:
             return cache[code]

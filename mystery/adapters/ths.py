@@ -114,11 +114,19 @@ class ThsClient:
 
     @staticmethod
     def _to_ths_code(stock_code: str) -> str:
-        """sh600519 → 600519.SH；600519.SH → 600519.SH。"""
-        code = str(stock_code).replace('.', '')
-        if code[:2].upper() in ('SH', 'SZ', 'BJ'):
-            return f"{code[2:]}.{code[:2].upper()}"
-        return str(stock_code).upper()
+        """sh600519 → 600519.SH；600519.SH → 600519.SH。W572 走统一归一层。"""
+        from .canonical import parse as _canon_parse
+        raw = str(stock_code).strip()
+        # 旧行为：裸 6 位无前缀/后缀时原样大写返回（不臆测交易所）
+        if len(raw) == 6 and raw.isdigit():
+            return raw.upper()
+        try:
+            return _canon_parse(raw).to_ths()
+        except (ValueError, TypeError):
+            code = raw.replace('.', '')
+            if code[:2].upper() in ('SH', 'SZ', 'BJ'):
+                return f"{code[2:]}.{code[:2].upper()}"
+            return raw.upper()
 
     def probe_last_date(self, symbol: str) -> Optional[str]:
         """MarketDB 本地最新交易日（新鲜度参照，秒级）。无 MarketDB 返回 None。"""

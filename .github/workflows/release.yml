@@ -1,0 +1,153 @@
+name: Release (multi-arch, unified-code W572)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. v0.1.0); defaults to tag or date'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  # ---- 1. 前端 WASM（架构无关，构建一次供所有架构复用） ----
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@trunk
+      - name: trunk build (wasm release)
+        working-directory: rust/crates/mystery-web
+        run: trunk build --release --dist dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: rust/crates/mystery-web/dist/
+          retention-days: 7
+
+  # ---- 2. 后端二进制：amd64 + arm64 原生编译（避免 cross 的 C 依赖痛点） ----
+  build-server:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ matrix.arch }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ matrix.arch }}-cargo-
+      - name: Install build deps (bundled sqlite needs cc)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential pkg-config
+      - name: Test core (含 canonical_code 单测)
+        working-directory: rust
+        run: cargo test -p mystery-core --locked --release
+      - name: Test server
+        working-directory: rust
+        run: cargo test -p mystery-server --bin mystery-server --locked --release
+      - name: Build server (${{ matrix.arch }})
+        working-directory: rust
+        run: cargo build -p mystery-server --locked --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ matrix.arch }}
+          path: rust/target/${{ matrix.target }}/release/mystery-server
+          retention-days: 7
+
+  # ---- 3. 组装各架构发布包 + 发布 GitHub Release ----
+  release:
+    needs: [build-web, build-server]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+      - name: Resolve version
+        id: ver
+        run: |
+          V="${{ github.event.inputs.version }}"
+          if [ -z "$V" ]; then
+            if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+              V="${GITHUB_REF#refs/tags/}"
+            else
+              V="v$(date +%Y%m%d)-manual"
+            fi
+          fi
+          echo "value=$V" >> "$GITHUB_OUTPUT"
+      - name: Assemble packages
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.value }}"
+          mkdir -p stage
+          for ARCH in amd64 arm64; do
+            ROOT="stage/czsc-mi-${VER}-linux-${ARCH}"
+            mkdir -p "$ROOT/bin" "$ROOT/web" "$ROOT/python/mystery/adapters" "$ROOT/scripts" "$ROOT/deploy/systemd" "$ROOT/deploy/nginx"
+            cp "artifacts/server-${ARCH}/mystery-server" "$ROOT/bin/mystery-server"
+            chmod 0755 "$ROOT/bin/mystery-server"
+            cp -r artifacts/web-dist/. "$ROOT/web/"
+            cp -r release/python/mystery/adapters/. "$ROOT/python/mystery/adapters/" 2>/dev/null || true
+            cp -r release/scripts/. "$ROOT/scripts/" 2>/dev/null || true
+            cp release/install.sh "$ROOT/install.sh"
+            cp release/deploy/systemd/mystery-rust.service "$ROOT/deploy/systemd/"
+            cp release/deploy/nginx/czsc-mi.conf.template "$ROOT/deploy/nginx/"
+            echo "$VER" > "$ROOT/VERSION"
+            echo "$ARCH" > "$ROOT/ARCH"
+            chmod +x "$ROOT/install.sh"
+            tar czf "czsc-mi-${VER}-linux-${ARCH}.tar.gz" -C stage "czsc-mi-${VER}-linux-${ARCH}"
+          done
+          sha256sum czsc-mi-${VER}-linux-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Verify install script syntax
+        run: bash -n release/install.sh && echo "install.sh syntax OK"
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.value }}
+          name: czsc-mi ${{ steps.ver.outputs.value }} (unified-code)
+          body: |
+            czsc_mi Rust 全栈发布包 —— 归一化编码（CanonicalCode）版本。
+
+            ## 一键安装
+            ```bash
+            # 选择与你架构匹配的连接（uname -m: x86_64→amd64 / aarch64→arm64）
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.value }}/czsc-mi-${{ steps.ver.outputs.value }}-linux-amd64.tar.gz
+            tar xzf czsc-mi-${{ steps.ver.outputs.value }}-linux-amd64.tar.gz
+            cd czsc-mi-${{ steps.ver.outputs.value }}-linux-amd64
+            sudo ./install.sh
+            ```
+
+            ## 变更
+            - 新增统一编码层 CanonicalCode（股票/板块/指数/ETF），所有行情源 adapter 走归一转换
+            - 消除 000001.SH(指数) vs 000001.SZ(股票) 等编码歧义类 bug
+            - 多架构发布包：amd64 / arm64
+
+            ## 校验
+            `SHA256SUMS` 内含各包 sha256。
+          files: |
+            czsc-mi-${{ steps.ver.outputs.value }}-linux-amd64.tar.gz
+            czsc-mi-${{ steps.ver.outputs.value }}-linux-arm64.tar.gz
+            SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

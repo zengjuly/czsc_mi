@@ -282,11 +282,16 @@ class TdxLocalClient:
         self.vipdoc_dir = self.kline_dirs[0] if self.kline_dirs else None
 
     def _normalize_code(self, stock_code: str) -> str:
-        code = str(stock_code).strip().lower()
-        for prefix in ['sh.', 'sz.', 'bj.', 'sh', 'sz', 'bj']:
-            code = code.replace(prefix, '')
-        digits = ''.join(ch for ch in code if ch.isdigit())
-        return digits.zfill(6)[-6:]
+        """W572：走统一归一层取 6 位数字；无法识别时保留旧的数字提取兜底。"""
+        from .canonical import parse as _canon_parse
+        try:
+            return _canon_parse(stock_code).digits
+        except (ValueError, TypeError):
+            code = str(stock_code).strip().lower()
+            for prefix in ['sh.', 'sz.', 'bj.', 'sh', 'sz', 'bj']:
+                code = code.replace(prefix, '')
+            digits = ''.join(ch for ch in code if ch.isdigit())
+            return digits.zfill(6)[-6:]
 
     def _day_file_path(self, code6: str) -> Optional[str]:
         mkt = get_market(code6)

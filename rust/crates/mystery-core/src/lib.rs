@@ -5,6 +5,7 @@
 pub mod accumulation;
 pub mod analyze_payload;
 pub mod candlestick;
+pub mod canonical_code; // W572: 归一化证券编码（股票/板块/指数），各 adapter 转换唯一真相源
 pub mod chan;
 pub mod display;
 pub mod indicators;

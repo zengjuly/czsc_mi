@@ -27,9 +27,13 @@ _BAR_LIMIT = int(os.environ.get("MYSTERY_MIN30_BAR_LIMIT", "200"))
 
 
 def _six(code: str) -> str:
-    """600519.SH / sh600519 / 600519 → 600519。"""
-    m = re.search(r"(\d{6})", str(code))
-    return m.group(1) if m else str(code).strip()
+    """600519.SH / sh600519 / 600519 → 600519。W572 走统一归一层取 6 位代码。"""
+    from .canonical import parse as _canon_parse
+    try:
+        return _canon_parse(code).digits
+    except (ValueError, TypeError):
+        m = re.search(r"(\d{6})", str(code))
+        return m.group(1) if m else str(code).strip()
 
 
 def _num(v) -> Optional[float]:
