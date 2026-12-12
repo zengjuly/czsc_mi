@@ -3739,6 +3739,15 @@ fn StockFullView() -> impl IntoView {
                     let w3 = jobject(&p, "wave3");
                     let labels = jarr(&p, "labels");
                     let has_ylw = ylw.get("verdict").is_some();
+                    // W571：距 MA250/MA610 差距百分比文案（正=价在均线上方）。
+                    let gap_text = |k: &str| -> String {
+                        match p.get(k).and_then(|v| v.as_f64()) {
+                            Some(x) if x.is_finite() => format!("{:+.2}%", x),
+                            _ => "—".to_string(),
+                        }
+                    };
+                    let gap250 = gap_text("ma250_gap_pct");
+                    let gap610 = gap_text("ma610_gap_pct");
                     view! {
                         <div class="detail">
                             <h2 class="stock-detail-title">{jstr(&p, "name")}"（"{jstr(&p, "symbol")}"）  " {jstr(&p, "trade_date")}</h2>
@@ -3752,6 +3761,8 @@ fn StockFullView() -> impl IntoView {
                             </div>
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
+                            <p><strong>"均线差距: "</strong>"距MA250 " {gap250.clone()}"   距MA610 " {gap610.clone()}
+                                <span class="muted">"（当前价相对均线的百分比，正=价在均线上方；MA610 需≥610根日K，不足则显示—）"</span></p>
                             <p><strong>"所属主板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}
                                 "  （" {match jstr(&jobject(&p,"sector"),"板块源").as_str() {
                                     "tdx_classic_56" => "通达信经典56".to_string(),

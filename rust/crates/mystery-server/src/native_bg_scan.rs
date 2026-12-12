@@ -342,6 +342,30 @@ pub(crate) fn attach_strategies(sql: &SqlClient, payload: &mut Value) {
     if symbol.is_empty() { return; }
     let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
+    // W571：为扫描快照补齐距 MA250/MA610 的差距百分比（幂等；旧快照无此字段）。
+    // 报告与详情页统一口径：(最后收盘 - MA) / MA * 100；数据不足（MA610 需 610 根）为 null。
+    // 仅当 payload 尚无该字段时计算，避免覆盖 assemble_payload 已产出的精确值。
+    let need250 = payload.get("ma250_gap_pct").map(|v| v.is_null()).unwrap_or(true);
+    let need610 = payload.get("ma610_gap_pct").map(|v| v.is_null()).unwrap_or(true);
+    if need250 || need610 {
+        let bars = strategy_bars(sql, &symbol);
+        let closes: Vec<f64> = bars.iter().filter_map(|b| b.get("close").and_then(|v| v.as_f64())).collect();
+        if let Some(last_close) = closes.last().copied() {
+            let ma_gap = |period: usize| -> Value {
+                if closes.len() < period { return Value::Null; }
+                let slice = &closes[closes.len() - period..];
+                let ma: f64 = slice.iter().sum::<f64>() / period as f64;
+                if ma.is_finite() && ma > 0.0 {
+                    json!(((last_close - ma) / ma * 100.0 * 100.0).round() / 100.0)
+                } else { Value::Null }
+            };
+            if let Some(o) = payload.as_object_mut() {
+                if need250 { o.insert("ma250_gap_pct".into(), ma_gap(250)); }
+                if need610 { o.insert("ma610_gap_pct".into(), ma_gap(610)); }
+            }
+        }
+    }
+
     let has_w3 = payload.get("wave3").map(|v| v.is_object()).unwrap_or(false);
     let has_yl = payload.get("yearline_wave").map(|v| v.is_object()).unwrap_or(false);
     if has_w3 && has_yl { return; }

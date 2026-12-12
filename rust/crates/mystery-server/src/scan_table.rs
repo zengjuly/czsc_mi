@@ -81,6 +81,9 @@ pub const COLUMNS: &[(&str, &str)] = &[
     ("主升浪·RSI>50", "flag"),
     ("主升浪·资金流入", "flag"),
     ("主升浪·板块走强", "flag"),
+    // W571：当前价相对 MA250/MA610 的差距百分比（正=价在均线上方）。
+    ("距MA250%", "num"),
+    ("距MA610%", "num"),
 ];
 
 // ---- 小工具 -------------------------------------------------------------
@@ -489,6 +492,9 @@ pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
     vals.push(("详情", json!(detail)));
     for (disp, v) in yearline_conds.iter() { vals.push((disp, v.clone())); }
     for (disp, v) in mainwave_conds.iter() { vals.push((disp, v.clone())); }
+    // W571：MA 差距百分比（payload 顶层；旧快照无此字段 → "—"）。
+    vals.push(("距MA250%", num_or_dash(obj(row, "ma250_gap_pct"))));
+    vals.push(("距MA610%", num_or_dash(obj(row, "ma610_gap_pct"))));
 
     assert_eq!(vals.len(), COLUMNS.len(), "派生列数与 COLUMNS 定义不一致");
     // 用列名校验顺序
@@ -532,9 +538,9 @@ mod tests {
     }
 
     #[test]
-    fn columns_count_is_66() {
-        assert_eq!(COLUMNS.len(), 66);
-        assert_eq!(columns_meta().len(), 66);
+    fn columns_count_is_68() {
+        assert_eq!(COLUMNS.len(), 68);
+        assert_eq!(columns_meta().len(), 68);
     }
 
     #[test]

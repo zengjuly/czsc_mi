@@ -1891,6 +1891,23 @@ async fn stock_analyze_live_handler(
             {
                 if !payload.is_null() {
                     let mut payload = payload;
+                    // W571：快照 trade_date 若落后于该股日K最新日期，说明快照陈旧（如平安银行
+                    // 快照停在 12-04，而 K 线已到 12-11）。此时不返回快照，落入下方 live 实时现算，
+                    // 让日期/价格/指标（含 MA250/MA610 差距）全部一致且最新，避免"日期旧价格旧"。
+                    let snap_date = payload.get("trade_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let dbc = crate::data::db_code_of(&q.symbol);
+                    let kline_latest = st.sql.exec_blocking(
+                        "SELECT MAX(date) FROM stock_kline_data WHERE code=? AND period='daily'",
+                        vec![serde_json::json!(dbc)],
+                    ).ok()
+                        .and_then(|rs| rs.rows.first().and_then(|r| r.first()).and_then(|v| v.as_str()).map(|s| s.to_string()))
+                        .unwrap_or_default();
+                    let snap_stale = !kline_latest.is_empty()
+                        && (snap_date.is_empty() || snap_date.as_str() < kline_latest.as_str());
+                    if snap_stale {
+                        eprintln!("[analyze-live] 快照陈旧 symbol={} snap={} kline={} → live重算",
+                            q.symbol, snap_date, kline_latest);
+                    } else {
                     // W548：幂等补齐三浪/250——板块扫描/top10 写的快照可能未挂这两区。
                     native_bg_scan::attach_strategies(&st.sql, &mut payload);
                     let mut payload = native_accum::enrich(&payload);
@@ -1911,11 +1928,12 @@ async fn stock_analyze_live_handler(
                         "ok": true, "symbol": q.symbol, "found": true,
                         "source": "snapshot", "payload": payload,
                     })));
+                    } // end else (snapshot fresh)
                 }
             }
         }
     }
-    // W503：快照未命中 → 原生实时现算兜底（去 analyze_live_panel.py 桥接）。
+    // W503：快照未命中或陈旧 → 原生实时现算兜底（去 analyze_live_panel.py 桥接）。
     // live_payload_for_analyze 用 W489 已对拍的 assemble_payload 产 8 区 payload，
     // 并挂 accumulation + 一级行业兜底，与脚本现算/扫描快照同构。
     let sql = st.sql.clone();

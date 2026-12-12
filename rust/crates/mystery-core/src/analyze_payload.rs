@@ -164,7 +164,7 @@ fn build_series(bars: &[Bar]) -> Value {
         "换手率": bars.iter().map(|b| if b.turn > 0.0 && b.turn.is_finite() { json!(b.turn) } else { Value::Null }).collect::<Vec<_>>(),
         "涨跌幅": pct.iter().map(|x| f(*x)).collect::<Vec<_>>(),
         "MA5": g("MA5"), "MA10": g("MA10"), "MA20": g("MA20"),
-        "MA60": g("MA60"), "MA250": g("MA250"),
+        "MA60": g("MA60"), "MA250": g("MA250"), "MA610": g("MA610"),
         "MACD": g("MACD"), "MACD_Signal": g("MACD_Signal"), "MACD_Histogram": g("MACD_Histogram"),
         "MACD_信号": g("MACD_信号"),
         "RSI": g("RSI"), "量比": g("量比"),
@@ -560,6 +560,7 @@ fn build_technical(series: &Value, bars: &[Bar], weekly: &[Bar], monthly: &[Bar]
         "MA20": col_last("MA20").map(|x| json!(py_round(x, 3))).unwrap_or(Value::Null),
         "MA60": col_last("MA60").map(|x| json!(py_round(x, 3))).unwrap_or(Value::Null),
         "MA250": col_last("MA250").map(|x| json!(py_round(x, 3))).unwrap_or(Value::Null),
+        "MA610": col_last("MA610").map(|x| json!(py_round(x, 3))).unwrap_or(Value::Null),
         "MA5斜率": col_last("MA5_斜率").map(|x| json!(py_round(x, 3))).unwrap_or(Value::Null),
         "均线信号": col_last("均线信号").map(|x| json!(x as i64)).unwrap_or(json!(0)),
         "突破信号": col_last("突破信号").map(|x| json!(x as i64)).unwrap_or(json!(0)),
@@ -1172,12 +1173,27 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
     };
     let chan = build_chan(bars, sig("1d"), sig("1w"));
 
+    // W571：当前价相对 MA250/MA610 的差距百分比（正=价在均线上方，负=下方）。
+    // 口径：(close - MA) / MA * 100，保留 2 位；MA 缺失（如 MA610 需 610 根）则为 null。
+    let ma_gap_pct = |k: &str| -> Value {
+        series.get(k)
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.iter().rev().find_map(|x| x.as_f64()))
+            .and_then(|ma| if ma.is_finite() && ma > 0.0 { Some(py_round((last.close - ma) / ma * 100.0, 2)) } else { None })
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null)
+    };
+    let ma250_gap_pct = ma_gap_pct("MA250");
+    let ma610_gap_pct = ma_gap_pct("MA610");
+
     // 顶层字段
     json!({
         "symbol": input.symbol,
         "name": input.name,
         "trade_date": trade_date,
         "price": last.close,
+        "ma250_gap_pct": ma250_gap_pct,
+        "ma610_gap_pct": ma610_gap_pct,
         "score": score,
         "advice": advice,
         "true_resonance": true_resonance,
