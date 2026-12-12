@@ -171,6 +171,12 @@ fn board_name_of(filename: &str, _dirs: &[PathBuf],
 }
 
 /// 枚举所有 .blk 文件（跨目录，同板块名取首个），返回 (绝对路径, 展示名, 文件名)。
+/// W569：列出全部可用通达信板块展示名（供前端同步板块勾选列表）。
+pub fn available_board_names() -> Vec<String> {
+    let dirs = resolve_blocknew_dirs();
+    list_blk_files(&dirs).into_iter().map(|(_, name, _)| name).collect()
+}
+
 fn list_blk_files(dirs: &[PathBuf]) -> Vec<(PathBuf, String, String)> {
     let overrides = load_board_overrides();
     let dmap = parse_block_display_map(dirs);
@@ -193,16 +199,28 @@ fn list_blk_files(dirs: &[PathBuf]) -> Vec<(PathBuf, String, String)> {
     out
 }
 
-/// best-effort 查股票名（对齐原版 MarketDataClient.db.get_stock_name，失败降级空串）。
+/// best-effort 查股票名（失败降级空串）。
+/// W569 修复：生产库无 stock_meta 表，名称在 stock_industry_info.code_name，
+/// code 为 sh.600519 格式（与 db_code 入参一致），实测 600519 → 贵州茅台。
 fn get_stock_name(sql: &crate::data::SqlClient, db_code: &str) -> String {
     let rs = match sql.exec_blocking(
-        "SELECT name FROM stock_meta WHERE code=? LIMIT 1",
+        "SELECT code_name FROM stock_industry_info WHERE code=? LIMIT 1",
         vec![json!(db_code)],
     ) { Ok(r) => r, Err(_) => return String::new() };
-    rs.rows.first()
+    let nm = rs.rows.first()
         .and_then(|r| r.first())
         .and_then(|v| v.as_str())
-        .unwrap_or("").to_string()
+        .unwrap_or("").to_string();
+    if !nm.is_empty() { return nm; }
+    // 兜底：带后缀 code 查不到时，用纯 6 位数字再试一次（对齐 W558 名称回填口径）。
+    let digits = db_code.split('.').next().unwrap_or(db_code);
+    match sql.exec_blocking(
+        "SELECT code_name FROM stock_industry_info WHERE code LIKE ? LIMIT 1",
+        vec![json!(format!("%{}", digits))],
+    ) {
+        Ok(r) => r.rows.first().and_then(|row| row.first()).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        Err(_) => String::new(),
+    }
 }
 
 /// 内部标准格式 600519.SH → 库内 sh.600519（复用 data::db_code_of）。
@@ -319,6 +337,19 @@ pub fn sync_boards(boards: Option<&[String]>, force: bool, dry: bool, bkdir: &st
         Some(sel) if !sel.is_empty() => all.into_iter().filter(|(n, _, _)| sel.contains(n)).collect(),
         _ => all,
     };
+    // W569：未显式选择任何板块且未勾选「同步全部」时，拒绝全量同步。
+    // 原逻辑 boards=None 会同步全部 234 个板块、把 1500+ 只成分股灌入自选股，
+    // 前端无勾选入口时点一次「同步板块」即误触发。此处改为安全默认。
+    let no_selection = boards.map(|b| b.is_empty()).unwrap_or(true);
+    if no_selection && !force {
+        return out(false, json!({
+            "synced_at": today(),
+            "source_dir": dirs.first().map(|p|p.to_string_lossy().to_string()).unwrap_or_default(),
+            "boards": {}, "total": 0, "selected": boards.is_some(), "force_full": force,
+            "watchlist_added": 0, "watchlist_removed": 0,
+            "hint": "未选择任何板块：请在列表中勾选要同步的板块（可多选）；如确需同步全部，请显式勾选「同步全部板块」。",
+        }), bk, "未选择任何板块，已取消同步（自选股未改动）");
+    }
     if chosen.is_empty() {
         return out(true, json!({
             "synced_at": today(), "source_dir": dirs.first().map(|p|p.to_string_lossy().to_string()).unwrap_or_default(),
@@ -538,7 +569,9 @@ mod tests {
 
         // 1) dry-run：不写板块快照，但 ensure_watchlist 会初始化默认6只
         //    zxg.blk 的 0000001/1600519 与默认6只(000001.SZ/600519.SH)重合 → added=0（与原版对拍一致）
-        let dry = sync_boards(None, false, true, "");
+        //    W569：显式选「自选股」板块（空选已被安全拒绝，不再默认全量）
+        let sel = ["自选股".to_string()];
+        let dry = sync_boards(Some(&sel), false, true, "");
         assert_eq!(dry["ok"], true);
         assert_eq!(dry["data"]["dry_run"], true);
         assert_eq!(dry["data"]["total"], 2);
@@ -546,8 +579,13 @@ mod tests {
         assert!(!boards.exists(), "dry-run 不应写板块快照");
         assert!(wl.exists(), "ensure_watchlist 应初始化默认6只");
 
+        // 1b) W569：空选择应被安全拒绝（不再导入全部板块成分股）
+        let no_sel = sync_boards(None, false, true, "");
+        assert_eq!(no_sel["ok"], false, "空选择必须被拒绝");
+        assert_eq!(no_sel["data"]["total"], 0);
+
         // 2) 真实同步
-        let syn = sync_boards(None, false, false, "");
+        let syn = sync_boards(Some(&sel), false, false, "");
         assert_eq!(syn["ok"], true);
         assert_eq!(syn["data"]["total"], 2);
         assert_eq!(syn["data"]["watchlist_added"], 0);

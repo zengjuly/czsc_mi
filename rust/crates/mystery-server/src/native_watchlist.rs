@@ -274,7 +274,8 @@ pub fn overview() -> Value {
             "held_total": held,
             "synced_boards": synced,
             "board_counts": board_counts,
-            "available_tdx_boards": [],
+            // W569：填充可用通达信板块名，供前端「同步板块」勾选（空选择已被后端拒绝）
+            "available_tdx_boards": crate::native_tdx::available_board_names(),
         },
         "backup": [], "error": "",
     })

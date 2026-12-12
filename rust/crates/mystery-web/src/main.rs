@@ -4464,7 +4464,12 @@ fn WatchlistOpsView() -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             b.set(true);
             match fetch_json("/api/watchlist/overview").await {
-                Ok(v) => { o.set(v); s.set("已加载".into()); },
+                // W569：overview() 外层为 {ok,data:{...}}，下游按平铺字段读取，
+                // 这里先解包 data（兼容旧版平铺），否则板块/自选数恒为 0、勾选列表为空。
+                Ok(v) => {
+                    let d = v.get("data").cloned().unwrap_or_else(|| v.clone());
+                    o.set(d); s.set("已加载".into());
+                },
                 Err(e) => s.set(format!("加载失败: {}", e)),
             }
             b.set(false);
@@ -4553,11 +4558,30 @@ fn WatchlistOpsView() -> impl IntoView {
     };
     let on_sync = move |_| {
         let boards = sel_boards.get();
-        let bj = if boards.is_empty() { Value::Null } else { serde_json::to_value(&boards).unwrap_or(Value::Null) };
+        // W569：未勾选任何板块时不再默认全量同步（误把全部成分股加入自选），前端先拦截提示。
+        if boards.is_empty() {
+            set_msg.set("请先在下方勾选要同步的板块（可多选）。若确需同步全部，请勾选「同步全部板块」。未做改动。".into());
+            return;
+        }
+        let bj = serde_json::to_value(&boards).unwrap_or(Value::Null);
         do_post("/api/watchlist/sync-boards",
             serde_json::json!({"boards": bj, "force_full": false, "dry_run": false}),
             "板块同步完成".into());
     };
+    // W569：显式「同步全部」入口，带确认才走 force_full（后端仅在 force_full=true 时允许全量）。
+    let on_sync_all = move |_| {
+        do_post("/api/watchlist/sync-boards",
+            serde_json::json!({"boards": Value::Null, "force_full": true, "dry_run": false}),
+            "已同步全部板块".into());
+    };
+    // W569：勾选/取消勾选板块。
+    let on_toggle_board = move |name: String| {
+        set_sel_boards.update(|v| {
+            if let Some(i) = v.iter().position(|x| x == &name) { v.remove(i); }
+            else { v.push(name); }
+        });
+    };
+    let on_clear_boards = move |_| { set_sel_boards.set(Vec::new()); };
     let on_refresh = move |_| {
         do_post("/api/watchlist/refresh-board-names", serde_json::json!({}), "板块名已刷新".into());
     };
@@ -4633,20 +4657,42 @@ fn WatchlistOpsView() -> impl IntoView {
                 </div>
                 <div class="wl-op-block">
                     <h3>"🔄 通达信板块同步"</h3>
+                    <p class="muted">"先勾选下方要同步的板块，再点「同步所选板块」。未勾选时不会改动自选股。"</p>
                     <div class="cfg-actions">
-                        <button on:click=on_sync>"同步板块"</button>
+                        <button class="primary" on:click=on_sync>"同步所选板块"</button>
+                        <button on:click=on_sync_all>"同步全部板块（谨慎）"</button>
                         <button on:click=on_refresh>"刷新板块名"</button>
+                        <button on:click=on_clear_boards>"清空勾选"</button>
                     </div>
                     <p class="muted">
                         {move || {
                             let o = ov.get();
                             let avail = arr_of(&o, "available_tdx_boards");
                             let synced = arr_of(&o, "synced_boards");
-                            format!("可用板块 {} 个 / 已同步 {} 个 / 自选 {} 只 / 持仓 {} 只",
-                                avail.len(), synced.len(),
+                            let picked = sel_boards.get().len();
+                            format!("可用板块 {} 个 / 已同步 {} 个 / 已勾选 {} 个 / 自选 {} 只 / 持仓 {} 只",
+                                avail.len(), synced.len(), picked,
                                 jf64(&o, "watchlist_total") as i64, jf64(&o, "held_total") as i64)
                         }}
                     </p>
+                    <div class="board-pick-list" style="max-height:220px;overflow:auto;border:1px solid #ddd;border-radius:6px;padding:6px;display:flex;flex-wrap:wrap;gap:4px 10px;">
+                        {move || {
+                            let o = ov.get();
+                            let avail = arr_of(&o, "available_tdx_boards");
+                            avail.into_iter().map(|b| {
+                                let name = b.as_str().unwrap_or("").to_string();
+                                let label = name.clone();
+                                let label_for_change = name.clone();
+                                let toggle = on_toggle_board.clone();
+                                let sel = sel_boards.get();
+                                view! { <label style="display:inline-flex;align-items:center;gap:3px;white-space:nowrap;">
+                                    <input type="checkbox" prop:checked=sel.contains(&name)
+                                        on:change=move |_| toggle(label_for_change.clone()) />
+                                    {label}
+                                </label> }
+                            }).collect::<Vec<_>>()
+                        }}
+                    </div>
                 </div>
                 <div class="wl-op-block">
                     <h3>"✏️ 增删自选"</h3>
