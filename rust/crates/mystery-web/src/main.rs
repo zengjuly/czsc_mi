@@ -313,7 +313,7 @@ fn App() -> impl IntoView {
                     Tab::Resonance => view! { <ResonanceView/> }.into_any(),
                     Tab::Sector => view! { <SectorView/> }.into_any(),
                     Tab::SectorStrength => view! { <SectorStrengthView/> }.into_any(),
-                    Tab::Watch => view! { <><WatchlistTierView/><WatchlistOpsView/><WatchView/></> }.into_any(),
+                    Tab::Watch => view! { <><WatchlistOpsView/><WatchlistTierView/><WatchView/></> }.into_any(),
                     // W252：个股分析与个股完整明细合并为统一页（8区实时+自选）
                     Tab::Stock => view! { <StockFullView/> }.into_any(),
                     Tab::StockDetail => view! { <StockFullView/> }.into_any(),
@@ -3225,6 +3225,9 @@ fn jfmt(v: &Value, k: &str) -> String {
 fn detect_kind(c: &str) -> &'static str {
     let base = c.trim().split('.').next().unwrap_or("");
     let lower = c.trim().to_ascii_lowercase();
+    // W564：通达信标准行业 tdx_880xxx（含下划线）——完整研判统一搜索可搜到，须识别为板块。
+    // 必须先于个股判断，否则 tdx_880422 会被误判为个股走 analyze-live。
+    if lower.starts_with("tdx_") { return "sector"; }
     // W247：板块须带 .TI 后缀，或纯 6 位数字且以 881/884 开头（同花顺行业/概念段）。
     // 不能把所有 6 位数字当板块——个股 600312.SH / 000001.SZ 的 base 也是 6 位数字。
     if lower.ends_with(".ti") { return "sector"; }
