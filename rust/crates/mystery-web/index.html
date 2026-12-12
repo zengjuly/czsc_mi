@@ -18,18 +18,18 @@
 
       var STATE = new WeakMap();
       var selfTimer = null;
-
       function markSelf() {
         clearTimeout(selfTimer);
         selfTimer = setTimeout(function () {}, 0);
       }
       function st(t) {
         var s = STATE.get(t);
-        if (!s) { s = { col: -1, dir: 1, filters: {}, statMode: {} }; STATE.set(t, s); }
+        if (!s) {
+          s = { col: -1, dir: 0, filters: {}, logic: 'AND', statMode: {} };
+          STATE.set(t, s);
+        }
         return s;
       }
-      // Leptos 渲染的 <tr> 可能直接挂在 <table> 下（浏览器不生成 tbody），
-      // 故统一用 table.rows 遍历，兼容有无 tbody 两种情况。
       function inFoot(t, r) { return !!(t.tFoot && r.parentNode === t.tFoot); }
       function dataRows(t) {
         var out = [], rows = t.rows || [];
@@ -49,6 +49,21 @@
         return [];
       }
       function cellText(c) { return (c ? c.textContent : '').trim(); }
+
+      // W564：给每行打稳定原始序号，供「取消排序」恢复原始 DOM 顺序。
+      function tagRows(t) {
+        var rows = dataRows(t), max = 0;
+        for (var i = 0; i < rows.length; i++) {
+          var v = rows[i].getAttribute('data-te-orig');
+          if (v === null || v === '') {
+            rows[i].setAttribute('data-te-orig', String(++max));
+          } else {
+            var n = parseInt(v, 10) || 0; if (n > max) max = n;
+          }
+        }
+      }
+      function origOf(r) { return parseInt(r.getAttribute('data-te-orig'), 10) || 0; }
+
       function num(s) {
         if (s === '' || s == null) return null;
         var m = String(s).replace(/[,%↑↓\s]/g, '');
@@ -58,9 +73,8 @@
         return isFinite(v) ? v : null;
       }
       function numericCol(ths, idx, rows) {
-        // 标识类列（代码/名称/状态/日期…）即使内容是数字也按文本统计，不做求和
         var label = ths[idx] ? cellText(ths[idx]) : '';
-        if (/(代码|编号|编码|名称|代码|状态|日期|时间|类型|建议|方向|周期|键|来源|备注|逻辑|理由|标的|键名|code|name|date|time|type|status|key)/i.test(label)) return false;
+        if (/(代码|编号|编码|名称|状态|日期|时间|类型|建议|方向|周期|键|来源|备注|逻辑|理由|标的|键名|code|name|date|time|type|status|key)/i.test(label)) return false;
         var hit = 0, total = 0;
         for (var i = 0; i < rows.length; i++) {
           var txt = cellText(rows[i].cells[idx]);
@@ -85,45 +99,117 @@
         }
         return ta.localeCompare(tb, 'zh');
       }
+      function reorder(t, ordered, parent) {
+        var need = false;
+        for (var i = 0; i < ordered.length; i++) {
+          if (parent.children[i] !== ordered[i].r && ordered[i].r.parentNode === parent) { need = true; break; }
+        }
+        if (!need) return;
+        var anchor = (parent === t && t.tFoot) ? t.tFoot : null;
+        markSelf();
+        ordered.forEach(function (x) { parent.insertBefore(x.r, anchor); });
+      }
       function applySort(t) {
         var s = st(t), rows = dataRows(t), ths = headerCells(t);
-        if (s.col < 0 || s.col >= ths.length) return;
+        var parent = rows.length ? rows[0].parentNode : t;
+        if (s.col < 0 || s.col >= ths.length) {
+          // 取消排序：恢复原始 DOM 顺序
+          var orig = rows.map(function (r) { return { r: r, i: origOf(r) }; });
+          orig.sort(function (x, y) { return x.i - y.i; });
+          reorder(t, orig, parent);
+          ths.forEach(function (th) {
+            var mk = th.querySelector('.te-sort-mark');
+            if (mk) mk.textContent = '';
+            th.classList.remove('te-sorted');
+          });
+          return;
+        }
         var numeric = numericCol(ths, s.col, rows);
         var ordered = rows.map(function (r, i) { return { r: r, i: i }; });
         ordered.sort(function (x, y) {
           var c = compare(x.r, y.r, s.col, numeric);
           return c !== 0 ? c * s.dir : x.i - y.i;
         });
-        var need = false;
-        for (var i = 0; i < ordered.length; i++) { if (rows[i] !== ordered[i].r) { need = true; break; } }
-        if (need) {
-          // 无 tbody 时 tr 直接挂在 table 下；tFoot 也是 table 子节点，
-          // 直接 append 会把数据行移到统计行之后 → 必须插到 tFoot 之前。
-          var parent = ordered[0].r.parentNode || t;
-          var anchor = (parent === t && t.tFoot) ? t.tFoot : null;
-          markSelf();
-          ordered.forEach(function (x) { parent.insertBefore(x.r, anchor); });
-        }
+        reorder(t, ordered, parent);
         ths.forEach(function (th, i) {
           var mark = th.querySelector('.te-sort-mark');
           if (mark) mark.textContent = (i === s.col) ? (s.dir > 0 ? '▲' : '▼') : '';
           th.classList.toggle('te-sorted', i === s.col);
         });
       }
+
+      // W564：单条件判定。mode 见 TEXT_MODES / NUM_MODES。
+      function testCond(txt, raw, numeric, cond) {
+        var v = String(cond.value == null ? '' : cond.value);
+        if (v === '') return true;
+        var mode = cond.mode;
+        if (numeric) {
+          var n = num(raw);
+          if (mode === 'contains') return txt.toLowerCase().indexOf(v.toLowerCase()) >= 0;
+          if (mode === 'notcontains') return txt.toLowerCase().indexOf(v.toLowerCase()) < 0;
+          if (mode === 'eq') return txt === v || (n !== null && n === num(v));
+          if (mode === 'ne') return !(txt === v || (n !== null && n === num(v)));
+          if (n === null) return false;
+          var a = num(v);
+          if (a === null) return true;
+          if (mode === 'gte') return n >= a;
+          if (mode === 'lte') return n <= a;
+          if (mode === 'gt') return n > a;
+          if (mode === 'lt') return n < a;
+          if (mode === 'between') {
+            var b = num(cond.v2);
+            if (b === null) return true;
+            var lo = Math.min(a, b), hi = Math.max(a, b);
+            return n >= lo && n <= hi;
+          }
+          return true;
+        }
+        var lt = txt.toLowerCase(), lv = v.toLowerCase();
+        if (mode === 'contains') return lt.indexOf(lv) >= 0;
+        if (mode === 'notcontains') return lt.indexOf(lv) < 0;
+        if (mode === 'eq') return txt === v;
+        if (mode === 'ne') return txt !== v;
+        if (mode === 'starts') return lt.indexOf(lv) === 0;
+        if (mode === 'ends') return lt.lastIndexOf(lv) === lt.length - lv.length;
+        return true;
+      }
+      function activeFilter(f) {
+        if (!f || !f.conds) return false;
+        for (var i = 0; i < f.conds.length; i++) {
+          var v = String(f.conds[i].value == null ? '' : f.conds[i].value);
+          if (v !== '') return true;
+        }
+        return false;
+      }
       function applyFilter(t) {
         var s = st(t), rows = dataRows(t), ths = headerCells(t);
+        var cols = [];
+        for (var ci in s.filters) {
+          if (activeFilter(s.filters[ci])) {
+            cols.push({ ci: parseInt(ci, 10), f: s.filters[ci], numeric: numericCol(ths, parseInt(ci, 10), rows) });
+          }
+        }
         rows.forEach(function (r) {
+          var results = [];
+          for (var k = 0; k < cols.length; k++) {
+            var c = cols[k];
+            var txt = cellText(r.cells[c.ci]);
+            var raw = (r.cells[c.ci] ? (r.cells[c.ci].textContent || '') : '');
+            var sub = c.f.conds.map(function (cond) {
+              return String(cond.value == null ? '' : cond.value) === '' ? true : testCond(txt, raw, c.numeric, cond);
+            });
+            var logic = c.f.logic || 'AND';
+            results.push(logic === 'OR'
+              ? sub.some(function (x) { return x; })
+              : sub.every(function (x) { return x; }));
+          }
           var show = true;
-          for (var ci in s.filters) {
-            var f = s.filters[ci]; if (!f || !f.value) continue;
-            var txt = cellText(r.cells[ci]);
-            if (f.mode === 'exact' ? txt !== f.value : txt.toLowerCase().indexOf(f.value.toLowerCase()) < 0) {
-              show = false; break;
-            }
+          if (results.length) {
+            show = s.logic === 'OR' ? results.some(function (x) { return x; }) : results.every(function (x) { return x; });
           }
           r.style.display = show ? '' : 'none';
         });
-        ths.forEach(function (th, i) { th.classList.toggle('te-filtered', !!(s.filters[i] && s.filters[i].value)); });
+        ths.forEach(function (th, i) { th.classList.toggle('te-filtered', activeFilter(s.filters[i])); });
       }
       function applyStats(t) {
         var s = st(t), rows = dataRows(t), ths = headerCells(t);
@@ -167,13 +253,12 @@
         var ths = headerCells(t); if (!ths.length) return;
         var nativeSort = ths.some(function (th) { return th.querySelector('.th-sort'); });
         t.__teNativeSort = nativeSort;
-        // W542-2：原生排序表（扫描结果表）此前被整体跳过，导致表头没有筛选按钮。
-        // 现改为：始终为每列补筛选按钮 ▾；排序标记仅在无原生排序时注入，避免与 Rust th-sort 双重箭头冲突。
+        tagRows(t);
         ths.forEach(function (th, i) {
           if (!th.querySelector('.te-filter-btn')) {
             var fb = document.createElement('button');
             fb.type = 'button'; fb.className = 'te-filter-btn'; fb.textContent = '▾';
-            fb.title = '筛选本列'; fb.setAttribute('data-te-col', i);
+            fb.title = '筛选本列（支持多条件与/或）'; fb.setAttribute('data-te-col', i);
             th.appendChild(fb);
           }
           if (!nativeSort && !th.querySelector('.te-sort-mark')) {
@@ -188,6 +273,119 @@
       function rescan() {
         var tables = document.querySelectorAll('table.grid');
         for (var i = 0; i < tables.length; i++) enhance(tables[i]);
+      }
+
+      var TEXT_MODES = [
+        ['contains', '包含'], ['notcontains', '不包含'], ['eq', '等于'], ['ne', '不等于'],
+        ['starts', '开头是'], ['ends', '结尾是']
+      ];
+      var NUM_MODES = [
+        ['eq', '等于'], ['ne', '不等于'], ['gte', '大于等于'], ['lte', '小于等于'],
+        ['gt', '大于'], ['lt', '小于'], ['between', '介于'], ['contains', '包含'], ['notcontains', '不包含']
+      ];
+      function modeOptions(numeric, cur) {
+        var list = numeric ? NUM_MODES : TEXT_MODES;
+        var html = '';
+        for (var i = 0; i < list.length; i++) {
+          html += '<option value="' + list[i][0] + '"' + (list[i][0] === cur ? ' selected' : '') + '>' + list[i][1] + '</option>';
+        }
+        return html;
+      }
+      function closeFilter() {
+        var old = document.querySelector('.te-filter-pop'); if (old) old.remove();
+      }
+      function openFilter(btn) {
+        closeFilter();
+        var t = btn.closest('table.grid'); if (!t) return;
+        var ci = parseInt(btn.getAttribute('data-te-col'), 10);
+        var ths = headerCells(t), s = st(t);
+        var rows = dataRows(t);
+        var numeric = numericCol(ths, ci, rows);
+        if (!s.filters[ci]) s.filters[ci] = { logic: 'AND', conds: [{ mode: numeric ? 'gte' : 'contains', value: '', v2: '' }] };
+        var f = s.filters[ci];
+        if (!f.conds || !f.conds.length) f.conds = [{ mode: numeric ? 'gte' : 'contains', value: '', v2: '' }];
+
+        var pop = document.createElement('div'); pop.className = 'te-filter-pop';
+        var title = document.createElement('div'); title.className = 'te-filter-title';
+        title.textContent = (ths[ci] ? cellText(ths[ci]) : '列') + ' · ' + (numeric ? '数字' : '文本') + '筛选';
+        pop.appendChild(title);
+
+        // 列间逻辑（影响所有启用列）
+        var gl = document.createElement('div'); gl.className = 'te-logic-row';
+        gl.innerHTML = '<label>列间</label><select class="te-global-logic">' +
+          '<option value="AND"' + (s.logic === 'AND' ? ' selected' : '') + '>且 AND</option>' +
+          '<option value="OR"' + (s.logic === 'OR' ? ' selected' : '') + '>或 OR</option></select>' +
+          '<label>本列</label><select class="te-col-logic">' +
+          '<option value="AND"' + (f.logic === 'AND' ? ' selected' : '') + '>且 AND</option>' +
+          '<option value="OR"' + (f.logic === 'OR' ? ' selected' : '') + '>或 OR</option></select>';
+        pop.appendChild(gl);
+
+        var dlId = 'te-dl-' + ci + '-' + Date.now();
+        var dl = document.createElement('datalist'); dl.id = dlId;
+        var uniq = Object.create(null);
+        rows.forEach(function (r) { var v = cellText(r.cells[ci]); if (v && v !== '-') uniq[v] = 1; });
+        Object.keys(uniq).slice(0, 60).forEach(function (v) {
+          var o = document.createElement('option'); o.value = v; dl.appendChild(o);
+        });
+        pop.appendChild(dl);
+
+        var list = document.createElement('div'); list.className = 'te-cond-list';
+        function renderCond(cond, idx) {
+          var row = document.createElement('div'); row.className = 'te-cond-row';
+          var sel = document.createElement('select');
+          sel.innerHTML = modeOptions(numeric, cond.mode);
+          var inp = document.createElement('input'); inp.type = 'text'; inp.value = cond.value || '';
+          inp.placeholder = numeric ? '数值…' : '文本…'; inp.setAttribute('list', dlId);
+          var inp2 = null;
+          if (cond.mode === 'between') {
+            inp2 = document.createElement('input'); inp2.type = 'text'; inp2.value = cond.v2 || '';
+            inp2.placeholder = '上限…'; inp2.setAttribute('list', dlId);
+          }
+          var del = document.createElement('button'); del.className = 'te-cond-del'; del.textContent = '✕'; del.title = '删除条件';
+          sel.addEventListener('change', function () { cond.mode = sel.value; refresh(); });
+          inp.addEventListener('input', function () { cond.value = inp.value.trim(); applyFilter(t); });
+          if (inp2) inp2.addEventListener('input', function () { cond.v2 = inp2.value.trim(); applyFilter(t); });
+          del.addEventListener('click', function () {
+            f.conds.splice(idx, 1);
+            if (!f.conds.length) f.conds = [{ mode: numeric ? 'gte' : 'contains', value: '', v2: '' }];
+            refresh(); applyFilter(t);
+          });
+          row.appendChild(sel); row.appendChild(inp);
+          if (inp2) row.appendChild(inp2);
+          row.appendChild(del);
+          return row;
+        }
+        function refresh() {
+          list.innerHTML = '';
+          f.conds.forEach(function (cond, idx) { list.appendChild(renderCond(cond, idx)); });
+        }
+        refresh();
+        pop.appendChild(list);
+
+        var add = document.createElement('button'); add.className = 'te-add-cond'; add.textContent = '+ 添加条件';
+        add.addEventListener('click', function () {
+          f.conds.push({ mode: numeric ? 'gte' : 'contains', value: '', v2: '' }); refresh();
+        });
+        pop.appendChild(add);
+
+        var act = document.createElement('div'); act.className = 'te-filter-actions';
+        var clear = document.createElement('button'); clear.textContent = '清除本列';
+        var all = document.createElement('button'); all.textContent = '清除全部';
+        var shut = document.createElement('button'); shut.textContent = '关闭';
+        act.appendChild(clear); act.appendChild(all); act.appendChild(shut); pop.appendChild(act);
+        document.body.appendChild(pop);
+
+        var glSel = pop.querySelector('.te-global-logic');
+        var clSel = pop.querySelector('.te-col-logic');
+        glSel.addEventListener('change', function () { s.logic = glSel.value; applyFilter(t); });
+        clSel.addEventListener('change', function () { f.logic = clSel.value; applyFilter(t); });
+        clear.addEventListener('click', function () { delete s.filters[ci]; applyFilter(t); closeFilter(); });
+        all.addEventListener('click', function () { s.filters = {}; applyFilter(t); closeFilter(); });
+        shut.addEventListener('click', closeFilter);
+
+        var rect = btn.getBoundingClientRect();
+        pop.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - 290)) + 'px';
+        pop.style.top = (rect.bottom + 4) + 'px';
       }
 
       document.addEventListener('click', function (e) {
@@ -212,57 +410,14 @@
         var tbl = th.closest('table.grid'); if (!tbl || tbl.__teNativeSort) return;
         var cells = headerCells(tbl); var idx = cells.indexOf(th); if (idx < 0) return;
         var ss = st(tbl);
-        if (ss.col === idx) ss.dir = -ss.dir; else { ss.col = idx; ss.dir = 1; }
+        // W564：三态排序 升序 → 降序 → 取消。
+        if (ss.col === idx) {
+          if (ss.dir > 0) { ss.dir = -1; }
+          else { ss.col = -1; ss.dir = 0; }
+        } else { ss.col = idx; ss.dir = 1; }
         applySort(tbl);
       });
 
-      function closeFilter() {
-        var old = document.querySelector('.te-filter-pop'); if (old) old.remove();
-      }
-      function openFilter(btn) {
-        closeFilter();
-        var t = btn.closest('table.grid'); if (!t) return;
-        var ci = parseInt(btn.getAttribute('data-te-col'), 10);
-        var ths = headerCells(t), s = st(t);
-        var f = s.filters[ci] || { mode: 'contains', value: '' };
-        var pop = document.createElement('div'); pop.className = 'te-filter-pop';
-        var title = document.createElement('div'); title.className = 'te-filter-title';
-        title.textContent = (ths[ci] ? cellText(ths[ci]) : '列') + ' · 筛选'; pop.appendChild(title);
-        var sel = document.createElement('select');
-        [['contains', '包含'], ['exact', '等于']].forEach(function (p) {
-          var o = document.createElement('option'); o.value = p[0]; o.textContent = p[1];
-          if (p[0] === f.mode) o.selected = true; sel.appendChild(o);
-        });
-        pop.appendChild(sel);
-        var inp = document.createElement('input'); inp.type = 'text'; inp.value = f.value;
-        inp.placeholder = '输入筛选值…';
-        var dl = document.createElement('datalist'); dl.id = 'te-dl-' + ci + '-' + Date.now();
-        var uniq = Object.create(null);
-        dataRows(t).forEach(function (r) { var v = cellText(r.cells[ci]); if (v && v !== '-') uniq[v] = 1; });
-        Object.keys(uniq).slice(0, 60).forEach(function (v) {
-          var o = document.createElement('option'); o.value = v; dl.appendChild(o);
-        });
-        inp.setAttribute('list', dl.id); pop.appendChild(inp); pop.appendChild(dl);
-        var act = document.createElement('div'); act.className = 'te-filter-actions';
-        var clear = document.createElement('button'); clear.textContent = '清除本列';
-        var all = document.createElement('button'); all.textContent = '清除全部';
-        var shut = document.createElement('button'); shut.textContent = '关闭';
-        act.appendChild(clear); act.appendChild(all); act.appendChild(shut); pop.appendChild(act);
-        document.body.appendChild(pop);
-        var rect = btn.getBoundingClientRect();
-        pop.style.left = Math.max(4, Math.min(rect.left, window.innerWidth - 250)) + 'px';
-        pop.style.top = (rect.bottom + 4) + 'px';
-        inp.addEventListener('input', function () {
-          f.value = inp.value.trim(); s.filters[ci] = f; applyFilter(t);
-        });
-        sel.addEventListener('change', function () {
-          f.mode = sel.value; s.filters[ci] = f; applyFilter(t);
-        });
-        clear.addEventListener('click', function () { delete s.filters[ci]; applyFilter(t); closeFilter(); });
-        all.addEventListener('click', function () { s.filters = {}; applyFilter(t); closeFilter(); });
-        shut.addEventListener('click', closeFilter);
-        inp.focus();
-      }
       document.addEventListener('click', function (e) {
         if (!e.target.closest || !e.target.closest('.te-filter-pop, .te-filter-btn')) closeFilter();
       });
@@ -280,9 +435,8 @@
           if (!t.__teEnhanced) {
             if (headerCells(t).length) { missing = true; break; }
           } else {
-            // 已增强表：数据行数量变化（Leptos 异步填充）→ 重算统计行
             var n = dataRows(t).length;
-            if (t.__teRowCount !== n) { t.__teRowCount = n; statsDirty = true; }
+            if (t.__teRowCount !== n) { t.__teRowCount = n; statsDirty = true; tagRows(t); }
           }
         }
         if (missing) {
@@ -292,7 +446,7 @@
           clearTimeout(window.__teStatsTimer);
           window.__teStatsTimer = setTimeout(function () {
             for (var k = 0; k < tables.length; k++) {
-              if (tables[k].__teEnhanced) applyStats(tables[k]);
+              if (tables[k].__teEnhanced) { applyStats(tables[k]); applyFilter(tables[k]); }
             }
           }, 120);
         }

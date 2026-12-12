@@ -460,6 +460,25 @@ table.grid tfoot .te-stat-row td:hover { color: var(--primary); background: var(
 .te-filter-actions button { flex: 1; padding: 5px 8px; font-size: 11px; cursor: pointer;
   border: 1px solid var(--border-input); border-radius: 5px; background: var(--panel); color: var(--head); }
 .te-filter-actions button:hover { border-color: var(--primary); color: var(--primary); }
+/* W564：多条件 AND/OR 筛选面板——逻辑行 + 条件行紧凑布局（覆盖上面的通用 width:100%）。 */
+.te-filter-pop { min-width: 268px; }
+.te-logic-row { display: flex; align-items: center; gap: 5px; margin-bottom: 8px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.te-logic-row label { font-size: 11px; color: var(--muted-2); white-space: nowrap; }
+.te-logic-row select { width: auto !important; flex: 1; margin-bottom: 0 !important;
+  padding: 4px 6px !important; font-size: 11px !important; }
+.te-cond-list { margin-bottom: 6px; }
+.te-cond-row { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.te-cond-row select { width: 92px !important; flex: 0 0 92px; margin-bottom: 0 !important;
+  padding: 5px 4px !important; font-size: 11px !important; }
+.te-cond-row input[type=text] { flex: 1; min-width: 0; margin-bottom: 0 !important;
+  padding: 5px 6px !important; font-size: 11px !important; }
+.te-cond-del { flex: 0 0 24px; padding: 4px 0; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--border-input); border-radius: 5px; background: var(--panel); color: var(--muted); }
+.te-cond-del:hover { border-color: var(--danger, #e74c3c); color: var(--danger, #e74c3c); }
+.te-add-cond { width: 100%; padding: 5px 8px; margin-bottom: 8px; font-size: 11px; cursor: pointer;
+  border: 1px dashed var(--border-input); border-radius: 5px; background: var(--panel-alt); color: var(--head); }
+.te-add-cond:hover { border-color: var(--primary); color: var(--primary); }
 
 /* ===== W257：观测条件结构化编辑器（指标/级别/操作 + 参数联动） ===== */
 .wr-cond-list { margin: 12px 0; }
