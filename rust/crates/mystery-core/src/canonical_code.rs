@@ -10,10 +10,10 @@
 //! - digits：6 位纯数字
 //! - source：板块体系 Tdx / Ths；股票/指数为空
 //!
-//! 归一键（TDX 风格，显式带类别，消除 000001.SH 指数 vs 000001.SZ 股票歧义）::
-//!
-//!     STOCK.SH.600519 / INDEX.SH.000001 / SECTOR.TDX.880360
-//!
+//! 归一键（TDX 风格，显式带类别，消除 000001.SH 指数 vs 000001.SZ 股票歧义）:
+//! ```text
+//! STOCK.SH.600519 / INDEX.SH.000001 / SECTOR.TDX.880360
+//! ```
 //! 各 adapter 只在边界做 归一 <->  adapter 编码转换：
 //! `to_db` (sh.600519) / `to_macd` (600519.SH) / `to_tdx_api` (SH600519) /
 //! `to_tdx_local` (sh600519) / `to_ths` (600519.SH / 886015.TI) /
