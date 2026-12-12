@@ -88,6 +88,47 @@ pub fn db_code_of(symbol: &str) -> String {
     }
 }
 
+/// W568：展示/业务代码 → macd_state 存储格式（600519.SH / 000001.SH / 513130.SH）。
+/// db_code_of 的反向：库内 sh.000001 → 000001.SH；纯6位指数/ETF按段补交易所。
+/// 供 stock_detail_handler 查分钟 MACD 时归一 code（前端指数传 sh.000001、ETF 传 513130）。
+pub fn display_code_of(symbol: &str) -> String {
+    let s = symbol.trim();
+    if let Some((left, right)) = s.split_once('.') {
+        let l = left.trim();
+        let ru = right.to_ascii_uppercase();
+        if matches!(ru.as_str(), "SH" | "SZ" | "BJ") {
+            return format!("{}.{}", l, ru);  // 600519.SH 原样归一（代码.交易所）
+        }
+        if matches!(l.to_ascii_lowercase().as_str(), "sh" | "sz" | "bj") {
+            // sh.000001 → 000001.SH（left 是交易所前缀，right 是代码）
+            return format!("{}.{}", right, l.to_ascii_uppercase());
+        }
+        return s.to_string();
+    }
+    // 纯6位：按 A 股代码段补交易所（51/56/58/60/68→SH，00/15/30/39→SZ，8/4→BJ）
+    if s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) {
+        let ex = if s.starts_with('5') || s.starts_with('6') || s.starts_with('9') { "SH" }
+                 else if s.starts_with('8') || s.starts_with('4') { "BJ" }
+                 else { "SZ" };
+        return format!("{}.{}", s, ex);
+    }
+    s.to_string()
+}
+
+#[cfg(test)]
+mod w568_display_code_tests {
+    use super::*;
+    #[test]
+    fn display_code_of_variants() {
+        assert_eq!(display_code_of("sh.000001"), "000001.SH");
+        assert_eq!(display_code_of("sz.399001"), "399001.SZ");
+        assert_eq!(display_code_of("513130"), "513130.SH");
+        assert_eq!(display_code_of("159742"), "159742.SZ");
+        assert_eq!(display_code_of("600519.SH"), "600519.SH");
+        assert_eq!(display_code_of("sh.600519"), "600519.SH");
+    }
+}
+
 /// 板块代码 → sector_kline 存储格式 ths_885863（对齐 Python get_sector_kline）。
 pub fn sector_kline_code(sector_code: &str) -> String {
     let s = sector_code.trim();

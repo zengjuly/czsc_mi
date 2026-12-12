@@ -1574,8 +1574,10 @@ async fn stock_detail_handler(
         .map_err(|e| { eprintln!("[stock/detail ind] {}", e); StatusCode::BAD_GATEWAY })?;
     let sec = st.sql.stock_sectors(&db_code).await
         .map_err(|e| { eprintln!("[stock/detail sec] {}", e); StatusCode::BAD_GATEWAY })?;
-    // macd_state 用 600519.SH 格式
-    let macd = st.sql.macd_states(&q.code).await
+    // W568：macd_state 用 600519.SH 格式；前端指数传 sh.000001 / ETF 传 513130，
+    // 统一归一到点后缀展示格式再查（个股 600519.SH 原样不变）。
+    let macd_code = data::display_code_of(&q.code);
+    let macd = st.sql.macd_states(&macd_code).await
         .map_err(|e| { eprintln!("[stock/detail macd] {}", e); StatusCode::BAD_GATEWAY })?;
     Ok(Json(json!({
         "ok": true,

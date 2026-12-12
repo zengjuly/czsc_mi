@@ -4861,7 +4861,9 @@ fn StockView() -> impl IntoView {
             fa(c.clone(), k.clone());
             let cc = c.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                if k == "stock" {
+                // W568：指数/ETF 也拉 detail 以展示 30/60 分钟 MACD（同个股处理）。
+                // 财务/行业表对指数无数据，后端返回空对象，展示区已做空值兜底。
+                if k == "stock" || k == "index" || k == "etf" {
                     let url = format!("/api/stock/detail?code={}", urlencode(&cc));
                     match fetch_json(&url).await {
                         Ok(v) => set_detail.set(Some(v)),
@@ -4988,7 +4990,7 @@ fn StockView() -> impl IntoView {
                         </div>
                     }.into_any()
                 }
-                None => view! { <p class="muted">"输入代码查询；个股额外展示财务 / 行业 / 分钟MACD，指数与板块展示实时技术分析。"</p> }.into_any(),
+                None => view! { <p class="muted">"输入代码查询；个股展示财务 / 行业 / 分钟MACD，指数与ETF同时展示30/60分钟MACD，板块展示实时技术分析。"</p> }.into_any(),
             }}
         </section>
     }
