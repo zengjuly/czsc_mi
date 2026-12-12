@@ -3141,6 +3141,8 @@ fn WatchlistTierView() -> impl IntoView {
                         let code2 = code.clone();
                         let code3 = code.clone();
                         let code4 = code.clone();
+                        let code5 = code.clone();
+                        let nm = jstr(&x, "name");
                         let tv = jstr(&x, "tier");
                         let held = jbool(&x, "held");
                         let held_cls = if held { "chip held" } else { "chip" };
@@ -3150,7 +3152,12 @@ fn WatchlistTierView() -> impl IntoView {
                             <td><input type="checkbox" prop:checked=move || sel.get().contains(&code3)
                                 on:change=move |_| toggle_sel(code2.clone()) /></td>
                             <td>{code}</td>
-                            <td>{jstr(&x, "name")}</td>
+                            <td><button class="name-link" title="点击查看个股完整研判" on:click=move |_| {
+                                if let Some(cx) = use_context::<AppCtx>() {
+                                    cx.goto_stock.set(code5.clone());
+                                    cx.set_tab.set(Tab::StockDetail);
+                                }
+                            }>{nm.clone()}</button></td>
                             <td>{jstr(&x, "source")}</td>
                             <td>{board_text(&x)}</td>
                             <td><button class=held_cls title="点击切换持仓" on:click=move |_| tog(code4.clone(), held)>{held_txt}</button></td>
