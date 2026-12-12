@@ -31,7 +31,11 @@ pub fn analyze_daily(rs: &RowSet, code: &str) -> Result<Value, String> {
         turnover = vec![0.0; close.len()];
     }
     let n = close.len();
-    let date_last = rs.str_at(&rs.rows[n - 1], "date").unwrap_or_default();
+    // W565：板块K线(sector_bars)日期列名为 trade_date，个股/指数为 date。
+    // 兼容两种列名，修复完整研判中「板块分析日期为空、与个股/指数不对齐」的问题。
+    let date_last = rs.str_at(&rs.rows[n - 1], "date")
+        .or_else(|| rs.str_at(&rs.rows[n - 1], "trade_date"))
+        .unwrap_or_default();
 
     // ---- M2a 指标层 ----
     let out = enrich(&Inputs {

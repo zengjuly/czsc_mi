@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """W535：同步 56 个通达信经典二级行业指数(8803xx~8804xx)日K到 sector_kline。
 
-数据源：O3 tdx-api 容器 GET /api/index?code=sh{880xxx}&type=day (100根) —— 外部服务保持 Python。
+数据源：O3 tdx-api 容器 GET /api/index/all?code=sh{880xxx}&type=day&limit=1300 —— 外部服务保持 Python。
+W565：原 /api/index 默认仅 100 根，导致板块K线远短于个股(1294根)/指数；改用 /api/index/all
+取最近 1300 根(2021-08至今)，与个股拉齐，修复完整研判中板块分析K线不足、与个股不对齐。
 权威清单：同目录 tdx_classic_56.json（用户提供的经典体系，剔除无行情的铁路880457）。
 落库：sector_kline, sector_code=tdx_880xxx, source_type=tdx_api
 价格：容器返回值为厘(x100)，close/open/high/low 需 /100 还原为点位。
@@ -18,7 +20,7 @@ import urllib.request
 import datetime
 
 DB = os.environ.get("MYSTERY_DB_PATH", "/home/ubuntu/stock/data/db/mystery_cache.db")
-API = "http://localhost:8080/api/index?code=sh{code}&type=day"
+API = "http://localhost:8080/api/index/all?code=sh{code}&type=day&limit=1300"
 MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_classic_56.json")
 
 
@@ -27,9 +29,11 @@ def load_industries():
         return json.load(f)["industries"]
 
 
-def fetch(code, timeout=12):
+def fetch(code, timeout=30):
+    # W565：/api/index/all 返回 {data:{count,list}}；兼容旧 /api/index 的 {data:{List}}。
     d = json.load(urllib.request.urlopen(API.format(code=code), timeout=timeout))
-    return (d.get("data") or {}).get("List") or []
+    data = d.get("data") or {}
+    return data.get("list") or data.get("List") or []
 
 
 def norm_date(t):
