@@ -84,4 +84,34 @@ mod tests {
     fn kline_code_prefix() {
         assert_eq!(kline_code("880360"), "tdx_880360");
     }
+
+    #[test]
+    fn wenfang_xiuxian_uses_authoritative_code() {
+        // W-20261212：通达信主站 tdzs 权威映射 文教休闲=880422（旧清单误写 880423=酒店餐饮）。
+        // 板块强度表/日报/钻取三处统一口径，防止代码与名称错位。
+        let found = list().iter().find(|(n, _, _)| *n == "文教休闲");
+        assert!(found.is_some(), "缺少文教休闲");
+        assert_eq!(found.unwrap().1, "880422");
+        // 酒店餐饮才是 880423，不得与文教休闲互换。
+        let hotel = list().iter().find(|(n, _, _)| *n == "酒店餐饮").unwrap();
+        assert_eq!(hotel.1, "880423");
+    }
+
+    #[test]
+    fn all_codes_match_authoritative_tdx_names() {
+        // 关键易错组：W262 遗留的整体错位区间，逐一锁定权威代码。
+        let expect = [
+            ("家居用品", "880399"), ("医药", "880400"), ("商业连锁", "880406"),
+            ("商贸代理", "880414"), ("传媒娱乐", "880418"), ("广告包装", "880421"),
+            ("文教休闲", "880422"), ("酒店餐饮", "880423"), ("旅游", "880424"),
+            ("水运", "880461"), ("空运", "880462"), ("公路", "880463"),
+            ("仓储物流", "880464"), ("供气供热", "880455"), ("环境保护", "880456"),
+            ("IT设备", "880489"),
+        ];
+        for (name, code) in expect {
+            let got = list().iter().find(|(n, _, _)| *n == name);
+            assert!(got.is_some(), "缺少 {}", name);
+            assert_eq!(got.unwrap().1, code, "{} 代码错误", name);
+        }
+    }
 }
