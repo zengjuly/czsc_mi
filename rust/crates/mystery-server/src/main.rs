@@ -2663,10 +2663,13 @@ async fn wl_add_handler(
             let p = std::env::var("MYSTERY_NAME_CACHE")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| crate::native_watchlist::watchlist_path_for_backup().with_file_name("name_cache.json"));
-            let digits = code.split('.').next().unwrap_or(&code);
+            // W570：剥离 tdx_/ths_ 等前缀与 .SH/.SZ 后缀，取纯数字代码查缓存。
+            // 板块代码 tdx_880360 / ths_880422 → 880360 / 880422；指数 399006.SZ → 399006。
+            let raw = code.split('.').next().unwrap_or(&code);
+            let digits: String = raw.chars().skip_while(|c| !c.is_ascii_digit()).collect();
             if let Ok(txt) = std::fs::read_to_string(&p) {
                 if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&txt) {
-                    if let Some(n) = map.get(digits) {
+                    if let Some(n) = map.get(&digits) {
                         if !n.trim().is_empty() { name = n.trim().to_string(); }
                     }
                 }

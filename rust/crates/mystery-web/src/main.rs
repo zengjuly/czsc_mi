@@ -3019,6 +3019,35 @@ fn WatchlistTierView() -> impl IntoView {
         });
     };
 
+    // W570：当前视图过滤后的代码列表（与表格渲染同一口径：档位+子目录+名称/代码/首字母）。
+    // 用于表头"全选"只作用于当前可见行，不改变其它筛选视图下的已选。
+    let visible_codes = move || -> Vec<String> {
+        let f = filter.get();
+        let bf = board_filter.get();
+        let nk = name_kw.get().trim().to_lowercase();
+        items.get().into_iter()
+            .filter(|x| f == "all" || jstr(x, "tier") == f)
+            .filter(|x| bf == "all" || board_text(x).split('、').any(|s| s == bf))
+            .filter(|x| {
+                if nk.is_empty() { return true; }
+                let hay = format!("{} {} {}", jstr(x, "name"), jstr(x, "symbol"), jstr(x, "initials")).to_lowercase();
+                hay.contains(&nk)
+            })
+            .map(|x| jstr(&x, "symbol"))
+            .collect()
+    };
+    // W570：表头全选/全不选——仅针对当前视图可见行。
+    let on_select_all = move |checked: bool| {
+        let vis = visible_codes();
+        let mut cur = sel.get();
+        if checked {
+            for c in vis { if !cur.contains(&c) { cur.push(c); } }
+        } else {
+            cur.retain(|c| !vis.contains(c));
+        }
+        set_sel.set(cur);
+    };
+
     // W253：切换单只持仓（复用 /api/watchlist/hold）
     let on_toggle_hold = move |code: String, held: bool| {
         let r = reload.clone();
@@ -3121,7 +3150,17 @@ fn WatchlistTierView() -> impl IntoView {
                 <span class="muted">"支持名称部分匹配、代码、拼音首字母（如 gzmt→贵州茅台）"</span>
             </div>
             <div class="table-wrap"><table class="grid">
-                <tr><th>"选"</th><th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"子目录/板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th></tr>
+                <tr>
+                    <th title="全选/全不选当前视图可见的股票">
+                        <input type="checkbox"
+                            prop:checked=move || {
+                                let vis = visible_codes();
+                                !vis.is_empty() && vis.iter().all(|c| sel.get().contains(c))
+                            }
+                            on:change=move |ev| on_select_all(event_target_checked(&ev)) />
+                    </th>
+                    <th>"代码"</th><th>"名称"</th><th>"来源"</th><th>"子目录/板块"</th><th>"持仓"</th><th>"级别"</th><th>"分档"</th>
+                </tr>
                 {move || {
                     let f = filter.get();
                     let bf = board_filter.get();
@@ -3187,7 +3226,9 @@ fn WatchlistTierView() -> impl IntoView {
                     <option value="9">"默认9"</option>
                 </select>
                 <button class="danger" on:click=on_apply disabled=move || busy.get()>"应用级别到选中"</button>
-                <button class="danger" on:click=on_remove_batch disabled=move || busy.get()>"批量移除选中"</button>
+                <button class="danger" on:click=on_remove_batch disabled=move || busy.get()>
+                    {move || format!("删除选中股票（{}）", sel.get().len())}
+                </button>
             </div>
             <div class="cron-add board-edit">
                 <label>"修改子目录到选中 "</label>
@@ -3339,8 +3380,15 @@ fn StockFullView() -> impl IntoView {
             let sym = market_code(&code.get());
             if sym.trim().is_empty() { set_watch_msg.set("请先查询一只股票".into()); return; }
             let adding = !in_watch.get();
-            // W544：带上当前个股名称，避免 watchlist.json 落库空 name 导致列表不显示名称。
-            let nm = full.get().map(|p| jstr(&p, "name")).unwrap_or_default();
+            // W544：带上当前标的名称，避免 watchlist.json 落库空 name 导致列表不显示名称。
+            // W570：个股名在 full，指数/板块/ETF 名在 detail(market/detail) 或 analysis，逐级回退。
+            let mut nm = full.get().map(|p| jstr(&p, "name")).unwrap_or_default();
+            if nm.trim().is_empty() {
+                nm = detail.get().map(|d| jstr(&d, "name")).unwrap_or_default();
+            }
+            if nm.trim().is_empty() {
+                nm = analysis.get().map(|d| jstr(&d, "name")).unwrap_or_default();
+            }
             let body = if adding {
                 serde_json::json!({"code": sym, "name": nm, "source": "manual"})
             } else {
