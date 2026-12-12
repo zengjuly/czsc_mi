@@ -845,11 +845,18 @@ async fn scan_table_handler(
         if !keep { return None; }
         Some(payload.clone())
     }).enumerate().take(q.n).map(|(i, payload)| {
-        let board = payload.get("sector").and_then(|s| s.get("行业名称"))
+        // W564：扫描表「所属板块」统一通达信标准行业口径。
+        // 优先取 stock_primary_industry 的 tdx_classic_56 主行业（与板块强度表同源），
+        // 避免历史快照 sector.行业名称 残留同花顺口径（如 化学制药/零售/汽车零部件）。
+        let raw_board = payload.get("sector").and_then(|s| s.get("行业名称"))
             .and_then(|v| v.as_str()).unwrap_or("");
+        let sym = payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+        let board = if let Some((_sc, nm, src)) = native_industry::resolve(&st.sql, sym) {
+            if src == native_industry::SOURCE_TDX { nm } else { raw_board.to_string() }
+        } else { raw_board.to_string() };
         let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
         initials.push(pinyin::initials(name).to_lowercase());
-        Value::Array(scan_table::build_row(&payload, i + 1, board))
+        Value::Array(scan_table::build_row(&payload, i + 1, &board))
     }).collect();
     Ok(Json(json!({
         "ok": true, "job_id": q.job_id, "n": rows.len(),
@@ -1131,7 +1138,8 @@ async fn market_detail_handler(
         return Err(StatusCode::BAD_REQUEST);
     }
     if q.code.len() > 24 || q.name.len() > 64
-        || !q.code.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {
+        // W564：放行 tdx_ 前缀下划线（通达信标准行业 tdx_880xxx）
+        || !q.code.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
         return Err(StatusCode::BAD_REQUEST);
     }
     // sh.000300 → 000300.SH（原版 analyze_index 内部走 normalize_symbol，两种都识别，
@@ -1520,6 +1528,21 @@ async fn unified_search_handler(
                 || py.contains(&kw_up) {
                 hits.push(json!({"code": code, "name": name, "initials": py, "kind": "sector"}));
             }
+        }
+    }
+    // W564：合并通达信经典 56 行业（tdx_880xxx），修复「完整研判搜不到通达信板块」。
+    // 权威清单 tdx_classic_56 与板块强度表/日报/钻取同源；code 用 tdx_ 前缀，
+    // sector_kline_code()/sector_bars()/analyze_sector_native()/related_stocks() 全链路已支持。
+    // 注意：此处不需要 has_kline 过滤——清单本身即每日同步的 56 个行业指数。
+    for (name, code6, l1) in tdx_industries::list().iter() {
+        let py = pinyin::initials(name);
+        let tdx_code = tdx_industries::kline_code(code6);
+        if name.to_ascii_lowercase().contains(&kw_low)
+            || code6.contains(&kw_low)
+            || tdx_code.to_ascii_lowercase().contains(&kw_low)
+            || py.contains(&kw_up) {
+            hits.push(json!({"code": tdx_code, "name": name, "initials": py,
+                             "kind": "sector", "source": "tdx_classic_56", "parent": l1}));
         }
     }
     // 排序：精确匹配 > 前缀 > 包含；指数/板块优先展示（分类更明确）

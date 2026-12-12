@@ -142,10 +142,23 @@ fn write_sheet(ws: &mut Worksheet, header: &[&str], rows: &[Vec<Value>]) -> Resu
     Ok(())
 }
 
+/// W564：扫描行「所属板块」统一通达信标准行业口径。
+/// 优先取 stock_primary_industry 的 tdx_classic_56 主行业；非通达信源回退 payload 原行业名。
+fn tdx_board_of(sql: &SqlClient, p: &Value) -> String {
+    let raw = p.get("sector").and_then(|s| s.get("行业名称"))
+        .and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let sym = p.get("symbol").and_then(|v| v.as_str()).unwrap_or("");
+    if let Some((_sc, nm, src)) = crate::native_industry::resolve(sql, sym) {
+        if src == crate::native_industry::SOURCE_TDX { return nm; }
+    }
+    raw
+}
+
 /// 汇总报告 sheet：列名来自 scan_table::COLUMNS，数据来自 build_row（已对拍零差异）。
-fn summary_rows(rows: &[Value]) -> Vec<Vec<Value>> {
+fn summary_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
     rows.iter().enumerate().map(|(i, p)| {
-        crate::scan_table::build_row(p, i + 1, "")
+        let board = tdx_board_of(sql, p);
+        crate::scan_table::build_row(p, i + 1, &board)
     }).collect()
 }
 
@@ -309,7 +322,7 @@ fn qa_line(rows: &[Value]) -> String {
 }
 
 /// HTML 报告：结构与 Excel 四区块对应，简洁表格 + QA 行。
-fn write_html(path: &PathBuf, rows: &[Value], diag: &Value, qa: &str, title: &str) -> Result<(), String> {
+fn write_html(sql: &SqlClient, path: &PathBuf, rows: &[Value], diag: &Value, qa: &str, title: &str) -> Result<(), String> {
     let mut s = String::new();
     s.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">");
     s.push_str(&format!("<title>{}</title>", title));
@@ -325,7 +338,8 @@ fn write_html(path: &PathBuf, rows: &[Value], diag: &Value, qa: &str, title: &st
     for (n, _) in cols { s.push_str(&format!("<th>{}</th>", n)); }
     s.push_str("</tr></thead><tbody>");
     for (i, p) in rows.iter().enumerate() {
-        let row = crate::scan_table::build_row(p, i + 1, "");
+        let board = tdx_board_of(sql, p);
+        let row = crate::scan_table::build_row(p, i + 1, &board);
         s.push_str("<tr>");
         for v in row {
             let t = match &v {
@@ -377,7 +391,7 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
         let ws = wb.add_worksheet();
         ws.set_name("汇总报告").map_err(|e| format!("命名 sheet: {}", e))?;
         let names: Vec<&str> = crate::scan_table::COLUMNS.iter().map(|(n, _)| *n).collect();
-        write_sheet(ws, &names, &summary_rows(rows)).map_err(|e| format!("汇总报告: {}", e))?;
+        write_sheet(ws, &names, &summary_rows(sql, rows)).map_err(|e| format!("汇总报告: {}", e))?;
         if !qa.is_empty() {
             ws.write_string_with_format((rows.len() + 3) as u32, 0, qa.as_str(), &Format::new().set_bold())
                 .map_err(|e| format!("QA: {}", e))?;
@@ -409,7 +423,7 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
 
     let title = if job_id > 0 { format!("扫描报告 #{}（{}）", job_id, kind) }
                 else { format!("每日股票分析报告（{}）", kind) };
-    write_html(&html, rows, &diag, &qa, &title)?;
+    write_html(sql, &html, rows, &diag, &qa, &title)?;
 
     Ok(json!({
         "ok": true, "xlsx": xlsx.to_string_lossy(), "html": html.to_string_lossy(),
