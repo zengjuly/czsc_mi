@@ -112,6 +112,7 @@ jobs:
             cp release/install.sh "$ROOT/install.sh"
             cp release/deploy/systemd/mystery-rust.service "$ROOT/deploy/systemd/"
             cp release/deploy/nginx/czsc-mi.conf.template "$ROOT/deploy/nginx/"
+            cp release/deploy/cfg_meta.json "$ROOT/deploy/cfg_meta.json"
             echo "$VER" > "$ROOT/VERSION"
             echo "$ARCH" > "$ROOT/ARCH"
             chmod +x "$ROOT/install.sh"
@@ -142,6 +143,7 @@ jobs:
             - 新增统一编码层 CanonicalCode（股票/板块/指数/ETF），所有行情源 adapter 走归一转换
             - 消除 000001.SH(指数) vs 000001.SZ(股票) 等编码歧义类 bug
             - 多架构发布包：amd64 / arm64
+            - 安装脚本修复：runtime.env 去掉 export 前缀(systemd 兼容)、支持空格参数、卸载不误删独立服务、随包安装 cfg_meta.json
 
             ## 校验
             `SHA256SUMS` 内含各包 sha256。
