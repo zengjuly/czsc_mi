@@ -103,10 +103,27 @@ def _is_scan_equity(code: str) -> bool:
 
 
 def _filter_scan_universe(codes) -> tuple:
-    """W575：过滤自选池中的非个股标的，返回 (保留列表, 剔除列表)。"""
+    """W576：自选池标的归一化。
+
+    W575 曾在此剔除板块/指数以消除 n_fail；W576 改为「支持板块/指数完整分析」：
+    板块/指数走 market._fetch_sector_as_daily 回退 sector_kline，能像个股一样
+    被 analyze_one_stock 完整分析。这里只做一件事——把旧格式 ``tdx_880360``
+    归一成可识别的标准码 ``880360.SH``（否则 codes.normalize_symbol 抛 ValueError），
+    其余代码原样放行。返回 (归一化后列表, 无法识别列表)。
+    """
     kept, dropped = [], []
     for c in codes:
-        (kept if _is_scan_equity(c) else dropped).append(c)
+        s = str(c or "").strip()
+        low = s.lower()
+        if low.startswith("tdx_") or low.startswith("ths_"):
+            digits = s.split("_")[-1].split(".")[0]
+            if digits.isdigit() and len(digits) == 6:
+                # 通达信板块 88xxxx→SH；同花顺 88/89/399→按段推断交易所
+                exch = "SH" if (digits.startswith("88") or digits.startswith("99")
+                                or digits.startswith("000") or digits[0] in "56") else "SZ"
+                kept.append(f"{digits}.{exch}")
+                continue
+        kept.append(c)
     return kept, dropped
 
 
@@ -325,6 +342,28 @@ def _finalize_resume_job(db, job_id: int,
         conn.close()
 
 
+def _is_nodata_nonstock(code: str, exc: Exception) -> bool:
+    """W576：板块/指数无任何数据源K线时的「无数据跳过」判定（不计入失败）。
+
+    这些代码在 watchlist 里是板块/指数，但 sector_kline / DuckDB / 在线源都没有
+    数据（如 999999/275017/部分 881 概念板块）。它们不是个股扫描故障，不应计入
+    n_fail 拉高失败率；记为「无数据跳过」更准确。个股出现同样异常仍算失败。
+    """
+    msg = str(exc)
+    if "无日K数据" not in msg and "无法识别股票代码" not in msg:
+        return False
+    digits = str(code).split('.')[0].replace('tdx_', '').replace('ths_', '')
+    if not (digits.isdigit() and len(digits) == 6):
+        return False
+    # 个股段：沪深A股/北交所/ETF——这些无数据是真故障
+    stock3 = ("000","001","002","003","300","301","302","600","601","603",
+              "605","688","689","920","830","870","430")
+    fund3 = ("159","150","160","161","162","163","164","165","166","168")
+    fund2 = ("51","52","56","58")
+    is_stock = digits[:3] in stock3 or digits[:3] in fund3 or digits[:2] in fund2
+    return not is_stock
+
+
 def _scan_worker(codes_batch: List[str], cfg: Optional[Dict],
                  include_detail: bool, min_score: Optional[float]):
     """进程池 worker：独立 AnalysisService 分析一批股票（W15 进程级并行）。
@@ -362,6 +401,9 @@ def _scan_worker(codes_batch: List[str], cfg: Optional[Dict],
             else:
                 filtered += 1
         except Exception as e:
+            if _is_nodata_nonstock(code, e):
+                logger.info(f"[scan] W576 {code} 板块/指数无行情数据，跳过（不计失败）")
+                continue
             failed += 1
             logger.warning(f"[scan] {code} 分析失败跳过: {str(e)[:80]}")
     return out, failed, filtered
@@ -383,6 +425,9 @@ def _scan_thread_worker(code: str, svc: AnalysisService,
             return None, False
         return d, False
     except Exception as e:
+        if _is_nodata_nonstock(code, e):
+            logger.info(f"[scan] W576 {code} 板块/指数无行情数据，跳过（不计失败）")
+            return None, False
         logger.warning(f"[scan] {code} 分析失败跳过: {str(e)[:80]}")
         return None, True
 
@@ -713,12 +758,12 @@ def _scan_market_impl(limit: Optional[int] = None,
     svc = AnalysisService(cfg)
     if watchlist:
         codes = list(watchlist)
-        # W575：自选池可能混入板块/指数（880/881/tdx_*/999/399/275），它们无个股
-        # 日K会抛异常计入 n_fail。这里在扫描前过滤，只保留个股/ETF，令失败率归零。
-        codes, _w575_dropped = _filter_scan_universe(codes)
-        if _w575_dropped:
-            logger.info(f"[scan] W575 自选扫描剔除 {len(_w575_dropped)} 个非个股标的: "
-                        f"{_w575_dropped[:20]}")
+        # W576：自选池含板块/指数时，不再剔除，而是归一化旧格式(tdx_*→880360.SH)，
+        # 让它们走 market._fetch_sector_as_daily 回退 sector_kline，被完整分析。
+        codes, _w576_dropped = _filter_scan_universe(codes)
+        if _w576_dropped:
+            logger.info(f"[scan] W576 自选扫描无法识别跳过 {len(_w576_dropped)} 个: "
+                        f"{_w576_dropped[:20]}")
     elif universe is not None:
         # 显式传入空股票池：不落回全市场（避免误扫全 A 卡死）
         codes = list(universe)

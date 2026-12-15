@@ -77,6 +77,41 @@ fn snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
 /// `include_detail`：top10 对齐 include_detail=False；bg 对齐 True（完整明细）。
 /// W503：`full_daily` 控制日K根数——false=末300根（bg/top10 快路径），
 /// true=全量（个股实时分析，对齐 Python analyze_one_stock 读全量库的口径）。
+/// W576：板块/指数代码从 sector_kline 读日K，转成个股同构 Bar。
+/// 覆盖库内 tdx_880418 / ths_881105 / 裸 880418 三种格式；sector_kline 无
+/// turn/pctChg，填 0（与个股在线源缺数同口径，不影响评分/缠论主计算）。
+fn sector_bars(sql: &SqlClient, symbol: &str, full_daily: bool) -> Vec<mystery_core::analyze_payload::Bar> {
+    use mystery_core::analyze_payload::Bar;
+    let digits: String = symbol.trim().split('.').next().unwrap_or("")
+        .chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 6 { return vec![]; }
+    let tail = if full_daily { String::new() } else { " LIMIT 300".to_string() };
+    let sql_txt = format!(
+        "SELECT date, open, high, low, close, volume, amount FROM ( \
+         SELECT trade_date AS date, open, high, low, close, volume, amount \
+         FROM sector_kline WHERE sector_code IN ('tdx_{d}','ths_{d}','{d}') \
+         ORDER BY trade_date DESC{tail} ) ORDER BY date ASC",
+        d = digits, tail = tail);
+    let rs = match sql.exec_blocking(&sql_txt, vec![]) { Ok(v) => v, Err(_) => return vec![] };
+    let mut out: Vec<Bar> = Vec::with_capacity(rs.rows.len());
+    for r in &rs.rows {
+        let c = rs.f64_at(r, "close").unwrap_or(0.0);
+        if !c.is_finite() || c <= 0.0 { continue; }
+        out.push(Bar {
+            date: rs.str_at(r, "date").unwrap_or_default().chars().take(10).collect::<String>(),
+            open: rs.f64_at(r, "open").unwrap_or(0.0),
+            high: rs.f64_at(r, "high").unwrap_or(0.0),
+            low: rs.f64_at(r, "low").unwrap_or(0.0),
+            close: c,
+            volume: rs.f64_at(r, "volume").unwrap_or(0.0),
+            amount: rs.f64_at(r, "amount").unwrap_or(0.0),
+            turn: 0.0,
+            pct_chg: 0.0,
+        });
+    }
+    out
+}
+
 fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_daily: bool) -> Option<Value> {
     use mystery_core::analyze_payload::{assemble_payload, Bar, PayloadInput};
 
@@ -102,6 +137,11 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
         turn: bars_rs.f64_at(r, "turn").unwrap_or(0.0),
         pct_chg: bars_rs.f64_at(r, "pctChg").unwrap_or(0.0),
     }).collect();
+    // W576：个股K线为空时，板块/指数回退 sector_kline，使自选扫描里的板块/指数
+    // 能走完整分析（进评分/Top8/Excel），而不是计入 failed。
+    let bars: Vec<Bar> = if bars.is_empty() {
+        sector_bars(sql, symbol, full_daily)
+    } else { bars };
     if bars.is_empty() { return None; }
 
     // 上证指数日K（大盘腿）。
@@ -212,6 +252,19 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
         }
         None => (String::new(), symbol.to_string()),
     };
+    // W576：板块/指数在 stock_industry_info 无个股名 → 从 sector_kline.sector_name 兜底，
+    // 使详情/报告显示中文名（如 880418.SH→传媒娱乐）而非裸代码。
+    let name = if name == symbol {
+        let digits: String = symbol.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 6 {
+            let q = format!(
+                "SELECT sector_name FROM sector_kline WHERE sector_code IN ('tdx_{d}','ths_{d}','{d}') \
+                 AND sector_name IS NOT NULL AND sector_name!='' LIMIT 1", d = digits);
+            sql.exec_blocking(&q, vec![]).ok()
+                .and_then(|rs| rs.rows.first().and_then(|r| rs.str_at(r, "sector_name")))
+                .unwrap_or(name)
+        } else { name }
+    } else { name };
 
     // W504：full_daily=true（个股实时兜底）行业源对齐 Python build_market_context →
     // sector.get_industry（is_primary=1 一级行业 + 行业趋势分/趋势）。stock_industry_info

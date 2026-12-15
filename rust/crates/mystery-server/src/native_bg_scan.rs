@@ -93,9 +93,22 @@ fn bg_log_finish(sql: &SqlClient, task_id: &str, status: &str, job_id: Option<i6
 fn persist_scan_ex(sql: &SqlClient, kind: &str, codes_n: usize, rows: &[Value],
                    limit_n: Option<i64>) -> Result<i64, String> {
     let now = local_iso_now();
-    let trade_date = rows.first()
-        .and_then(|r| r.get("trade_date").and_then(|v| v.as_str()))
-        .unwrap_or("").to_string();
+    // W576：job 的 trade_date 必须是真实交易日，不能用 rows[0].trade_date——
+    // 那是 payload 缓存里的个股行情日期，可能停留在旧交易日（job52~59 被写成
+    // 2026-12-04 的根因）。取当日已同步的板块/个股K线最大日期作为交易日；
+    // 取不到再回退 payload 日期（零回归）。
+    let trade_date = sql.exec_blocking(
+        "SELECT MAX(d) AS d FROM ( \
+         SELECT MAX(trade_date) AS d FROM sector_kline \
+         UNION ALL SELECT MAX(date) AS d FROM stock_kline_data WHERE period='daily')",
+        vec![],
+    ).ok()
+        .and_then(|rs| rs.rows.first().and_then(|r| rs.str_at(r, "d")))
+        .filter(|s| !s.is_empty())
+        .or_else(|| rows.first()
+            .and_then(|r| r.get("trade_date").and_then(|v| v.as_str()))
+            .map(|s| s.to_string()))
+        .unwrap_or_default();
     let rs = sql.exec_blocking(
         "INSERT INTO scan_jobs (trade_date, started_at, finished_at, n_ok, n_fail, \
          scan_type, scope, universe_n, limit_n) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -144,6 +157,22 @@ fn persist_scan_ex(sql: &SqlClient, kind: &str, codes_n: usize, rows: &[Value],
 }
 
 /// 只读构建扫描 rows（不落库、不写台账）——供对拍/诊断调用。
+/// W576：板块/指数无任何K线源时的「跳过」判定（不计入 failed）。
+/// 自选池混入的板块/指数若 sector_kline / stock_kline_data 都没有数据
+/// （如 999999/275017/部分概念板块），不是个股扫描故障，不应拉高失败率。
+fn is_nodata_nonstock(symbol: &str) -> bool {
+    let digits: String = symbol.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() != 6 { return false; }
+    let stock3 = ["000","001","002","003","300","301","302","600","601","603",
+                  "605","688","689","920","830","870","430"];
+    let fund3 = ["159","150","160","161","162","163","164","165","166","168"];
+    let fund2 = ["51","52","56","58"];
+    let p3 = &digits[..3];
+    let p2 = &digits[..2];
+    let is_stock = stock3.contains(&p3) || fund3.contains(&p3) || fund2.contains(&p2);
+    !is_stock
+}
+
 /// 返回 (按 score 降序的 rows, failed 数)。
 pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
     -> Result<(Vec<Value>, usize), String>
@@ -164,7 +193,14 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
                 attach_strategies(sql, &mut p);
                 rows.push(p);
             }
-            _ => { failed += 1; }
+            _ => {
+                // W576：无数据板块/指数记为跳过，不计失败（个股仍计失败）
+                if is_nodata_nonstock(symbol) {
+                    eprintln!("[scan] W576 {} 板块/指数无行情数据，跳过（不计失败）", symbol);
+                } else {
+                    failed += 1;
+                }
+            }
         }
     }
     rows.sort_by(|a, b| {
@@ -233,7 +269,13 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
                 attach_strategies(sql, &mut p);
                 rows.push(p);
             }
-            _ => { failed += 1; }
+            _ => {
+                if is_nodata_nonstock(symbol) {
+                    eprintln!("[scan] W576 {} 板块/指数无行情数据，跳过（不计失败）", symbol);
+                } else {
+                    failed += 1;
+                }
+            }
         }
         let done = i + 1;
         let since = last_tick.elapsed().as_secs();

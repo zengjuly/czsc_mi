@@ -22,6 +22,7 @@ from .tdx_api import TdxApiClient
 from .tdx_local import TdxLocalClient
 from .ths import ThsClient
 from ..store.db import MysteryDB, to_cn_columns
+from ..store._repos._base import unwrap_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,44 @@ class MarketDataClient:
         return _df_to_series(df, daily.symbol, freq, self.adjust,
                              f"{daily.source}:resample")
 
+    def _fetch_sector_as_daily(self, internal: str, start: Optional[str],
+                               end: Optional[str]) -> Optional[pd.DataFrame]:
+        """W576：把板块/指数代码从 sector_kline 读成个股同构的日K(中文列)。
+
+        仅对“本地个股源皆空”的代码调用，普通个股在 sector_kline 查不到 → 立即
+        返回 None（一次 SQLite 索引查询，开销可忽略）。兼容库内多种板块码格式：
+        tdx_880418 / ths_881105 / ths_884252 / 裸 880418。命中后统一 rename 成
+        `_df_to_series` 期望的中文列（日期/开盘价/收盘价…），并按需 start/end 截断。
+        """
+        digits = internal.split('.')[0]
+        try:
+            conn = self.db._connect()
+            try:
+                # 一次查全候选码（tdx_880418 / ths_881105 / 裸 880418），按日期升序
+                candidates = (f"tdx_{digits}", f"ths_{digits}", digits)
+                ph = ",".join("?" for _ in candidates)
+                sql = (f"SELECT trade_date, open, high, low, close, volume, amount "
+                       f"FROM sector_kline WHERE sector_code IN ({ph}) ")
+                params = list(candidates)
+                if start:
+                    sql += "AND trade_date >= ? "
+                    params.append(str(start)[:10])
+                if end:
+                    sql += "AND trade_date <= ? "
+                    params.append(str(end)[:10])
+                sql += "ORDER BY trade_date ASC"
+                df = pd.read_sql_query(sql, unwrap_sqlite(conn), params=params)
+            finally:
+                conn.close()
+        except Exception:
+            return None
+        if df is None or df.empty:
+            return None
+        return df.rename(columns={
+            'trade_date': '日期', 'open': '开盘价', 'high': '最高价',
+            'low': '最低价', 'close': '收盘价', 'volume': '成交量',
+            'amount': '成交额'})
+
     def _fetch_daily(self, internal: str, start: Optional[str],
                      end: Optional[str]):
         """日K多源退避（返回 (df, source)）。
@@ -263,8 +302,19 @@ class MarketDataClient:
             duckdb_df = self._fetch_from_duckdb(internal, start, end, cache_to_sqlite=True)
             if duckdb_df is not None and not duckdb_df.empty:
                 return to_cn_columns(duckdb_df), 'db'
-        
-        # DuckDB 也没有 → 走在线（ths_official / tdx_api / tdx_local）
+
+        # W576：板块/指数回退——个股池里可能混入板块(880/881/884/885/tdx_*)、
+        # 指数(399/000/999)代码，它们不在 stock_kline_data/DuckDB，而在
+        # sector_kline（或宽基指数表）。这里在所有本地个股源皆空时回退查
+        # sector_kline，命中即返回中文列 df，使 analyze_one_stock 无需改动
+        # 即可对板块/指数做完整分析（进评分/Top8/Excel）。查不到返回 None，
+        # 继续走原有在线降级链——对普通个股仅多一次极廉价的 SQLite 索引查询。
+        sector_df = self._fetch_sector_as_daily(internal, start, end)
+        if sector_df is not None and not sector_df.empty:
+            self.fetch_stats['db'] += 1
+            return sector_df, 'sector_kline'
+
+        # 板块/指数也没有 → 走在线（ths_official / tdx_api / tdx_local）
         # 在线命中后回写 SQLite 缓存：下次直接命中本地，不再重复在线拉取
         try:
             raw = self.ths.get_daily(internal, start, end)

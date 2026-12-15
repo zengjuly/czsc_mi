@@ -507,6 +507,23 @@ def _refresh_macid_if_stale(repo, symbol: str, freq: str, st: Dict[str, Any]) ->
         return st
 
 
+def _sector_name_of(db, internal: str) -> str:
+    """W576：板块/指数代码从 sector_kline 查中文名（个股名兜底，查不到返回空）。"""
+    digits = str(internal).split('.')[0]
+    try:
+        conn = db._connect()
+        try:
+            row = conn.execute(
+                "SELECT sector_name FROM sector_kline WHERE sector_code IN (?,?,?) "
+                "AND sector_name IS NOT NULL AND sector_name!='' LIMIT 1",
+                (f"tdx_{digits}", f"ths_{digits}", digits)).fetchone()
+            return str(row[0]) if row else ''
+        finally:
+            conn.close()
+    except Exception:
+        return ''
+
+
 def _result_from_payload(data: dict) -> AnalysisResult:
     """analysis_cache payload（AnalysisResult.to_dict 形态）→ AnalysisResult。
 
@@ -828,6 +845,10 @@ class AnalysisService:
                                                   pattern_weight=pattern_weight_enabled())
         last = daily.bars[-1]
         name = self.market.db.get_stock_name(internal) or ''
+        # W576：板块/指数无个股名称表记录 → 从 sector_kline.sector_name 兜底，
+        # 使自选扫描里的板块/指数在报告/Top8 显示中文名而非空白。
+        if not name:
+            name = _sector_name_of(self.market.db, internal)
         turnover_20 = _avg_turnover_20(daily)
         high_120 = _high_120(daily)
         czsc_ver = ''
