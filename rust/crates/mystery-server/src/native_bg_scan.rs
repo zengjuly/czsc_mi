@@ -54,6 +54,38 @@ fn full_snapshot(sql: &SqlClient, symbol: &str) -> Option<Value> {
     serde_json::from_str::<Value>(&raw).ok()
 }
 
+/// W577：判断扫描快照是否陈旧——快照 trade_date 落后于该标的最新K线日期时为陈旧。
+/// 与个股详情 analyze-live 的 W571 陈旧检测口径一致：陈旧快照不得复用，强制 live 现算，
+/// 否则 job60 里大量股票快照停在 12-04/12-11，而 K 线已到 12-15，扫描表/详情日期不更新。
+/// - 个股：库内码查 stock_kline_data 日K最新日期；
+/// - 板块/指数：个股K线为空时查 sector_kline（tdx_/ths_/裸码）最新交易日；
+/// - 无任何K线数据：返回 false（不判定陈旧，保持原快照复用行为，避免误伤无数据源标的）。
+fn snapshot_is_stale(sql: &SqlClient, symbol: &str, payload: &Value) -> bool {
+    let snap = payload.get("trade_date").and_then(|v| v.as_str()).unwrap_or("");
+    if snap.is_empty() { return true; }
+    // 个股日K最新日期
+    let dbc = crate::data::db_code_of(symbol);
+    let mut latest = sql.exec_blocking(
+        "SELECT MAX(date) AS d FROM stock_kline_data WHERE code=? AND period='daily'",
+        vec![json!(dbc)],
+    ).ok()
+        .and_then(|rs| rs.rows.first().and_then(|r| rs.str_at(r, "d")).map(|x| x.to_string()))
+        .unwrap_or_default();
+    // 板块/指数回退 sector_kline
+    if latest.is_empty() {
+        let digits: String = symbol.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 6 {
+            let q = format!(
+                "SELECT MAX(trade_date) AS d FROM sector_kline                  WHERE sector_code IN ('tdx_{d}','ths_{d}','{d}')", d = digits);
+            latest = sql.exec_blocking(&q, vec![]).ok()
+                .and_then(|rs| rs.rows.first().and_then(|r| rs.str_at(r, "d")).map(|x| x.to_string()))
+                .unwrap_or_default();
+        }
+    }
+    if latest.is_empty() { return false; }
+    snap < latest.as_str()
+}
+
 /// 实时兜底：21 字段 payload + classify 补 20 字段（对齐 Python d.update(classify(d))）。
 fn live_full_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
     let mut d = crate::native_scan::live_payload_for_analyze(sql, symbol, true)?;
@@ -185,7 +217,9 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
     let mut rows = Vec::with_capacity(codes.len());
     let mut failed = 0usize;
     for symbol in &codes {
+        // W577：快照日期落后于最新K线时不得复用，强制 live 现算，避免日期停在 12-04/12-11。
         let payload = full_snapshot(sql, symbol)
+            .filter(|p| !snapshot_is_stale(sql, symbol, p))
             .or_else(|| live_full_payload(sql, symbol));
         match payload {
             Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
@@ -261,7 +295,9 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
     let mut last_tick = std::time::Instant::now();
     let mut last_done: i64 = -1;
     for (i, symbol) in codes.iter().enumerate() {
+        // W577：快照日期落后于最新K线时不得复用，强制 live 现算，避免日期停在 12-04/12-11。
         let payload = full_snapshot(sql, symbol)
+            .filter(|p| !snapshot_is_stale(sql, symbol, p))
             .or_else(|| live_full_payload(sql, symbol));
         match payload {
             Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
