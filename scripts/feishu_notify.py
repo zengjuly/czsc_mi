@@ -166,9 +166,14 @@ def _build_ok_message() -> str:
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from mystery.services.scan_notify import (
-            detail_url, find_latest_daily_excel, report_url)
+            detail_url, find_job_excel, find_latest_daily_excel, report_url)
         lines.append(f"🔗 报告详情: {detail_url(int(job_id))}")
-        daily = find_latest_daily_excel(report_dir=_report_dir())
+        # W575：Excel 优先取「本次 job 的扫描报告」(扫描报告_jobN_*.xlsx)，
+        # 找不到再回退最新日报。旧实现只找 find_latest_daily_excel（每日股票分析报告_*），
+        # 该文件停在 12-04，导致日报附件一直是旧报告。
+        daily = find_job_excel(int(job_id), report_dir=_report_dir())
+        if not daily:
+            daily = find_latest_daily_excel(report_dir=_report_dir())
         link = report_url(daily)
         if link:
             lines.append(f"📥 Excel 报告下载: {link}")

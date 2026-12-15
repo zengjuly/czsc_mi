@@ -67,6 +67,49 @@ _SCAN_META_COLS = ("scope", "universe_n", "limit_n", "duration_sec",
                    "wave3_enabled", "wave3_mode")
 
 
+def _is_scan_equity(code: str) -> bool:
+    """W575：判定一个代码是否为「个股/ETF/基金」扫描标的（用于自选池过滤）。
+
+    背景：自选列表可能混入通达信/同花顺板块（880/881/882...SH）、指数
+    （999999.SH、399xxx.SZ、275xxx.SZ）以及旧格式 ``tdx_88xxxx``。这些标的
+    没有个股日K，喂给 ``analyze_one_stock`` 会抛异常计入 n_fail（job57 的 22
+    只失败即此类），属于误配置而非数据故障。
+
+    这里用「沪深北个股 + 场内基金/ETF 的前缀白名单」正向判定，只放行确认为
+    权益/基金的代码；不认识的一律视为非个股并跳过。前缀口径：
+      沪市 600/601/603/605/688/689、深市 000/001/002/003/300/301/302、
+      北交所 920/830/870/430、ETF/LOF 159/150/160/161/162/163/164/165/166/168/51/52/56/58。
+    保留 ``is_index`` 由 index_analysis 单独并入的逻辑（本函数不碰全市场扫描）。
+    """
+    s = str(code or "").strip()
+    if not s:
+        return False
+    # 旧格式 tdx_/ths_ 前缀一律非个股
+    low = s.lower()
+    if low.startswith(("tdx_", "ths_")):
+        return False
+    digits = s.split(".")[0]
+    if not digits.isdigit() or len(digits) != 6:
+        return False
+    # 板块：通达信 88xxxx、同花顺 88xxxx；指数：999/399/275 等
+    # 通过正向白名单排除，无需逐一列举黑名单。
+    p3 = digits[:3]
+    p2 = digits[:2]
+    stock3 = ("000", "001", "002", "003", "300", "301", "302", "605", "605",
+              "600", "601", "603", "688", "689", "920", "830", "870", "430")
+    fund3 = ("159", "150", "160", "161", "162", "163", "164", "165", "166", "168")
+    fund2 = ("51", "52", "56", "58")
+    return p3 in stock3 or p3 in fund3 or p2 in fund2
+
+
+def _filter_scan_universe(codes) -> tuple:
+    """W575：过滤自选池中的非个股标的，返回 (保留列表, 剔除列表)。"""
+    kept, dropped = [], []
+    for c in codes:
+        (kept if _is_scan_equity(c) else dropped).append(c)
+    return kept, dropped
+
+
 def _infer_scan_scope(watchlist, universe, limit, scan_type: str) -> str:
     """W79：判定本次扫描范围（避免自选扫描被误当成全市场）。"""
     if scan_type == "board":
@@ -670,6 +713,12 @@ def _scan_market_impl(limit: Optional[int] = None,
     svc = AnalysisService(cfg)
     if watchlist:
         codes = list(watchlist)
+        # W575：自选池可能混入板块/指数（880/881/tdx_*/999/399/275），它们无个股
+        # 日K会抛异常计入 n_fail。这里在扫描前过滤，只保留个股/ETF，令失败率归零。
+        codes, _w575_dropped = _filter_scan_universe(codes)
+        if _w575_dropped:
+            logger.info(f"[scan] W575 自选扫描剔除 {len(_w575_dropped)} 个非个股标的: "
+                        f"{_w575_dropped[:20]}")
     elif universe is not None:
         # 显式传入空股票池：不落回全市场（避免误扫全 A 卡死）
         codes = list(universe)
@@ -988,8 +1037,22 @@ def _persist_or_return(results: List[Dict[str, Any]], failed: int,
 
     if not no_persist and results:
         try:
-            trade_date = max((str(r.get('trade_date', '')) for r in results),
-                             default='')
+            # W575：scan_jobs.trade_date 必须写「当日真实交易日」，不能用结果里
+            # 的 r['trade_date']——那是 payload 缓存里的个股行情日期，可能停留在
+            # 旧交易日（job52~57 被写成 2026-12-04 的根因），导致日报标题显示旧日期。
+            # 回放（replay/带 as_of）仍以 as_of 为准，零回归。
+            _as_of = getattr(svc.market, "as_of", "") or ""
+            if _as_of:
+                trade_date = _as_of
+            else:
+                try:
+                    from ..adapters.calendar import get_latest_trade_date
+                    trade_date = get_latest_trade_date() or ""
+                except Exception:
+                    trade_date = ""
+                if not trade_date:
+                    trade_date = max((str(r.get('trade_date', '')) for r in results),
+                                     default='')
             job_id = _write_scan_batch(svc.market.db, results, failed,
                                        trade_date, scan_type=scan_type, meta=meta)
             if job_holder is not None:
