@@ -44,6 +44,9 @@ SUMMARY_COLS = [
     ("star_div_yield", "★股息率%"),
     ("macd_30", "MACD30"),
     ("macd_60", "MACD60"),
+    # W574：与 Web 个股详情拉齐——30/60 分钟 MA5/MA10 金叉死叉状态
+    ("ma_30", "MA金叉30"),
+    ("ma_60", "MA金叉60"),
     ("main_wave", "主升浪状态"),
     ("checklist_n", "主升浪满足"),
     ("platform", "平台状态"),
@@ -114,6 +117,7 @@ _SECTION_PREFIX = {
     "财务": "财务.",
     "缠论结构": "缠论.",
     "MACD状态": "MACD.",
+    "MA5/10状态": "MA.",  # W574
     "250日线战法": "250战法.",  # W178
 }
 
@@ -138,6 +142,17 @@ def _macd_state_text(d: Dict[str, Any], freq: str) -> str:
     不取数、不重算；历史结果无 macd 字段显示 '—'。
     """
     m = (d.get("macd") or {}).get(freq) or {}
+    st = m.get("state")
+    return str(st) if st else "—"
+
+
+def _ma_state_text(d: Dict[str, Any], freq: str) -> str:
+    """W574：某周期分钟 MA5/MA10 金叉死叉状态（金叉/死叉/粘合/—），只读 payload 顶层 ma_cross。
+
+    口径恒定（MA5/MA10 现算），与盘中 cron 的 mode 配置无关；历史结果无 ma_cross
+    字段显示 '—'。与 Web 个股详情「MA5/MA10 金叉死叉」区块同口径。
+    """
+    m = (d.get("ma_cross") or {}).get(freq) or {}
     st = m.get("state")
     return str(st) if st else "—"
 
@@ -178,6 +193,9 @@ def _flat(d: Dict[str, Any]) -> Dict[str, Any]:
                            if fin.get("dividend_yield") is not None else "-"),
         "macd_30": _macd_state_text(d, "30m"),
         "macd_60": _macd_state_text(d, "60m"),
+        # W574：30/60 分钟 MA5/MA10 金叉死叉状态（只读 ma_cross，与 Web 同口径）
+        "ma_30": _ma_state_text(d, "30m"),
+        "ma_60": _ma_state_text(d, "60m"),
         "main_wave": main_wave.get("主升浪状态", "-"),
         "checklist_n": f"{cl.get('满足数量', 0)}/8" if cl else "-",
         "platform": plat.get("平台状态", "-"),
@@ -395,6 +413,24 @@ def _detail_flat(d: Dict[str, Any]) -> Dict[str, Any]:
             (f"{_label}柱", (_ms.get("hist")
                              if _ms.get("hist") is not None else "—")),
             (f"{_label}时间", _ms.get("ts") or "—"),
+        ])
+
+    # W574：30/60 分钟 MA5/MA10 金叉死叉明细（口径恒定，与 Web 个股详情同口径）。
+    # ma_cross 是展示字段（现算、不进缓存键、不进评分）；历史结果无字段显示 '—'。
+    _mac = d.get("ma_cross") or {}
+    for _freq, _label in (("30m", "30m"), ("60m", "60m")):
+        _mst = _mac.get(_freq) or {}
+        _fast = _mst.get("fast") if _mst.get("fast") is not None else 5
+        _slow = _mst.get("slow") if _mst.get("slow") is not None else 10
+        sec_rows("MA5/10状态", [
+            (f"{_label}状态", _mst.get("state") or "—"),
+            (f"{_label}MA{_fast}", (_mst.get("dif")
+                                    if _mst.get("dif") is not None else "—")),
+            (f"{_label}MA{_slow}", (_mst.get("dea")
+                                    if _mst.get("dea") is not None else "—")),
+            (f"{_label}差", (_mst.get("hist")
+                             if _mst.get("hist") is not None else "—")),
+            (f"{_label}时间", _mst.get("ts") or "—"),
         ])
 
     # W178：250 日线主升浪战法详情（六要素 + 阶段 + 止损；缺字段显示 —）

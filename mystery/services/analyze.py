@@ -434,6 +434,49 @@ def _minute_macd_of(symbol: str) -> Dict[str, Any]:
         return {}
 
 
+def _minute_ma_of(symbol: str) -> Dict[str, Any]:
+    """W574：个股详情展示用——从已缓存 30/60min K 线现算 MA5/MA10 金叉死叉状态。
+
+    与 MACD 状态（读 macd_state 表）互补：MACD 口径取决于盘中 cron 的
+    ``MYSTERY_MIN30_CROSS_MODE`` 配置（可能是 macd 也可能是 ma），而本字段固定按
+    MA5/MA10 现算，口径恒定、与配置无关，供 Web 详情与 Excel 并列展示「MA5/MA10
+    金叉死叉」。不触发任何分钟数据拉取（读本地独立表，已有分钟K线才有值）。
+
+    输出结构与 ``_minute_macd_of`` 对齐：``{freq: {state, dif(=MA5), dea(=MA10),
+    hist, ts}}``，另有 ``fast``/``slow`` 标明周期。数据不足或无分钟K线时该 freq
+    缺省（前端/Excel 显示「—」）。开关 MYSTERY_STOCK_MACD=0 时整体关闭。
+    """
+    import os as _os
+    if str(_os.environ.get("MYSTERY_STOCK_MACD", "1")).strip() not in ("1", "true", "True"):
+        return {}
+    try:
+        from ..core.macd import ma_cross as _ma_cross
+        from .minute_macd import _drop_unclosed_bar, _MIN_BARS
+        # 周期取 minute 组配置（默认 5/10），与 W573 Web 配置口径一致；
+        # 死区用 W573 的 deadzone_rel，保证「粘合」显示与盘中判断同步。
+        from .runtime_settings import minute_cross_options
+        _mopt = minute_cross_options()
+        fast, slow, dz = int(_mopt["fast"]), int(_mopt["slow"]), float(_mopt["deadzone_rel"])
+        repo = _shared_min30_repo()
+        out: Dict[str, Any] = {}
+        for freq in ("30m", "60m"):
+            bars = _drop_unclosed_bar(repo.load_bars(symbol, freq))
+            if len(bars) < _MIN_BARS:
+                continue
+            closes = [b["close"] for b in bars if b.get("close") is not None]
+            r = _ma_cross(closes, fast=fast, slow=slow, deadzone_rel=dz)
+            out[freq] = {
+                "state": r.get("state"), "raw_state": r.get("raw_state"),
+                "dif": r.get("dif"), "dea": r.get("dea"), "hist": r.get("hist"),
+                "cross": r.get("cross"), "ts": (bars[-1].get("dt") or "")[:16],
+                "fast": fast, "slow": slow,
+            }
+        return out
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[minute_ma] 现算跳过({symbol}): {str(exc)[:80]}")
+        return {}
+
+
 def _refresh_macid_if_stale(repo, symbol: str, freq: str, st: Dict[str, Any]) -> Dict[str, Any]:
     """W249：缓存 macd_state 落后于最新 K 线时用真实方向重算（展示层自愈）。
 
@@ -499,6 +542,7 @@ def _result_from_payload(data: dict) -> AnalysisResult:
         data_source=data.get('data_source', ''),
         candlestick=data.get('candlestick') or {},
         macd=data.get('macd') or {},
+        ma_cross=data.get('ma_cross') or {},  # W574：30/60min MA5/MA10 金叉死叉（现算展示）
         above_5w=data.get('above_5w'),
     )
 
@@ -740,6 +784,8 @@ class AnalysisService:
                     res.data_source = daily.source
                     # W103：分钟MACD状态存独立表，缓存命中也实时填充（不影响缓存键）
                     res.macd = _minute_macd_of(daily.symbol)
+                    # W574：30/60min MA5/MA10 金叉死叉现算展示，缓存命中也实时填充
+                    res.ma_cross = _minute_ma_of(daily.symbol)
                     # W139：旧缓存 payload 无 above_5w，按当前日K重采样补齐
                     if res.above_5w is None:
                         res.above_5w = _above_5w_of(
@@ -811,6 +857,8 @@ class AnalysisService:
             candlestick=_candlestick_result(daily, weekly),
             # W103：30/60分钟MACD状态（仅展示，读独立状态表，不触发拉取）
             macd=_minute_macd_of(internal),
+            # W574：30/60分钟 MA5/MA10 金叉死叉（现算展示，读独立K线表，不触发拉取）
+            ma_cross=_minute_ma_of(internal),
             # W139：是否站上5周均线（复用已算好的 weekly，零额外取数）
             above_5w=_above_5w_of(weekly),
         )

@@ -189,6 +189,7 @@ class AnalysisResult:
     data_source: str = ""       # W33：日K来源 db/ths_official/tdx_api/tdx_local
     candlestick: Dict[str, Any] = field(default_factory=dict)  # W82：典型K线组合形态（日/周独立，仅展示）
     macd: Dict[str, Any] = field(default_factory=dict)  # W103：30/60分钟MACD状态（仅展示，不进评分；开关控制）
+    ma_cross: Dict[str, Any] = field(default_factory=dict)  # W574：30/60分钟MA5/MA10金叉死叉（现算展示，不进评分；口径恒定）
     above_5w: Optional[bool] = None  # W139：是否站上5周均线(MA5周)，仅展示不进评分
 
     def to_dict(self) -> Dict[str, Any]:

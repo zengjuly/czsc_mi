@@ -244,12 +244,99 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
     Some(assemble_payload(&input))
 }
 
+/// W574：从已缓存 30/60min K 线现算 MA5/MA10 金叉死叉状态（展示字段，对齐 Python
+/// `analyze.py::_minute_ma_of`）。口径恒定 MA5/MA10（周期/死区取 minute 组配置，
+/// 默认 5/10/0.002），与盘中 cron 的 mode 无关。读本地独立表，不触发任何分钟数据
+/// 拉取。输出 `{freq:{state,dif(=MA快),dea(=MA慢),hist,cross,ts,fast,slow}}`；
+/// 无分钟K线或数据不足返回空对象（前端显示「—」）。
+fn ma_cross_of(sql: &SqlClient, symbol: &str) -> Value {
+    // 周期/死区：与 runtime_settings.minute_cross_options 同默认；Rust 侧不读
+    // override 文件（快照/live 展示取生产默认口径，配置生效以 Python 快照为准）。
+    let fast = 5usize;
+    let slow = 10usize;
+    let deadzone_rel = 0.002f64;
+    // 未收盘 bar 剔除阈值：本地当前时间 '%Y-%m-%d %H:%M'（对齐 Python
+    // _drop_unclosed_bar：dt 是该 bar 时段结束时刻，> now 的还没走完）。
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+    let min_bars = 40usize;
+    let mut out = serde_json::Map::new();
+    for freq in ["30m", "60m"] {
+        let rs = match sql.exec_blocking(
+            "SELECT dt, close FROM stock_kline_min30 WHERE code=? AND period=? \
+             AND dt<=? ORDER BY dt",
+            vec![json!(symbol), json!(freq), json!(now)],
+        ) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        let closes: Vec<f64> = rs.rows.iter()
+            .filter_map(|row| rs.f64_at(row, "close"))
+            .collect();
+        if closes.len() < min_bars {
+            continue;
+        }
+        // MA 序列：第 i 项窗口不足时用已有均值（对齐 Python core.macd.ma）。
+        let sma = |period: usize| -> Vec<f64> {
+            let mut acc = 0.0f64;
+            let mut res = Vec::with_capacity(closes.len());
+            for (i, &v) in closes.iter().enumerate() {
+                acc += v;
+                if i >= period { acc -= closes[i - period]; }
+                let len = period.min(i + 1);
+                res.push(acc / len as f64);
+            }
+            res
+        };
+        let fl = sma(fast);
+        let sl = sma(slow);
+        let f = fl[fl.len() - 1];
+        let s = sl[sl.len() - 1];
+        let pf = fl[fl.len() - 2];
+        let ps = sl[sl.len() - 2];
+        let zone = |f: f64, s: f64| -> bool {
+            (deadzone_rel * s.abs()) > 0.0 && (f - s).abs() < deadzone_rel * s.abs()
+        };
+        let in_zone = zone(f, s);
+        let (raw_state, state) = if f > s {
+            ("金叉", if in_zone { "粘合" } else { "金叉" })
+        } else if f < s {
+            ("死叉", if in_zone { "粘合" } else { "死叉" })
+        } else {
+            ("粘合", "粘合")
+        };
+        let cross = if !in_zone && !zone(pf, ps) {
+            if pf <= ps && f > s { "golden" }
+            else if pf >= ps && f < s { "death" }
+            else { "" }
+        } else { "" };
+        let ts = rs.rows.last()
+            .and_then(|row| rs.str_at(row, "dt"))
+            .unwrap_or_default();
+        let obj = json!({
+            "state": state, "raw_state": raw_state, "cross": cross,
+            "dif": (f * 10000.0).round() / 10000.0,
+            "dea": (s * 10000.0).round() / 10000.0,
+            "hist": ((f - s) * 10000.0).round() / 10000.0,
+            "ts": ts.chars().take(16).collect::<String>(),
+            "fast": fast, "slow": slow,
+        });
+        out.insert(freq.to_string(), obj);
+    }
+    Value::Object(out)
+}
+
 /// W503：个股分析实时现算（对齐 analyze_live_panel.py 的 cmd_analyze 口径）。
 /// `live_payload_ex(full_daily=true)` 用 W489 已对拍的 `assemble_payload` 产出 8 区 payload，
 /// 读全量日K（对齐 Python analyze_one_stock），这里补上 Python 桥接脚本挂的
 /// accumulation 与 W254 一级行业兜底，使原生现算与脚本现算/扫描快照三条路径完全同构。
 pub fn live_payload_for_analyze(sql: &SqlClient, symbol: &str, include_detail: bool) -> Option<Value> {
     let mut payload = live_payload_ex(sql, symbol, include_detail, true)?;
+    // W574：个股详情补 MA5/MA10 金叉死叉现算字段（快照路径由 Python analyze 挂载；
+    // 此处覆盖 live 兜底路径，使两条路径前端展示一致）。失败降级为空、不阻断主 payload。
+    let ma = ma_cross_of(sql, symbol);
+    if ma.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+        payload["ma_cross"] = ma;
+    }
     // W504：顶层 turnover_20 round 4，对齐 Python `_avg_turnover_20` 的 `round(x, 4)`。
     // 必须在 accum::enrich 之前——accum 区 turnover_20 直接读顶层值（native_accum:52），
     // 顶层先 round 则两处同时对齐。仅 analyze 路径生效，bg/top10/快照零变化。

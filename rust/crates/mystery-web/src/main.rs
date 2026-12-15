@@ -104,6 +104,8 @@ enum Tab {
     StockDetail,
     // W221：扫描任务详情独立页（对齐原版 ?scan_job=ID 新标签详情）
     ScanDetail,
+    // W574：运行时配置独立入口（原嵌在「系统状态」页底部，用户找不到）
+    Config,
     // 原版 11 页中尚未迁移的 6 页（占位，避免误导已实现）
     Resonance, System, SectorStrength, Cron, WatchRules, Yearline, DataOps,
 }
@@ -120,6 +122,7 @@ fn nav_items() -> Vec<(Tab, &'static str, bool)> {
         (Tab::Sector, "🏭 板块钻取", true),
         (Tab::SectorStrength, "📋 板块强度表", true),
         (Tab::System, "🖥️ 系统状态", true),
+        (Tab::Config, "⚙️ 运行时配置", true),
         (Tab::WatchRules, "🔔 观测条件", true),
         (Tab::Yearline, "📐 250战法参数", true),
         (Tab::DataOps, "🛠️ 数据维护", true),
@@ -131,7 +134,7 @@ fn page_title(t: Tab) -> &'static str {
     match t {
         Tab::Indices => "大盘指数", Tab::Stock => "个股分析", Tab::StockDetail => "个股完整明细", Tab::ScanDetail => "扫描任务详情", Tab::Watch => "自选股",
         Tab::Scan => "全市场扫描", Tab::Sector => "板块钻取", Tab::Resonance => "真三振池",
-        Tab::System => "系统状态", Tab::SectorStrength => "板块强度表", Tab::Cron => "定时任务",
+        Tab::System => "系统状态", Tab::Config => "运行时配置", Tab::SectorStrength => "板块强度表", Tab::Cron => "定时任务",
         Tab::WatchRules => "观测条件", Tab::Yearline => "250战法参数", Tab::DataOps => "数据维护",
     }
 }
@@ -319,6 +322,7 @@ fn App() -> impl IntoView {
                     Tab::StockDetail => view! { <StockFullView/> }.into_any(),
                     Tab::ScanDetail => view! { <ScanDetailView/> }.into_any(),
                     Tab::System => view! { <SystemView/> }.into_any(),
+                    Tab::Config => view! { <ConfigPanelView/> }.into_any(),
                     Tab::WatchRules => view! { <WatchRulesView/> }.into_any(),
                     Tab::Yearline => view! { <YearlineView/> }.into_any(),
                     Tab::DataOps => view! { <DataOpsView/> }.into_any(),
@@ -1746,13 +1750,14 @@ fn ConfigPanelView() -> impl IntoView {
     };
 
     let group_names = vec![
+        // W574：盘中金叉死叉判断置顶——这是最常被修改的组，避免藏在列表最底部找不到。
+        ("minute", "⏱️ 盘中金叉死叉判断（W573）"),
         ("resonance", "⚙️ 三振共振口径（W74）"),
         ("wave3", "🌊 三浪扫描参数（W76/W75）"),
         ("candle", "🕯️ K线形态配置（W82）"),
         ("sector", "🏭 行业板块关注（W85）"),
         ("yearline", "📐 250日线主升浪参数（W178）"),
         ("chan", "🧬 缠论结构与混合分开关（W230）"),
-        ("minute", "⏱️ 盘中金叉死叉判断（W573）"),
     ];
 
     let post_action = move |url: &str, body: Value, tip: String| {
@@ -1803,9 +1808,11 @@ fn ConfigPanelView() -> impl IntoView {
                 let defaults = ov_g.get("defaults").cloned().unwrap_or(serde_json::json!({}));
                 let set_field = set_field.clone();
                 let post_action = post_action.clone();
+                // W574：盘中金叉死叉组默认展开，打开配置页即可看到（不必逐一点开）。
+                let is_minute = gkey == "minute";
 
                 view! {
-                    <details class="cfg-group">
+                    <details class="cfg-group" open=is_minute>
                         <summary>
                             {gtitle} " " {if exists { "✅ 已自定义" } else { "默认" }}
                         </summary>
@@ -3734,6 +3741,8 @@ fn StockFullView() -> impl IntoView {
                     let cs_weekly_hits = jarr(&cs_weekly, "hits");
                     let reasons = jarr(&mw, "判定依据");
                     let macd = jobject(&p, "macd");
+                    // W574：30/60 分钟 MA5/MA10 金叉死叉（口径恒定，与 cron mode 无关）
+                    let ma_cross = jobject(&p, "ma_cross");
                     // W496：个股与 Excel 报表拉齐 —— 财务 / 250 日线主升浪 / 三浪 / 标签
                     let fin = jobject(&p, "financial");
                     let ylw = jobject(&p, "yearline_wave");
@@ -4025,6 +4034,33 @@ fn StockFullView() -> impl IntoView {
                                     </table></div> }.into_any()
                                 } else {
                                     view! { <p class="muted">"该标的暂无 30/60 分钟 MACD 数据（分钟K线未覆盖该标的，可先在数据维护页同步分钟K线后再查）。"</p> }.into_any()
+                                }}
+                            </details>
+
+                            <details>
+                                <summary>"30 / 60 分钟 MA5/MA10 金叉死叉状态（W574）"</summary>
+                                {if ma_cross.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+                                    view! { <div class="table-wrap"><table class="grid">
+                                        <tr><th>"周期"</th><th>"状态"</th><th>"快线"</th><th>"慢线"</th><th>"差值"</th><th>"交叉"</th><th>"时间"</th></tr>
+                                        {["30m","60m"].iter().filter(|k| jobject(&ma_cross, k).get("state").is_some()).map(|k| {
+                                            let m = jobject(&ma_cross, k);
+                                            let fast = jf64(&m,"fast") as i64;
+                                            let slow = jf64(&m,"slow") as i64;
+                                            let cross_txt = match jstr(&m,"cross").as_str() {
+                                                "golden" => "金叉", "death" => "死叉", _ => "—",
+                                            };
+                                            view! { <tr>
+                                                <td>{*k}</td><td>{jstr(&m,"state")}</td>
+                                                <td>{format!("MA{}", if fast>0 {fast} else {5})}={jfmt(&m,"dif")}</td>
+                                                <td>{format!("MA{}", if slow>0 {slow} else {10})}={jfmt(&m,"dea")}</td>
+                                                <td class="num">{jfmt(&m,"hist")}</td>
+                                                <td>{cross_txt}</td>
+                                                <td>{jstr(&m,"ts")}</td>
+                                            </tr> }
+                                        }).collect::<Vec<_>>()}
+                                    </table></div> }.into_any()
+                                } else {
+                                    view! { <p class="muted">"该标的暂无 30/60 分钟 MA5/MA10 数据（分钟K线未覆盖该标的，可先在数据维护页同步分钟K线后再查）。"</p> }.into_any()
                                 }}
                             </details>
 
