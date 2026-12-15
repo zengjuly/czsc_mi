@@ -214,13 +214,35 @@ fn get_stock_name(sql: &crate::data::SqlClient, db_code: &str) -> String {
     if !nm.is_empty() { return nm; }
     // 兜底：带后缀 code 查不到时，用纯 6 位数字再试一次（对齐 W558 名称回填口径）。
     let digits = db_code.split('.').next().unwrap_or(db_code);
-    match sql.exec_blocking(
+    let name = match sql.exec_blocking(
         "SELECT code_name FROM stock_industry_info WHERE code LIKE ? LIMIT 1",
         vec![json!(format!("%{}", digits))],
     ) {
         Ok(r) => r.rows.first().and_then(|row| row.first()).and_then(|v| v.as_str()).unwrap_or("").to_string(),
         Err(_) => String::new(),
+    };
+    if !name.is_empty() { return name; }
+    // W572-fix：通达信自选股文件(zxg.blk)里的板块码(880xxx/881xxx)不在 stock_industry_info，
+    // 名称在 name_cache.json（纯数字 key）。与 native_watchlist::import_wl 口径一致，
+    // 避免通达信导入的板块落库「未知」。
+    lookup_name_cache(db_code)
+}
+
+/// W572-fix：从 name_cache.json 按纯数字代码查名称（板块码兜底）。
+/// db_code 可为库内格式 sh.881105 / 展示格式 881105.SH / 纯数字 881105。
+fn lookup_name_cache(db_code: &str) -> String {
+    let cache_path = std::env::var("MYSTERY_NAME_CACHE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| crate::native_watchlist::watchlist_path_for_backup().with_file_name("name_cache.json"));
+    if let Ok(text) = std::fs::read_to_string(&cache_path) {
+        if let Ok(cache) = serde_json::from_str::<std::collections::HashMap<String, String>>(&text) {
+            let digits: String = db_code.chars().filter(|c| c.is_ascii_digit()).collect();
+            if let Some(v) = cache.get(&digits).or_else(|| cache.get(&digits.chars().take(6).collect::<String>())) {
+                if !v.is_empty() { return v.clone(); }
+            }
+        }
     }
+    String::new()
 }
 
 /// 内部标准格式 600519.SH → 库内 sh.600519（复用 data::db_code_of）。
@@ -603,5 +625,21 @@ mod tests {
             std::env::remove_var(k);
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod w572_name_cache_tests {
+    use super::*;
+
+    #[test]
+    fn w572_sector_code_resolves_from_name_cache() {
+        // 生产 name_cache.json 里 880418=传媒娱乐 / 881105=农林牧渔（纯数字 key）
+        for (code, expect) in [("sh.880418", "传媒娱乐"), ("sh.881105", "农林牧渔"),
+                               ("880418.SH", "传媒娱乐"), ("881105.SH", "农林牧渔"),
+                               ("880418", "传媒娱乐")] {
+            let got = lookup_name_cache(code);
+            assert_eq!(got, expect, "code={} got={}", code, got);
+        }
     }
 }
