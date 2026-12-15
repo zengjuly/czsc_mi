@@ -22,8 +22,9 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from ..adapters import minute_source as ms
-from ..core.macd import macd, summarize
+from ..core.macd import macd, ma_cross, summarize
 from ..services.feishu import send_text as _feishu_send
+from ..services.runtime_settings import minute_cross_options
 from ..store._repos.min30_repo import Min30Repo
 
 logger = logging.getLogger(__name__)
@@ -274,7 +275,7 @@ def rebuild_60m_from_30m(repo: Optional[Min30Repo] = None,
             "rebuild_60m": True}
 
 
-def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:
+def _analyze_one(repo: Min30Repo, code: str, mopt: Optional[Dict] = None) -> Dict[str, Dict]:
     """对单票算 30min/60min MACD 摘要（各自读独立表，零HTTP）。数据不足返回空。
 
     W184：先剔除盘中未完结的最后一根 bar，再算 MACD；并启用粘合死区，
@@ -287,8 +288,16 @@ def _analyze_one(repo: Min30Repo, code: str) -> Dict[str, Dict]:
         bars = _drop_unclosed_bar(bars, now=now)
         if len(bars) < _MIN_BARS:
             continue
-        r = macd([b["close"] for b in bars if b.get("close") is not None],
-                 deadzone_abs=_DEADZONE_ABS, deadzone_rel=_DEADZONE_REL)
+        closes = [b["close"] for b in bars if b.get("close") is not None]
+        # W573：按 Web 配置选择判断口径（macd=原 DIF/DEA；ma=MA快线慢线交叉）
+        if mopt is None:
+            mopt = minute_cross_options()
+        if mopt["mode"] == "ma":
+            r = ma_cross(closes, fast=mopt["fast"], slow=mopt["slow"],
+                         deadzone_rel=mopt["deadzone_rel"])
+        else:
+            r = macd(closes, deadzone_abs=_DEADZONE_ABS,
+                     deadzone_rel=_DEADZONE_REL)
         out[period] = summarize(r)
     return out
 
@@ -371,13 +380,14 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
     # 首次判定：状态表无记录
     first_run = repo.stats().get("macd_states", 0) == 0
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    mopt = minute_cross_options()  # W573：每轮读一次配置，避免逐票逐周期重复 IO
     events: List[Dict] = []
     detail: Dict[str, Dict] = {}
     name_cache: Dict[str, str] = {}
 
     for code in codes:
         try:
-            states = _analyze_one(repo, code)
+            states = _analyze_one(repo, code, mopt=mopt)
         except Exception as e:
             logger.debug(f"[macd] analyze {code} 失败: {str(e)[:80]}")
             continue

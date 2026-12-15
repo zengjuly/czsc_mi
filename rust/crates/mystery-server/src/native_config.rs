@@ -5,7 +5,7 @@
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
-const GROUPS: [&str; 6] = ["resonance", "wave3", "candle", "sector", "yearline", "chan"];
+const GROUPS: [&str; 7] = ["resonance", "wave3", "candle", "sector", "yearline", "chan", "minute"];
 
 fn meta_path() -> PathBuf {
     let p = std::env::var("MYSTERY_CFG_META")

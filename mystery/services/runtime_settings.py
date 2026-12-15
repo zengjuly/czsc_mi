@@ -531,6 +531,96 @@ def chan_options_display() -> Dict[str, str]:
     return out
 
 
+# ---- W573：盘中金叉死叉判断配置（MACD / MA快线慢线交叉）----
+MINUTE_ENV_KEYS = [
+    "MYSTERY_MIN30_CROSS_MODE",   # macd | ma
+    "MYSTERY_MIN30_MA_FAST",      # 快线周期，默认5
+    "MYSTERY_MIN30_MA_SLOW",      # 慢线周期，默认10
+    "MYSTERY_MIN30_MA_DEADZONE",  # 死区相对比例，默认0.002(0.2%)
+]
+MINUTE_DEFAULTS: Dict[str, str] = {
+    "MYSTERY_MIN30_CROSS_MODE": "macd",
+    "MYSTERY_MIN30_MA_FAST": "5",
+    "MYSTERY_MIN30_MA_SLOW": "10",
+    "MYSTERY_MIN30_MA_DEADZONE": "0.002",
+}
+def _minute_override_path() -> Path:
+    """W573：盘中配置由 Web(Rust) 写入 cfg_meta.override_dir
+    (/home/ubuntu/stock/czsc_mi/data)。Python 侧必须与之一致，否则
+    cron 读不到网页保存的值。优先级：显式 env > czsc_mi/data > 包目录 data。"""
+    raw = (os.environ.get("MYSTERY_MIN30_OVERRIDE") or "").strip()
+    if raw:
+        return Path(raw)
+    candidates = [
+        Path("/home/ubuntu/stock/czsc_mi/data/minute_override.json"),
+        Path("/home/ubuntu/stock/mystery-runtime/data/minute_override.json"),
+        RUNTIME_OVERRIDE_DIR / "minute_override.json",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    # 都不存在时返回 Rust 写入的主路径（Web save 会创建它）
+    return candidates[0]
+
+
+MINUTE_OVERRIDE_PATH: Path = _minute_override_path()
+
+
+def load_minute_override() -> Dict[str, str]:
+    return load_override(MINUTE_OVERRIDE_PATH, MINUTE_ENV_KEYS)
+
+
+def save_minute_override(opts: Dict[str, Any]) -> None:
+    clean: Dict[str, str] = {}
+    for k, v in (opts or {}).items():
+        if k not in MINUTE_ENV_KEYS or v is None:
+            continue
+        val = str(v).strip()
+        if val != "":
+            clean[k] = val
+    save_override(MINUTE_OVERRIDE_PATH, clean)
+
+
+def clear_minute_override() -> None:
+    clear_override(MINUTE_OVERRIDE_PATH)
+
+
+def minute_override_exists() -> bool:
+    return MINUTE_OVERRIDE_PATH.is_file()
+
+
+def minute_options_effective() -> Dict[str, str]:
+    """实际生效 = 覆盖层文件 + 显式 env（env 优先）。"""
+    out: Dict[str, str] = dict(load_minute_override())
+    for k in MINUTE_ENV_KEYS:
+        v = os.environ.get(k)
+        if v is not None and str(v).strip() != "":
+            out[k] = str(v).strip()
+    return out
+
+
+def minute_cross_options() -> Dict[str, object]:
+    """供 minute_macd 使用的规范化配置：mode/fast/slow/deadzone_rel。"""
+    eff = minute_options_effective()
+    mode = str(eff.get("MYSTERY_MIN30_CROSS_MODE", "macd")).strip().lower()
+    if mode not in ("macd", "ma"):
+        mode = "macd"
+    try:
+        fast = int(float(eff.get("MYSTERY_MIN30_MA_FAST", "5")))
+    except (ValueError, TypeError):
+        fast = 5
+    try:
+        slow = int(float(eff.get("MYSTERY_MIN30_MA_SLOW", "10")))
+    except (ValueError, TypeError):
+        slow = 10
+    try:
+        dz = float(eff.get("MYSTERY_MIN30_MA_DEADZONE", "0.002"))
+    except (ValueError, TypeError):
+        dz = 0.002
+    return {"mode": mode, "fast": max(1, fast), "slow": max(2, slow),
+            "deadzone_rel": max(0.0, dz)}
+
+
 __all__ = [
     "RUNTIME_OVERRIDE_DIR", "resolve_override_path",
     "load_override", "save_override", "clear_override",
@@ -555,4 +645,7 @@ __all__ = [
     "load_yearline_override", "save_yearline_override", "clear_yearline_override",
     "yearline_override_exists", "yearline_options_effective",
     "yearline_options_display", "yearline_options_params",
+    "MINUTE_ENV_KEYS", "MINUTE_DEFAULTS", "MINUTE_OVERRIDE_PATH",
+    "load_minute_override", "save_minute_override", "clear_minute_override",
+    "minute_override_exists", "minute_options_effective", "minute_cross_options",
 ]

@@ -101,6 +101,75 @@ def macd(closes: Sequence[float], fast: int = 12, slow: int = 26,
     }
 
 
+# ---- W573：均线交叉判断（MA fast/slow 替代 DIF/DEA 金叉死叉）----
+
+def ma(values: Sequence[float], period: int) -> List[float]:
+    """简单移动平均 SMA：不足 period 的位置用已有点均值（与 EMA 种子口径一致，避免前段空洞）。"""
+    vals = [float(x) for x in values if x is not None]
+    if not vals:
+        return []
+    out: List[float] = []
+    win: List[float] = []
+    for v in vals:
+        win.append(v)
+        if len(win) > period:
+            win.pop(0)
+        out.append(sum(win) / len(win))
+    return out
+
+
+def ma_cross(closes: Sequence[float], fast: int = 5, slow: int = 10,
+             deadzone_abs: float = 0.0, deadzone_rel: float = 0.0) -> Dict[str, object]:
+    """W573：以 MA(fast) / MA(slow) 交叉判断金叉/死叉，输出结构与 macd() 兼容。
+
+    映射：dif=MA_fast, dea=MA_slow, hist=(MA_fast-MA_slow)。下游 summarize /
+    状态表 / 通知无需改动即可复用（字段语义从 DIF/DEA 变为 MA快/MA慢）。
+
+    口径（对齐 MACD 死区语义）：
+    - raw_state：MA_fast>MA_slow 记「金叉」，否则「死叉」，相等「粘合」；
+    - state：落在死区时「粘合」（抑制通知翻转），否则 raw_state；
+    - cross：fast 上穿 slow=golden、下穿=death（前一根与当根均在死区外）；
+    - 死区阈值 = max(deadzone_abs, deadzone_rel * |MA_slow|)（相对用慢线价基准）。
+    """
+    vals = [float(x) for x in closes if x is not None]
+    n = len(vals)
+    fast = max(1, int(fast))
+    slow = max(2, int(slow))
+    if fast >= slow:
+        fast, slow = min(fast, slow - 1), max(slow, fast + 1)
+    if n < 2:
+        return {"dif_list": [], "dea_list": [], "hist_list": [],
+                "dif": None, "dea": None, "hist": None,
+                "state": "未知", "raw_state": "未知", "cross": None, "bars": n}
+    fl = ma(vals, fast)
+    sl = ma(vals, slow)
+    hl = [f - s for f, s in zip(fl, sl)]
+
+    def _zone(f: float, s: float) -> bool:
+        if deadzone_abs <= 0 and deadzone_rel <= 0:
+            return False
+        thr = max(deadzone_abs or 0.0, (deadzone_rel or 0.0) * abs(s))
+        return abs(f - s) < thr
+
+    f, s = fl[-1], sl[-1]
+    in_zone = _zone(f, s)
+    raw_state = "金叉" if f > s else ("死叉" if f < s else "粘合")
+    state = "粘合" if in_zone else raw_state
+    cross = None
+    if n >= 2 and not in_zone:
+        pf, ps = fl[-2], sl[-2]
+        if not _zone(pf, ps):
+            if pf <= ps and f > s:
+                cross = "golden"
+            elif pf >= ps and f < s:
+                cross = "death"
+    return {
+        "dif_list": fl, "dea_list": sl, "hist_list": hl,
+        "dif": round(f, 4), "dea": round(s, 4), "hist": round(f - s, 4),
+        "state": state, "raw_state": raw_state, "cross": cross, "bars": n,
+    }
+
+
 def summarize(result: Dict[str, object]) -> Dict[str, object]:
     """精简对外输出（去全序列），供快照表/通知/分析结果使用。
 

@@ -2390,7 +2390,7 @@ mod chan_image_tests {
 
 /// group 白名单：仅允许原版 5 组配置覆盖层。
 fn valid_config_group(g: &str) -> bool {
-    matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline" | "chan")
+    matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline" | "chan" | "minute")
 }
 
 /// 只读：聚合 5 组配置的 fields/display/defaults/exists。
