@@ -45,6 +45,31 @@ def _num(v) -> Optional[float]:
         return None
 
 
+def _index_market_prefix(symbol: str, code: str) -> Optional[str]:
+    """W579: 返回板块/指数在 tdx-web 指数通道的市场前缀('sh'/'sz')；个股返回 None。
+
+    板块(880/881/884/885/886/887, tdx_/ths_ 前缀, SECTOR 归一键)：通达信板块指数
+      在协议层属市场号1(sh) —— 实测 sh881105/sh880360 走 /api/index 可取到最新分钟K。
+    指数：上证 000xxx→sh，深证 399xxx→sz（INDEX 归一键后缀或 .SH/.SZ 判断）。
+    股票（600/000 深/300/688/8xxxxx 北交所个股）返回 None，保持 /api/kline-history。
+    """
+    s = str(symbol).upper()
+    low = str(symbol).lower()
+    # 板块：通达信板块指数一律 sh（市场号1）
+    if s.startswith("SECTOR.") or low.startswith("tdx_") or low.startswith("ths_"):
+        return "sh"
+    if code[:3] in ("880", "881", "884", "885", "886", "887"):
+        return "sh"
+    # 指数：上证 000xxx→sh，深证 399xxx→sz
+    if s.startswith("INDEX."):
+        return "sz" if s.startswith("INDEX.SZ.") else "sh"
+    if re.match(r"^399\d{3}\.SZ$", s, re.I):
+        return "sz"
+    if re.match(r"^000\d{3}\.SH$", s, re.I):
+        return "sh"
+    return None
+
+
 def fetch_minute_bars(symbol: str, freq: str = "minute30", limit: Optional[int] = None) -> List[Dict]:
     """拉某票分钟K线，返回 [{dt,open,high,low,close,volume,amount}] 升序。
 
@@ -52,9 +77,19 @@ def fetch_minute_bars(symbol: str, freq: str = "minute30", limit: Optional[int] 
     60min 由 30min 聚合（见 service 层），避免重复存储。
     """
     code = _six(symbol)
-    url = f"{_TDX_WEB}/api/kline-history"
+    # W579: 板块/指数分钟K线走指数通道 /api/index，code 加 sh 前缀（市场号1）。
+    # 原因：tdx-api 的 AddPrefix 仅对 6 位股票码补 sh/sz/bj；板块 880/881xxx
+    # 以 8 开头会被误补 bj（市场号2），走股票接口 /api/kline-history 恒返回空。
+    # 而通达信板块指数在协议层属市场号1（sh），须用 sh+6位 走 /api/index。
+    prefix = _index_market_prefix(symbol, code)
+    if prefix:
+        url = f"{_TDX_WEB}/api/index"
+        req_code = prefix + code
+    else:
+        url = f"{_TDX_WEB}/api/kline-history"
+        req_code = code
     try:
-        r = requests.get(url, params={"code": code, "type": freq,
+        r = requests.get(url, params={"code": req_code, "type": freq,
                                       "limit": limit if limit is not None else _BAR_LIMIT}, timeout=_TIMEOUT)
         r.raise_for_status()
         payload = r.json()
