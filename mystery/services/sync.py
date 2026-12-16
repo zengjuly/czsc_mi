@@ -163,8 +163,11 @@ def _batch_presync_from_duckdb(svc: AnalysisService, codes: List[str]) -> int:
         logger.debug(f"[sync] 批量查最新日失败，回退逐票: {str(e)[:60]}")
         _cache_last_map = None
     for code in codes:
-        if is_bj_stock(code):
-            continue
+        # W578：北交所此前在此被一刀切跳过，导致 DuckDB（v_daily_qfq 含全部
+        # 359 只 BJ 到最新交易日）的干净数据永不灌入 SQLite，北交所卡在旧日期。
+        # 批量灌数路径 is_bj 无碍：db_code_of() 正确产出 bj.920839，upsert_kline_many
+        # 走 _dbcode 同样归一，与读端一致。逐股在线降级链（sync_market 主循环）
+        # 仍保留跳过——那条链对 BJ 取不到，属另一回事。这里放开批量路径。
         db_code = db_code_of(code)
         ths_code = normalize_symbol(code)
         if _cache_last_map is not None:
