@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# W579_HARDEN: 逐板块独立事务+重试+失败保留旧数据; 覆盖56个880+5个881通达信板块
 """W535：同步 56 个通达信经典二级行业指数(8803xx~8804xx)日K到 sector_kline。
 
 数据源：O3 tdx-api 容器 GET /api/index/all?code=sh{880xxx}&type=day&limit=1300 —— 外部服务保持 Python。
@@ -25,15 +26,35 @@ MANIFEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_classic
 
 
 def load_industries():
+    # W579_EXTRA_881: 56个880经典行业 + 5个881板块(用户关注), 全部通达信源
+    inds = []
     with open(MANIFEST, encoding="utf-8") as f:
-        return json.load(f)["industries"]
+        inds += json.load(f)["industries"]
+    extra = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx_extra_881.json")
+    if os.path.exists(extra):
+        with open(extra, encoding="utf-8") as f:
+            inds += json.load(f)["industries"]
+    return inds
 
 
-def fetch(code, timeout=30):
+def fetch(code, timeout=30, retries=4):
+    # W579_HARDEN: 通达信接口偶发返回空/超时，重试retries次，避免误判EMPTY导致数据被清。
     # W565：/api/index/all 返回 {data:{count,list}}；兼容旧 /api/index 的 {data:{List}}。
-    d = json.load(urllib.request.urlopen(API.format(code=code), timeout=timeout))
-    data = d.get("data") or {}
-    return data.get("list") or data.get("List") or []
+    import time
+    last = None
+    for i in range(retries):
+        try:
+            d = json.load(urllib.request.urlopen(API.format(code=code), timeout=timeout))
+            data = d.get("data") or {}
+            lst = data.get("list") or data.get("List") or []
+            if lst:
+                return lst
+            last = "EMPTY"
+        except Exception as e:
+            last = str(e)[:50]
+        if i < retries - 1:
+            time.sleep(2)
+    raise RuntimeError("fetch %s after %d retries: %s" % (code, retries, last))
 
 
 def norm_date(t):
@@ -41,54 +62,58 @@ def norm_date(t):
 
 
 def main():
+    # W579_HARDEN: 逐板块独立事务——每个板块取数成功后才删该板块旧行并灌新行；
+    # 取数失败(重试后仍空/超时)则保留该板块旧数据并记FAIL，绝不再"全局先删后灌"。
     inds = load_industries()
     conn = sqlite3.connect(DB)
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-    # 全量重建：先清空 tdx_api 来源的 880 行业旧数据（含 W262 错位 34 个）
-    old = conn.execute("SELECT COUNT(*) FROM sector_kline WHERE sector_code LIKE 'tdx_880%' AND source_type='tdx_api'").fetchone()[0]
-    conn.execute("DELETE FROM sector_kline WHERE sector_code LIKE 'tdx_880%' AND source_type='tdx_api'")
-    conn.commit()
-    print("清理旧数据 %d 行" % old)
     total_rows = 0
     ok, fail = [], []
     for it in inds:
         name, idx = it["name"], it["code"]
+        scode = "tdx_" + idx
         try:
             lst = fetch(idx)
         except Exception as e:
             fail.append((name, idx, "fetch:%s" % str(e)[:50]))
+            print("FAIL fetch %-8s %s" % (name, idx))
             continue
-        if not lst:
-            fail.append((name, idx, "EMPTY"))
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        try:
+            conn.execute("DELETE FROM sector_kline WHERE sector_code=? AND source_type='tdx_api'", (scode,))
+            cnt = 0
+            for x in lst:
+                dt = norm_date(x.get("Time", ""))
+                if not dt:
+                    continue
+                close = (x.get("Close") or 0) / 100.0
+                open_ = (x.get("Open") or 0) / 100.0
+                high = (x.get("High") or 0) / 100.0
+                low = (x.get("Low") or 0) / 100.0
+                vol = x.get("Volume") or 0
+                amt = x.get("Amount") or 0
+                conn.execute(
+                    "INSERT OR REPLACE INTO sector_kline(sector_code,sector_name,trade_date,open,high,low,close,volume,amount,source_type,update_time) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (scode, name, dt, open_, high, low, close, vol, amt, "tdx_api", now),
+                )
+                cnt += 1
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            fail.append((name, idx, "write:%s" % str(e)[:50]))
+            print("FAIL write %-8s %s" % (name, idx))
             continue
-        scode = "tdx_" + idx
-        cnt = 0
-        for x in lst:
-            dt = norm_date(x.get("Time", ""))
-            if not dt:
-                continue
-            close = (x.get("Close") or 0) / 100.0
-            open_ = (x.get("Open") or 0) / 100.0
-            high = (x.get("High") or 0) / 100.0
-            low = (x.get("Low") or 0) / 100.0
-            vol = x.get("Volume") or 0
-            amt = x.get("Amount") or 0
-            conn.execute(
-                "INSERT INTO sector_kline(sector_code,sector_name,trade_date,open,high,low,close,volume,amount,source_type,update_time) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (scode, name, dt, open_, high, low, close, vol, amt, "tdx_api", now),
-            )
-            cnt += 1
-        conn.commit()
         total_rows += cnt
         ok.append((name, idx, cnt))
-        print("OK   %-8s %s -> %s rows=%d" % (name, it["level1"], scode, cnt))
+        print("OK   %-8s %s -> %s rows=%d" % (name, it.get("level1", ""), scode, cnt))
     conn.close()
     print("\n=== 汇总 ===")
     print("成功 %d/%d, 失败 %d, 总写入 %d 行" % (len(ok), len(inds), len(fail), total_rows))
     for f in fail:
         print("FAIL", f)
-    if len(ok) < len(inds):
+    # W579_HARDEN: 有失败不再视为整体崩溃退出码1(旧数据已保留)，仍返回0；
+    # 仅当成功数过半才告警式退出1，供监控关注但不中断cron其它任务。
+    if len(ok) < len(inds) * 0.5:
         sys.exit(1)
 
 

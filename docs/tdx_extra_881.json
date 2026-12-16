@@ -1,0 +1,31 @@
+{
+  "source": "通达信881xxx板块指数（用户关注5只）",
+  "note": "W579 用通达信源 /api/index/all?code=sh881xxx 重灌, 清除 W576 误灌的同花顺 ths_restore_w576 数据。名称对齐用户watchlist/name_cache。",
+  "industries": [
+    {
+      "name": "农林牧渔",
+      "code": "881105",
+      "level1": "板块关注"
+    },
+    {
+      "name": "医药商业",
+      "code": "881252",
+      "level1": "板块关注"
+    },
+    {
+      "name": "航海装备",
+      "code": "881290",
+      "level1": "板块关注"
+    },
+    {
+      "name": "机器人",
+      "code": "881314",
+      "level1": "板块关注"
+    },
+    {
+      "name": "电力",
+      "code": "881459",
+      "level1": "板块关注"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# W579_SECTOR: 板块分钟K线接入(通达信源)
 """sync_index_min30.py — 指数与恒生科技ETF的30分钟K构建（同个股 min30 处理）。
 
 复用个股分钟链路的现成模块，不引入新表、不改 Rust：
@@ -54,6 +55,13 @@ DEFAULT_TARGETS: Dict[str, tuple] = {
     "513130.SH": ("etf",   "513130"),     # 恒生科技ETF（华泰柏瑞，用户自选）
     "159742.SZ": ("etf",   "159742"),     # 恒生科技ETF（系统 hk_index_etfs.json 官方跟踪）
     "159920.SZ": ("etf",   "159920"),     # 恒生ETF（配套）
+    # W579_SECTOR: 5只通达信板块(用户关注, 881xxx段)。数据源=通达信 /api/index,
+    # store code 用 881xxx.SH(与 scan_results.symbol / to_macd 一致)。
+    "881105.SH": ("sector", "sh881105"),  # 农林牧渔
+    "881252.SH": ("sector", "sh881252"),  # 医药商业
+    "881290.SH": ("sector", "sh881290"),  # 航海装备
+    "881314.SH": ("sector", "sh881314"),  # 机器人
+    "881459.SH": ("sector", "sh881459"),  # 电力
 }
 
 NAMES = {
@@ -62,6 +70,8 @@ NAMES = {
     "000688.SH": "科创50", "000852.SH": "中证1000",
     "513130.SH": "恒生科技ETF", "159742.SZ": "恒生科技ETF(官方)",
     "159920.SZ": "恒生ETF",
+    "881105.SH": "农林牧渔", "881252.SH": "医药商业", "881290.SH": "航海装备",
+    "881314.SH": "机器人", "881459.SH": "电力",
 }
 
 
@@ -76,7 +86,12 @@ def _num(v) -> Optional[float]:
 
 def fetch_bars(kind: str, req_code: str, limit: int = _DEFAULT_LIMIT) -> List[Dict]:
     """拉分钟K线，归一为 [{dt,open,high,low,close,volume,amount}] 升序。"""
-    if kind == "index":
+    if kind == "sector":
+        # W579_SECTOR: 通达信板块(880/881xxx)分钟K只在 /api/index 有,
+        # /api/index/all 对板块恒返回空(实测)。req_code 为 sh+6位(市场号1)。
+        url = f"{_TDX_WEB}/api/index"
+        params = {"code": req_code, "type": "minute30", "limit": limit}
+    elif kind == "index":
         url = f"{_TDX_WEB}/api/index/all"
         params = {"code": req_code, "type": "minute30", "limit": limit}
     else:
@@ -230,11 +245,12 @@ def selftest() -> None:
     assert len(agg) == 2, agg
     assert agg[0]["open"] == 1 and agg[0]["high"] == 4 and agg[0]["close"] == 3, agg[0]
     assert agg[0]["volume"] == 30 and agg[0]["dt"] == "2026-12-11 10:30", agg[0]
-    # 3) 目标清单完整（8指数+3ETF）
-    assert len(DEFAULT_TARGETS) == 11, len(DEFAULT_TARGETS)
+    # 3) 目标清单完整（8指数+3ETF+5板块）
+    assert len(DEFAULT_TARGETS) == 16, len(DEFAULT_TARGETS)  # W579_SECTOR: 8指数+3ETF+5板块
     assert DEFAULT_TARGETS["513130.SH"] == ("etf", "513130")
     assert DEFAULT_TARGETS["159742.SZ"] == ("etf", "159742")
     assert DEFAULT_TARGETS["000001.SH"] == ("index", "sh000001")
+    assert DEFAULT_TARGETS["881105.SH"] == ("sector", "sh881105")
     # 4) 生产库兜底
     old = os.environ.pop("MYSTERY_DB_PATH", None)
     _ensure_prod_db()
@@ -243,7 +259,7 @@ def selftest() -> None:
         os.environ.pop("MYSTERY_DB_PATH", None)
     else:
         os.environ["MYSTERY_DB_PATH"] = old
-    print("SELFTEST OK: 缩放(sz指数/etf) + 60m聚合 + 目标清单 + 生产库兜底")
+    print("SELFTEST OK: 缩放 + 60m聚合 + 目标清单(含5板块) + 生产库兜底")
 
 
 def main() -> int:
