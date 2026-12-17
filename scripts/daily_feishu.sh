@@ -58,7 +58,8 @@ export MYSTERY_REPORT_DIR="${MYSTERY_REPORT_DIR:-$STOCK_DIR/output}"
 
   source "${VENV}/bin/activate"
   if [ "${rc}" -eq 0 ]; then
-    python scripts/feishu_notify.py
+    # W584: 成功时不再单独发日报 —— 扫描完成通知已含完整总结(大盘滤网/Top8/链接)。
+    echo "[daily_feishu] 日报通知已由扫描完成通知承载, 跳过二次通知"
   else
     # 失败告警：附日志最后 15 行
     tail_err="$(tail -15 "${LOG}" | sed 's/^/  /')"

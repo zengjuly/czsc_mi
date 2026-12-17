@@ -279,6 +279,30 @@ fn find_latest_daily_excel(dir: &PathBuf) -> String {
     best.map(|(_, p)| p.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// W584/W575: 优先返回本次 job 的扫描报告(扫描报告_jobN_*.xlsx),
+/// 找不到再回退最新日报(每日股票分析报告_*.xlsx, 可能停在旧日期)。
+fn find_job_or_latest_excel(dir: &PathBuf, job_id: i64) -> String {
+    if job_id > 0 {
+        let prefix = format!("扫描报告_job{}_", job_id);
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+            for e in rd.flatten() {
+                let p = e.path();
+                let Some(n) = p.file_name().and_then(|s| s.to_str()) else { continue };
+                if !n.starts_with(&prefix) || !n.ends_with(".xlsx") { continue; }
+                let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if best.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
+                    best = Some((mt, p));
+                }
+            }
+            if let Some((_, p)) = best {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
+    find_latest_daily_excel(dir)
+}
+
 fn report_url(file: &str) -> String {
     if file.is_empty() {
         return String::new();
@@ -300,10 +324,11 @@ fn now_stamp() -> String {
     }
 }
 
-fn build_ok_message(
+pub fn build_ok_message(
     conn: &rusqlite::Connection,
     token_override: Option<&str>,
     market_env_override: Option<&str>,
+    xlsx_override: Option<&str>,
 ) -> String {
     // W41：优先当日 watchlist job，fallback 最新
     let today = today_local(conn);
@@ -411,7 +436,11 @@ fn build_ok_message(
     // 报告链接 + Excel 下载
     let token = token_override.map(|s| s.to_string()).unwrap_or_else(auth::make_auth_token);
     lines.push(format!("🔗 报告详情: {}", detail_url(job_id, &token)));
-    let daily = find_latest_daily_excel(&report_dir());
+    let daily = if let Some(x) = xlsx_override.filter(|s| !s.is_empty()) {
+        x.to_string()
+    } else {
+        find_job_or_latest_excel(&report_dir(), job_id)
+    };
     let link = report_url(&daily);
     if !link.is_empty() {
         lines.push(format!("📥 Excel 报告下载: {}", link));
@@ -451,6 +480,16 @@ fn send_text(text: &str) -> bool {
     }
 }
 
+/// W584: 供扫描完成通知复用 —— 打开本地DB生成完整日报正文(大盘滤网+Top8+真三振+管线+链接)。
+/// xlsx 为本次 job 的扫描报告路径, 用于覆盖 Excel 链接为当天正确报告。
+pub fn full_summary_text(xlsx: &str) -> String {
+    let p = db_path();
+    let Ok(conn) = rusqlite::Connection::open(&p) else {
+        return String::new();
+    };
+    build_ok_message(&conn, None, None, Some(xlsx))
+}
+
 pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
     if args.first() != Some(&"notify") {
         return None;
@@ -485,7 +524,7 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
             }
             return Some(Err(msg));
         };
-        build_ok_message(&conn, token_override.as_deref(), me_override.as_deref())
+        build_ok_message(&conn, token_override.as_deref(), me_override.as_deref(), None)
     };
 
     if dump_text {

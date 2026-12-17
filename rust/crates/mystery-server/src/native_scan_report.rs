@@ -436,23 +436,39 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
 pub fn notify(job_id: i64, kind: &str, n_ok: usize, n_fail: usize,
               xlsx: Option<&str>) -> Result<Value, String> {
     let kind_cn = if kind == "market" { "全市场" } else if kind == "watchlist" { "自选" } else { kind };
-    let mut lines = vec![format!("📊 后台扫描完成（{}）", kind_cn)];
-    if job_id > 0 { lines.push(format!("任务 #{}", job_id)); }
-    lines.push(format!("扫描成功 {} 只（失败 {}）", n_ok, n_fail));
-    let base = web_base_url();
-    let base = if base.is_empty() { DEFAULT_BASE_URL.to_string() } else { base };
-    if job_id > 0 {
-        lines.push(format!("🔗 报告详情：{}/?scan_job={}", base, job_id));
-    } else {
-        lines.push(format!("🔗 扫描记录：{}/", base));
-    }
-    if let Some(p) = xlsx {
-        if !p.is_empty() {
-            let name = std::path::Path::new(p).file_name().and_then(|s| s.to_str()).unwrap_or(p);
+    // W584: 只保留这一条通知并补全总结(大盘滤网+Top8+真三振+管线+链接)。
+    // 复用 native_notify 的完整正文, 仅把首行日报抬头替换为「后台扫描完成」。
+    let xlsx_str = xlsx.unwrap_or("");
+    let full = crate::native_notify::full_summary_text(xlsx_str);
+    let text = if full.is_empty() {
+        // 降级: 完整正文生成失败时回到简洁版
+        let mut lines = vec![format!("📊 后台扫描完成（{}）", kind_cn)];
+        if job_id > 0 { lines.push(format!("任务 #{}", job_id)); }
+        lines.push(format!("扫描成功 {} 只（失败 {}）", n_ok, n_fail));
+        let base = web_base_url();
+        let base = if base.is_empty() { DEFAULT_BASE_URL.to_string() } else { base };
+        if job_id > 0 {
+            lines.push(format!("🔗 报告详情：{}/?scan_job={}", base, job_id));
+        } else {
+            lines.push(format!("🔗 扫描记录：{}/", base));
+        }
+        if !xlsx_str.is_empty() {
+            let name = std::path::Path::new(xlsx_str).file_name().and_then(|s| s.to_str()).unwrap_or(xlsx_str);
             lines.push(format!("📥 Excel 报告下载：{}/reports/{}", base, url_encode(name)));
         }
-    }
-    let text = lines.join("\n");
+        lines.join("\n")
+    } else {
+        let mut ls: Vec<String> = full.lines().map(|s| s.to_string()).collect();
+        // full 首行是 "📊 Mistery 趋势交易日报 YYYY-MM-DD", 替换为扫描完成抬头
+        if !ls.is_empty() {
+            ls[0] = format!("📊 后台扫描完成（{}）", kind_cn);
+        }
+        if job_id > 0 {
+            // 在第1行后插入任务号
+            ls.insert(1, format!("任务 #{}", job_id));
+        }
+        ls.join("\n")
+    };
     let payload = json!({"msg_type": "text", "content": {"text": text}}).to_string();
     let out = std::process::Command::new("curl")
         .arg("-s").arg("-m").arg("8")
