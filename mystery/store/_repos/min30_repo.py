@@ -95,6 +95,12 @@ class Min30Repo:
         """写入某票分钟K线（增量，主键去重）。period: 30m/60m。"""
         if not bars:
             return 0
+        # W582_GUARD: 60m 只接受标准4个时间点, 防止30m时间点污染MA计算。
+        good60 = ("10:30", "11:30", "14:00", "15:00")
+        if period == "60m":
+            bars = [b for b in bars if str(b["dt"])[11:16] in good60]
+            if not bars:
+                return 0
         rows = [
             (code, period, str(b["dt"]),
              b.get("open"), b.get("high"), b.get("low"), b.get("close"),
@@ -104,6 +110,11 @@ class Min30Repo:
         with self._lock:
             conn = self._connect()
             try:
+                if period == "60m":
+                    conn.execute(
+                        "DELETE FROM stock_kline_min30 WHERE code=? AND period='60m' "
+                        "AND substr(dt,12,5) NOT IN ('10:30','11:30','14:00','15:00')",
+                        (code,))
                 cur = conn.executemany(
                     "INSERT OR REPLACE INTO stock_kline_min30 "
                     "(code,period,dt,open,high,low,close,volume,amount) "

@@ -205,7 +205,30 @@ fn upsert_bars(conn: &mut Connection, code: &str, bars: &[Bar], period: &str) ->
     if bars.is_empty() {
         return Ok(0);
     }
+    // W582_GUARD: 60m 只接受标准4个时间点(10:30/11:30/14:00/15:00)。
+    // 历史曾把30m的8个时间点误写进60m表, 污染 MA 计算。这里双重防御:
+    //   1) 过滤掉非标准时间点的 bar;
+    //   2) 写入前清理该 code 60m 中残留的非标准时间点行。
+    const MIN60_TIMES: [&str; 4] = ["10:30", "11:30", "14:00", "15:00"];
+    let bars: Vec<&Bar> = if period == "60m" {
+        bars.iter().filter(|b| {
+            let t: String = b.dt.chars().skip(11).take(5).collect();
+            MIN60_TIMES.contains(&t.as_str())
+        }).collect()
+    } else {
+        bars.iter().collect()
+    };
+    if bars.is_empty() {
+        return Ok(0);
+    }
     let tx = conn.transaction().map_err(|e| format!("事务失败: {}", e))?;
+    if period == "60m" {
+        tx.execute(
+            "DELETE FROM stock_kline_min30 WHERE code=? AND period='60m'
+             AND substr(dt,12,5) NOT IN ('10:30','11:30','14:00','15:00')",
+            params![code],
+        ).map_err(|e| format!("清理60m污染失败: {}", e))?;
+    }
     let mut n = 0;
     for b in bars {
         n += tx.execute(
