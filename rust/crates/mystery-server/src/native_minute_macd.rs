@@ -1,3 +1,4 @@
+//! W580_MA_MODE: 盘中通知支持 Web 配置的 MA5/MA10 口径（原 MACD）
 //! W532（批次 C）：czsc_mi 分钟 MACD 监控 Rust 原生化。
 //!
 //! 边界：外部数据源（tdx-web REST 8080）保留为外部服务；本模块只负责
@@ -39,6 +40,104 @@ fn env_f64(key: &str, default: f64) -> f64 {
 }
 
 /// Python round(x, 4)——banker's rounding，用格式化串贴近。
+// W580_MA_MODE: 读取 Web 运行时配置(minute 组)——对齐 Python runtime_settings.minute_cross_options。
+// 优先 MYSTERY_MIN30_* 环境变量；否则读 minute_override.json(与 native_config/cfg_meta 同路径)。
+// 返回 (mode, fast, slow, deadzone_rel)。
+#[derive(Clone, Copy)]
+struct MinuteCfg { ma_mode: bool, fast: usize, slow: usize, deadzone_rel: f64 }
+
+fn minute_override_path() -> std::path::PathBuf {
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_OVERRIDE") {
+        if !v.trim().is_empty() { return std::path::PathBuf::from(v.trim()); }
+    }
+    if let Ok(v) = std::env::var("MYSTERY_RUNTIME_OVERRIDE_DIR") {
+        if !v.trim().is_empty() { return std::path::PathBuf::from(v.trim()).join("minute_override.json"); }
+    }
+    std::path::PathBuf::from("/home/ubuntu/stock/czsc_mi/data/minute_override.json")
+}
+
+fn minute_cfg() -> MinuteCfg {
+    let mut mode = "macd".to_string();
+    let mut fast = 5usize;
+    let mut slow = 10usize;
+    let mut dz = 0.002f64;
+    // 覆盖层 JSON（键为 env 名，值字符串/数字均可）
+    let p = minute_override_path();
+    if let Ok(t) = std::fs::read_to_string(&p) {
+        if let Ok(v) = serde_json::from_str::<Value>(&t) {
+            if let Some(o) = v.as_object() {
+                if let Some(x) = o.get("MYSTERY_MIN30_CROSS_MODE").and_then(|x| x.as_str()) {
+                    mode = x.to_string();
+                }
+                if let Some(x) = o.get("MYSTERY_MIN30_MA_FAST") {
+                    fast = x.as_str().and_then(|s| s.parse().ok())
+                        .or_else(|| x.as_u64().map(|n| n as usize)).unwrap_or(fast);
+                }
+                if let Some(x) = o.get("MYSTERY_MIN30_MA_SLOW") {
+                    slow = x.as_str().and_then(|s| s.parse().ok())
+                        .or_else(|| x.as_u64().map(|n| n as usize)).unwrap_or(slow);
+                }
+                if let Some(x) = o.get("MYSTERY_MIN30_MA_DEADZONE") {
+                    dz = x.as_str().and_then(|s| s.parse().ok())
+                        .or_else(|| x.as_f64()).unwrap_or(dz);
+                }
+            }
+        }
+    }
+    // env 优先
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_CROSS_MODE") { if !v.trim().is_empty() { mode = v.trim().to_string(); } }
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_FAST") { if let Ok(n) = v.parse() { fast = n; } }
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_SLOW") { if let Ok(n) = v.parse() { slow = n; } }
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_DEADZONE") { if let Ok(n) = v.parse() { dz = n; } }
+    if fast < 1 { fast = 1; }
+    if slow < 2 { slow = 2; }
+    if fast >= slow { fast = slow - 1; }
+    MinuteCfg { ma_mode: mode.to_lowercase() == "ma", fast, slow, deadzone_rel: dz.max(0.0) }
+}
+
+// W580_MA_MODE: MA 快慢线交叉，输出结构兼容 macd()（dif=MA快, dea=MA慢, hist=差），
+// 对齐 Python mystery.core.macd.ma_cross。
+fn ma_cross_rust(closes: &[f64], fast: usize, slow: usize, dz_rel: f64) -> Value {
+    let n = closes.len();
+    if n < 2 {
+        return json!({"dif": null, "dea": null, "hist": null,
+                      "state": "未知", "raw_state": "未知", "cross": null, "bars": n});
+    }
+    let ma_fast = ma(closes, fast);
+    let ma_slow = ma(closes, slow);
+    let in_zone = |f: f64, s: f64| -> bool {
+        if dz_rel <= 0.0 { false } else { (f - s).abs() < dz_rel * s.abs() }
+    };
+    let f = *ma_fast.last().unwrap();
+    let s = *ma_slow.last().unwrap();
+    let zone = in_zone(f, s);
+    let raw_state = if f > s { "金叉" } else if f < s { "死叉" } else { "粘合" };
+    let state = if zone { "粘合" } else { raw_state };
+    let mut cross = json!(null);
+    if n >= 2 && !zone {
+        let (pf, ps) = (ma_fast[n - 2], ma_slow[n - 2]);
+        if !in_zone(pf, ps) {
+            if pf <= ps && f > s { cross = json!("golden"); }
+            else if pf >= ps && f < s { cross = json!("death"); }
+        }
+    }
+    json!({
+        "dif": py_round(f, 4), "dea": py_round(s, 4),
+        "hist": py_round(f - s, 4),
+        "state": state, "raw_state": raw_state, "cross": cross, "bars": n,
+    })
+}
+
+fn ma(values: &[f64], period: usize) -> Vec<f64> {
+    let mut out = Vec::with_capacity(values.len());
+    for i in 0..values.len() {
+        let start = i.saturating_add(1).saturating_sub(period);
+        let slice = &values[start..=i];
+        out.push(slice.iter().sum::<f64>() / slice.len() as f64);
+    }
+    out
+}
+
 fn py_round(v: f64, digits: usize) -> f64 {
     let s = format!("{:.*}", digits, v);
     s.parse::<f64>().unwrap_or(v)
@@ -565,17 +664,23 @@ fn workers(n: usize) -> usize {
 }
 
 // ---------------- action: detect / run ----------------
-fn analyze_one(conn: &Connection, code: &str, now: &NaiveDateTime, da: f64, dr: f64) -> Value {
+fn analyze_one(conn: &Connection, code: &str, now: &NaiveDateTime, da: f64, dr: f64, cfg: &MinuteCfg) -> Value {
     let mut out = Map::new();
     for period in ["30m", "60m"] {
         let bars = drop_unclosed(load_bars(conn, code, period), now);
         if bars.len() < MIN_BARS { continue; }
         let closes: Vec<f64> = bars.iter().filter_map(|b| b.close).collect();
-        let r = macd(&closes, da, dr);
+        // W580_MA_MODE: 按 Web 配置选口径（ma=MA快/慢线交叉; macd=原DIF/DEA）
+        let r = if cfg.ma_mode {
+            ma_cross_rust(&closes, cfg.fast, cfg.slow, cfg.deadzone_rel)
+        } else {
+            macd(&closes, da, dr)
+        };
         out.insert(period.to_string(), json!({
             "dif": r.get("dif"), "dea": r.get("dea"), "hist": r.get("hist"),
             "state": r.get("state"), "raw_state": r.get("raw_state"),
             "cross": r.get("cross"), "bars": r.get("bars"),
+            "ma_mode": cfg.ma_mode, "fast": cfg.fast, "slow": cfg.slow,
         }));
     }
     Value::Object(out)
@@ -587,13 +692,14 @@ fn detect_crosses(conn: &mut Connection, args: &[&str], watch: &[WatchInfo]) -> 
     let ts = now_str(args);
     let da = env_f64("MYSTERY_MACD_DEADZONE_ABS", 0.01);
     let dr = env_f64("MYSTERY_MACD_DEADZONE_REL", 0.02);
+    let cfg = minute_cfg();  // W580_MA_MODE: 每轮读一次 Web 配置
     let first_all = !has_flag(args, "--no-first-all");
     let names = load_names_map(args);
     let ma5w = load_ma5w_map(args);
 
     let mut events: Vec<Value> = Vec::new();
     for w in watch {
-        let states = analyze_one(conn, &w.code, &now_dt, da, dr);
+        let states = analyze_one(conn, &w.code, &now_dt, da, dr, &cfg);
         let obj = match states.as_object() { Some(o) => o, None => continue };
         for (freq, summ) in obj {
             let freq = freq.as_str();
@@ -618,6 +724,8 @@ fn detect_crosses(conn: &mut Connection, args: &[&str], watch: &[WatchInfo]) -> 
                         "to": raw,
                         "dif": summ.get("dif"), "dea": summ.get("dea"),
                         "hist": summ.get("hist"), "ts": ts,
+                        "ma_mode": summ.get("ma_mode"), "fast": summ.get("fast"),
+                        "slow": summ.get("slow"),
                     }));
                 }
             }
@@ -682,10 +790,15 @@ fn send_notification(text: &str) -> bool {
 pub fn format_notification(events: &[Value], first_run: bool, max_lines: usize) -> String {
     if events.is_empty() { return String::new(); }
     let mut lines: Vec<String> = Vec::new();
+    // W580_TITLE_DYNAMIC: 标题随口径（取首条事件 ma_mode）
+    let any_ma = events.first().and_then(|e| e.get("ma_mode")).and_then(|v| v.as_bool()).unwrap_or(false);
     if first_run {
-        lines.push("【MACD监控·首次基线】自选股当前金叉/死叉状态（后续仅报变更）".to_string());
+        let t = if any_ma { "【均线监控·首次基线】自选股当前金叉/死叉状态（MA口径，后续仅报变更）" }
+                else { "【MACD监控·首次基线】自选股当前金叉/死叉状态（后续仅报变更）" };
+        lines.push(t.to_string());
     } else {
-        lines.push("【MACD金叉/死叉变更】".to_string());
+        let t = if any_ma { "【均线金叉/死叉变更·MA口径】" } else { "【MACD金叉/死叉变更】" };
+        lines.push(t.to_string());
     }
     lines.push(format!("时间 {}　共 {} 条", &now_str(&[])[..16], events.len()));
 
@@ -705,15 +818,21 @@ pub fn format_notification(events: &[Value], first_run: bool, max_lines: usize) 
             let fr_v = e.get("from").and_then(|v| v.as_str()).unwrap_or("");
             let fr = if fr_v.is_empty() || fr_v == "首次" { String::new() }
                      else { format!("（原{}）", fr_v) };
-            let dif = e.get("dif").map(fmt_num).unwrap_or_default();
-            let dea = e.get("dea").map(fmt_num).unwrap_or_default();
+            let ma_mode = e.get("ma_mode").and_then(|v| v.as_bool()).unwrap_or(false);
+            let fast = e.get("fast").and_then(|v| v.as_u64()).unwrap_or(5);
+            let slow = e.get("slow").and_then(|v| v.as_u64()).unwrap_or(10);
+            let v1 = e.get("dif").map(fmt_num).unwrap_or_default();
+            let v2 = e.get("dea").map(fmt_num).unwrap_or_default();
+            let (l1, l2) = if ma_mode {
+                (format!("MA{}", fast), format!("MA{}", slow))
+            } else { ("DIF".to_string(), "DEA".to_string()) };
             let freq = e.get("freq").and_then(|v| v.as_str()).unwrap_or("");
             let code = e.get("code").and_then(|v| v.as_str()).unwrap_or("");
             let strong = if !first && e.get("above_5w").and_then(|v| v.as_bool()).unwrap_or(false)
                 && e.get("to").and_then(|v| v.as_str()) == Some("金叉")
                 && freq == "60m" { " 🔥强势" } else { "" };
-            lines.push(format!("  · {}{} {} DIF={} DEA={}{}{}",
-                tag, code, freq, dif, dea, fr, strong));
+            lines.push(format!("  · {}{} {} {}={} {}={}{}{}",
+                tag, code, freq, l1, v1, l2, v2, fr, strong));
             *shown += 1;
             n += 1;
         }
