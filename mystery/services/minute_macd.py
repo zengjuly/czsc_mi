@@ -543,7 +543,8 @@ def send_notification(text: str, target: Optional[str] = None) -> bool:
     一眼分辨通知来自哪台（O1/O2/ZZ/ALT/O3）。
     """
     from .feishu import server_name as _server_name
-    return _feishu_send(text, prefix=f"[CZSC-MI MACD · {_server_name()}]\n",
+    _tag = "均线MA" if ("MA口径" in text or "均线" in text) else "MACD"
+    return _feishu_send(text, prefix=f"[CZSC-MI {_tag} · {_server_name()}]\n",
                         channel="macd")
 
 

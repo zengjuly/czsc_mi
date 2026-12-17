@@ -767,9 +767,10 @@ fn feishu_macd_url() -> String {
     }
     "https://open.feishu.cn/open-apis/bot/v2/hook/86b27f77-20b6-4706-ae48-a97ecd7d5901".to_string()
 }
-fn send_notification(text: &str) -> bool {
+fn send_notification(text: &str, ma_mode: bool) -> bool {
     if text.is_empty() { return false; }
-    let prefix = "[CZSC-MI MACD · O3]\n";
+    let tag = if ma_mode { "均线MA" } else { "MACD" };
+    let prefix = format!("[CZSC-MI {} · O3]\n", tag);
     let body = format!("【O3】{}{}", prefix, text);
     let payload = json!({"msg_type": "text", "content": {"text": body}}).to_string();
     match Command::new("curl")
@@ -928,7 +929,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
             });
             let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
                 let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
-                send_notification(&text)
+                send_notification(&text, minute_cfg().ma_mode)
             } else { false };
             out["notified"] = json!(notified);
             Ok(out)
@@ -946,7 +947,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
             result.insert("event_count".to_string(), json!(arr.len()));
             let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
                 let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
-                send_notification(&text)
+                send_notification(&text, minute_cfg().ma_mode)
             } else { false };
             result.insert("notified".to_string(), json!(notified));
             Ok(Value::Object(result))
