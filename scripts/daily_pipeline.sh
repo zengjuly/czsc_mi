@@ -72,6 +72,14 @@ echo "[daily_pipeline] 2/5 同步板块指数日K（sector-sync-kline）..."
 if "$CLI" sector-sync-kline --days 15; then SECTOR_OK=ok; else \
   echo "[daily_pipeline] ⚠️ sector-sync-kline 失败（不阻塞主流程）"; fi
 
+# W586 自选指数日线（399967.SZ 等非宽基深证指数）：走 tdx-web /api/index/all，
+# 补 sector/major 两条链路都不覆盖的自选指数，保证 scan 前台行情最新。失败不阻塞。
+echo "[daily_pipeline] 2.5/5 同步自选指数日K（sync_watch_index_daily）..."
+_SYNC_WATCH_IDX="$(dirname "${BASH_SOURCE[0]}")/sync_watch_index_daily.py"
+if /home/ubuntu/stock/venv/bin/python "$_SYNC_WATCH_IDX" --days 60; then \
+  echo "[daily_pipeline] 自选指数日K同步完成"; else \
+  echo "[daily_pipeline] ⚠️ 自选指数日K同步失败（不阻塞主流程）"; fi
+
 # W26c（007.md）股本事件触发重拉：本地 MarketDB raw_adjustment_events 筛
 # 送转/增发事件票，无事件零 HTTP 秒回（可安全每日跑）；有事件只重拉命中票，
 # 事件票即使股本变化 ≤3% 也写新 as_of 锚点。周对账（3% 门槛）仍单独 cron。

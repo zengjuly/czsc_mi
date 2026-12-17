@@ -94,6 +94,45 @@ fn obj<'a>(v: &'a Value, key: &str) -> &'a Value {
 }
 
 fn is_true(v: &Value) -> bool { v.as_bool() == Some(true) }
+
+/// W585：标的展示类型判定（板块/指数/个股；ETF 按个股展示）。
+/// 覆盖三类编码格式：tdx_/ths_ 前缀、NNNNNN.SH/SZ 后缀、sh./sz. 前缀。
+/// 板块优先判定（881/880/884/885/886/887 与 tdx_/ths_ 前缀），
+/// 其余指数段按交易所+数字前缀识别。与 canonical_code::infer_kind 口径一致。
+fn symbol_kind_label(code: &str) -> &'static str {
+    let s = code.trim().to_ascii_lowercase();
+    if s.starts_with("tdx_") || s.starts_with("ths_") { return "板块"; }
+    // 取 6 位数字与交易所
+    let (digits, exch) = if let Some((left, right)) = s.split_once('.') {
+        if left.len() == 2 && right.len() == 6 {
+            (right.to_string(), left.to_string())   // sh.600519 / sz.399967
+        } else if left.len() == 6 && (right == "sh" || right == "sz") {
+            (left.to_string(), right.to_string())   // 600519.sh
+        } else if right.eq_ignore_ascii_case("sh") || right.eq_ignore_ascii_case("sz") {
+            (left.to_string(), right.to_ascii_lowercase())
+        } else {
+            (String::new(), String::new())
+        }
+    } else if s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit()) {
+        (s.clone(), String::new())
+    } else {
+        (String::new(), String::new())
+    };
+    if digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        // 板块段（通达信 880 + 同花顺 881/884/885/886/887）
+        if digits.starts_with("880") || digits.starts_with("881")
+            || digits.starts_with("884") || digits.starts_with("885")
+            || digits.starts_with("886") || digits.starts_with("887") {
+            return "板块";
+        }
+        // 指数段：sh.000xxx / sh.300xxx / sz.399xxx
+        if (exch == "sh" && (digits.starts_with("000") || digits.starts_with("300")))
+            || (exch == "sz" && digits.starts_with("399")) {
+            return "指数";
+        }
+    }
+    "个股"
+}
 fn is_false(v: &Value) -> bool { v.as_bool() == Some(false) }
 
 fn as_f64(v: &Value) -> Option<f64> {
@@ -408,6 +447,10 @@ pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
     if b.is_empty() {
         b = obj(obj(row, "sector"), "行业名称").as_str().unwrap_or("").to_string();
     }
+    // W585：板块类标的没有「所属行业」，所属板块直接显示自身名称（如「机器人」）。
+    if symbol_kind_label(&code) == "板块" && b.is_empty() {
+        b = name.to_string();
+    }
     let mwc = main_wave_count(row);
     let (turn_tag, style) = turn_tags(row);
     let (acc_level, acc_stage) = accumulation(row);
@@ -427,7 +470,7 @@ pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
     vals.push(("序号", json!(idx)));
     vals.push(("名称", json!(name)));
     vals.push(("代码", json!(code)));
-    vals.push(("类型", json!(if is_true(obj(row, "is_index")) { "指数" } else { "个股" })));
+    vals.push(("类型", json!(symbol_kind_label(&code))));
     vals.push(("所属板块", json!(b)));
     vals.push(("评分", num_or_dash(obj(row, "score"))));
     // 原版 advice 用 row.get('advice','')：空串原样返回（非 '-'）
@@ -573,6 +616,37 @@ mod tests {
         if !mismatches.is_empty() {
             panic!("与 Python 金标不一致 ({} 处):\n{}", mismatches.len(), mismatches.join("\n"));
         }
+    }
+
+    #[test]
+    fn symbol_kind_label_covers_all_formats() {
+        // 用户关注：881314.SH 通达信板块 → 板块
+        assert_eq!(symbol_kind_label("881314.SH"), "板块");
+        assert_eq!(symbol_kind_label("880360.SH"), "板块");
+        assert_eq!(symbol_kind_label("tdx_881314"), "板块");
+        assert_eq!(symbol_kind_label("ths_886015"), "板块");
+        // 399967.SZ 深证指数 → 指数（三种格式）
+        assert_eq!(symbol_kind_label("399967.SZ"), "指数");
+        assert_eq!(symbol_kind_label("sz.399967"), "指数");
+        assert_eq!(symbol_kind_label("sh.000001"), "指数");
+        assert_eq!(symbol_kind_label("000001.SH"), "指数");
+        // 普通个股/ETF → 个股
+        assert_eq!(symbol_kind_label("000100.SZ"), "个股");
+        assert_eq!(symbol_kind_label("600519.SH"), "个股");
+        assert_eq!(symbol_kind_label("159742.SZ"), "个股");
+        assert_eq!(symbol_kind_label("bj920002"), "个股");
+    }
+
+    #[test]
+    fn board_falls_back_to_self_name_for_sector() {
+        let sector_payload: Value = serde_json::from_str(r#"{
+            "symbol": "881314.SH", "name": "机器人",
+            "sector": {"行业名称": ""}
+        }"#).unwrap();
+        let row = build_row(&sector_payload, 1, "");
+        // 类型列 index 3, 所属板块 index 4
+        assert_eq!(row[3], json!("板块"), "类型列应为板块");
+        assert_eq!(row[4], json!("机器人"), "板块所属板块应为自身名称");
     }
 
     #[test]
