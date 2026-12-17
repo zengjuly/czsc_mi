@@ -198,7 +198,55 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
             code TEXT NOT NULL, freq TEXT NOT NULL, state TEXT, cross TEXT,
             dif REAL, dea REAL, hist REAL, ts TEXT, PRIMARY KEY (code, freq));",
     )
-    .map_err(|e| format!("建表失败: {}", e))
+    .map_err(|e| format!("建表失败: {}", e))?;
+    // W583_ROOT: DB级触发器 —— 60m表只接受标准4个时间点。
+    // 任何进程(Rust/Python/手工SQL)写入 10:00/11:00/13:30/14:30 的60m行都会被静默丢弃,
+    // 从数据层根治"30m时间点混入60m导致MA错乱"的问题, 不依赖应用层自觉。
+    conn.execute(
+        "CREATE TRIGGER IF NOT EXISTS trg_block_bad_60m
+         BEFORE INSERT ON stock_kline_min30
+         WHEN NEW.period='60m' AND substr(NEW.dt,12,5) NOT IN ('10:30','11:30','14:00','15:00')
+         BEGIN SELECT RAISE(IGNORE); END;",
+        [],
+    ).map_err(|e| format!("创建60m保护触发器失败: {}", e))?;
+    Ok(())
+}
+
+/// W583_SELFHEAL: 运行前自愈 —— 清除历史残留的非标准60m行。
+/// 60m标准时间点固定为 10:30/11:30/14:00/15:00, 其余必为脏数据。
+/// 任何 action 在计算MA/发通知之前都会先调用, 保证通知永远基于干净数据。
+fn self_heal_60m(conn: &Connection) -> usize {
+    conn.execute(
+        "DELETE FROM stock_kline_min30
+         WHERE period='60m'
+           AND substr(dt,12,5) NOT IN ('10:30','11:30','14:00','15:00')",
+        [],
+    ).unwrap_or(0)
+}
+
+/// W583_DOCTOR: 分钟数据健康自检(只读), 一键巡检60m污染/完整性/新鲜度/触发器。
+fn doctor(conn: &Connection, healed60: usize) -> Result<Value, String> {
+    let q = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, [], |r| r.get(0)).map_err(|e| format!("doctor查询失败: {}", e))
+    };
+    let polluted = q("SELECT COUNT(*) FROM stock_kline_min30 WHERE period='60m' AND substr(dt,12,5) NOT IN ('10:30','11:30','14:00','15:00')")?;
+    let over4 = q("SELECT COUNT(*) FROM (SELECT code, substr(dt,1,10) d, COUNT(*) c FROM stock_kline_min30 WHERE period='60m' GROUP BY code,d HAVING c>4)")?;
+    let codes30 = q("SELECT COUNT(DISTINCT code) FROM stock_kline_min30 WHERE period='30m'")?;
+    let codes60 = q("SELECT COUNT(DISTINCT code) FROM stock_kline_min30 WHERE period='60m'")?;
+    let trigger = q("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='trg_block_bad_60m'")?;
+    let max30: Option<String> = conn.query_row("SELECT MAX(dt) FROM stock_kline_min30 WHERE period='30m'", [], |r| r.get(0)).ok();
+    let max60: Option<String> = conn.query_row("SELECT MAX(dt) FROM stock_kline_min30 WHERE period='60m'", [], |r| r.get(0)).ok();
+    Ok(json!({
+        "healthy": polluted == 0 && over4 == 0 && trigger > 0,
+        "healed60_this_run": healed60,
+        "polluted_60m_rows": polluted,
+        "days_with_over4_60m": over4,
+        "codes_30m": codes30,
+        "codes_60m": codes60,
+        "latest_30m": max30,
+        "latest_60m": max60,
+        "guard_trigger": trigger > 0,
+    }))
 }
 
 fn upsert_bars(conn: &mut Connection, code: &str, bars: &[Bar], period: &str) -> Result<usize, String> {
@@ -928,6 +976,8 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
     let path = db_path();
     let mut conn = Connection::open(&path).map_err(|e| format!("打开 DB 失败: {}", e))?;
     ensure_schema(&conn)?;
+    // W583_SELFHEAL: 任何计算/通知前先自愈, 保证 MA 永远基于干净60m数据
+    let healed60 = self_heal_60m(&conn);
 
     match action {
         // 内部调试：从 --events-json 读事件，格式化为飞书文本（对拍用，不发送）。
@@ -938,6 +988,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
             let first = has_flag(args, "--first");
             Ok(json!({"text": format_notification(&arr, first, 60)}))
         }
+        "doctor" => doctor(&conn, healed60),
         "sync" => sync_watchlist(&mut conn, args, &codes),
         "rebuild" => rebuild_history(&mut conn, args, &codes),
         "rebuild-60m" => rebuild_60m(&mut conn, &codes),
@@ -949,6 +1000,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
                 "first_run": det.get("first_run"),
                 "event_count": arr.len(),
                 "events": events,
+                "healed_60m": healed60,
             });
             let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
                 let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
@@ -968,6 +1020,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
             result.insert("first_run".to_string(), det.get("first_run").cloned().unwrap_or(json!(false)));
             result.insert("events".to_string(), events);
             result.insert("event_count".to_string(), json!(arr.len()));
+            result.insert("healed_60m".to_string(), json!(healed60));
             let notified = if !arr.is_empty() && !has_flag(args, "--no-notify") {
                 let text = format_notification(&arr, det.get("first_run").and_then(|v| v.as_bool()).unwrap_or(false), 60);
                 send_notification(&text, minute_cfg().ma_mode)
