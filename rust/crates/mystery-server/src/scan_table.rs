@@ -84,6 +84,10 @@ pub const COLUMNS: &[(&str, &str)] = &[
     // W571：当前价相对 MA250/MA610 的差距百分比（正=价在均线上方）。
     ("距MA250%", "num"),
     ("距MA610%", "num"),
+    // W588：年线滤网评分规则（hard/distance/off）与距离扣分分数。
+    // 加在末尾以不破坏既有 68 列顺序与「详情」link 的固定 index 50。
+    ("滤网模式", "txt"),
+    ("滤网扣分", "num"),
 ];
 
 // ---- 小工具 -------------------------------------------------------------
@@ -538,6 +542,11 @@ pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
     // W571：MA 差距百分比（payload 顶层；旧快照无此字段 → "—"）。
     vals.push(("距MA250%", num_or_dash(obj(row, "ma250_gap_pct"))));
     vals.push(("距MA610%", num_or_dash(obj(row, "ma610_gap_pct"))));
+    // W588：年线滤网评分规则（signal 内；hard 模式/旧快照无字段 → "—"）。
+    // mode：hard/distance/off 原样展示；deduct：距离扣分分数（hard 模式无此字段）。
+    let yl_mode = obj(signal(row), "年线滤网模式");
+    vals.push(("滤网模式", if yl_mode.is_string() { yl_mode.clone() } else { json!("—") }));
+    vals.push(("滤网扣分", num_or_dash(obj(signal(row), "年线滤网扣分"))));
 
     assert_eq!(vals.len(), COLUMNS.len(), "派生列数与 COLUMNS 定义不一致");
     // 用列名校验顺序
@@ -581,9 +590,9 @@ mod tests {
     }
 
     #[test]
-    fn columns_count_is_68() {
-        assert_eq!(COLUMNS.len(), 68);
-        assert_eq!(columns_meta().len(), 68);
+    fn columns_count_is_70() {
+        assert_eq!(COLUMNS.len(), 70);
+        assert_eq!(columns_meta().len(), 70);
     }
 
     #[test]

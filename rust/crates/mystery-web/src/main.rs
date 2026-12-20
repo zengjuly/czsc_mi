@@ -3772,6 +3772,31 @@ fn StockFullView() -> impl IntoView {
                             </div>
                             <p><strong>"数据指纹: "</strong>{jstr(&p, "bars_fingerprint")}"  来源: " {jstr(&p, "data_source")}"  口径: " {jstr(&p, "rule_ver")}</p>
                             <p><strong>"综合评分: "</strong>{jfmt(&p, "score")}"  建议: " {jstr(&p, "advice")}"  最新价: " {jfmt(&p, "price")}"  站上5周线: " {if jbool(&p,"above_5w") {"站上"} else if jbool(&p,"below_5w") {"跌破"} else {"—"}}</p>
+                            // W588：年线滤网评分规则体现（distance 模式扣分依据）
+                            {
+                                let sig = jobject(&my, "signal");
+                                let yl_mode = jstr(&sig, "年线滤网模式");
+                                let yl_deduct = jf64(&sig, "年线滤网扣分");
+                                let yl_detail: Vec<String> = jarr(&sig, "详情").into_iter()
+                                    .map(|x| vstr(&x))
+                                    .filter(|s| s.contains("年线") || s.contains("扣分") || s.contains("滤网"))
+                                    .collect();
+                                let mode_txt = match yl_mode.as_str() {
+                                    "distance" => "距离扣分".to_string(),
+                                    "off" => "关闭（不参与评分）".to_string(),
+                                    "hard" => "一刀切（一票否决）".to_string(),
+                                    "" => "一刀切（默认）".to_string(),
+                                    other => other.to_string(),
+                                };
+                                view! { <details open>
+                                    <summary>"年线滤网评分规则: " {mode_txt.clone()}
+                                        {if yl_mode == "distance" { format!(" · 扣分 {} 分", yl_deduct) } else { String::new() }}</summary>
+                                    <p class="muted">"当前规则决定年线滤网如何影响综合评分；切换到「距离扣分」后，这里显示扣了多少分及逐项依据。"</p>
+                                    {if !yl_detail.is_empty() {
+                                        view! { <ul>{yl_detail.iter().map(|s| view! { <li>{s.clone()}</li> }).collect::<Vec<_>>()}</ul> }.into_any()
+                                    } else { view! { <p class="muted">"（当前为一刀切模式，无距离扣分明细）"</p> }.into_any() }}
+                                </details> }
+                            }
                             <p><strong>"均线差距: "</strong>"距MA250 " {gap250.clone()}"   距MA610 " {gap610.clone()}
                                 <span class="muted">"（当前价相对均线的百分比，正=价在均线上方；MA610 需≥610根日K，不足则显示—）"</span></p>
                             <p><strong>"所属主板块: "</strong>{jstr(&jobject(&p,"sector"),"行业名称")}"  " {if jbool(&jobject(&p,"sector"),"行业趋势") {"📈 行业走强"} else {"行业趋势—"}}

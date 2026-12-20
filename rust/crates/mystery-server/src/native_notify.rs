@@ -324,6 +324,56 @@ fn now_stamp() -> String {
     }
 }
 
+/// W588：读取年线滤网评分规则模式（与评分路径同源：env > czsc_mi/data 覆盖层）。
+fn yearline_filter_mode() -> String {
+    if let Ok(v) = std::env::var("MYSTERY_YLFILTER_MODE") {
+        if !v.trim().is_empty() { return v.trim().to_string(); }
+    }
+    for p in [
+        "/home/ubuntu/stock/czsc_mi/data/yearline_filter_override.json",
+        "/home/ubuntu/stock/mystery-runtime/data/yearline_filter_override.json",
+    ] {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&t) {
+                if let Some(mode) = m.get("MYSTERY_YLFILTER_MODE").and_then(|v| v.as_str()) {
+                    return mode.to_string();
+                }
+            }
+        }
+    }
+    "hard".to_string() // 默认一刀切
+}
+
+/// W588：通知里的年线滤网规则一行 + distance 模式扣分概况（从 Top payload 提取）。
+fn yearline_filter_notify_line(top: &[(String, Option<f64>, Option<String>)]) -> String {
+    let mode = yearline_filter_mode();
+    match mode.as_str() {
+        "distance" => {
+            // Top8 中带扣分字段的样本，算平均扣分
+            let mut ds: Vec<f64> = Vec::new();
+            for (_, _, payload) in top {
+                if let Some(p) = payload.as_deref() {
+                    if let Ok(v) = serde_json::from_str::<Value>(p) {
+                        if let Some(d) = v.get("mystery").and_then(|m| m.get("signal"))
+                            .and_then(|s| s.get("年线滤网扣分")).and_then(|x| x.as_f64()) {
+                            ds.push(d);
+                        }
+                    }
+                }
+            }
+            if ds.is_empty() {
+                "🚧 年线滤网：距离扣分模式（扣分明细见个股详情/扫描表）".to_string()
+            } else {
+                let avg = ds.iter().sum::<f64>() / ds.len() as f64;
+                format!("🚧 年线滤网：距离扣分模式 · Top{} 平均扣分 {:.1} 分（明细见个股详情/扫描表）",
+                        ds.len(), avg)
+            }
+        }
+        "off" => "🚧 年线滤网：关闭（不参与评分）".to_string(),
+        _ => "🚧 年线滤网：一刀切（一票否决）".to_string(),
+    }
+}
+
 pub fn build_ok_message(
     conn: &rusqlite::Connection,
     token_override: Option<&str>,
@@ -386,6 +436,7 @@ pub fn build_ok_message(
     let mut lines = vec![
         format!("📊 Mistery 趋势交易日报 {}", trade_date),
         format!("✅ 扫描 {} 只（失败 {}）", n_ok, n_fail),
+        yearline_filter_notify_line(&top),
     ];
 
     // 大盘滤网（绕开在线源：对拍注入 or DB 计算）
