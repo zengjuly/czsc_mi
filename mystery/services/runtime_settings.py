@@ -621,6 +621,103 @@ def minute_cross_options() -> Dict[str, object]:
             "deadzone_rel": max(0.0, dz)}
 
 
+# ---- W587：年线滤网评分规则（hard 一票否决 / distance 距离扣分 / off 关闭）----
+YLFILTER_ENV_KEYS: tuple = (
+    "MYSTERY_YLFILTER_MODE",        # hard | distance | off
+    "MYSTERY_YLFILTER_PER_PCT",     # 每偏离 1% 扣分，默认 1
+    "MYSTERY_YLFILTER_CAP",         # 扣分上限（0=不封顶）
+    "MYSTERY_YLFILTER_MA_PERIOD",   # 基准均线周期，默认 250
+)
+YLFILTER_DEFAULTS: Dict[str, str] = {
+    "MYSTERY_YLFILTER_MODE": "hard",
+    "MYSTERY_YLFILTER_PER_PCT": "1",
+    "MYSTERY_YLFILTER_CAP": "0",
+    "MYSTERY_YLFILTER_MA_PERIOD": "250",
+}
+def _yearline_filter_override_path() -> Path:
+    """W587：年线滤网规则由 Web(Rust) 写入 cfg_meta.override_dir
+    (/home/ubuntu/stock/czsc_mi/data)。Python 侧（后台扫描 CLI）必须与之一致，
+    否则网页保存的配置 Python 读不到、只有 Rust 实时路径生效。
+    优先级：显式 env > czsc_mi/data > mystery-runtime/data > 包目录 data。"""
+    raw = (os.environ.get("MYSTERY_YEARLINE_FILTER_OVERRIDE") or "").strip()
+    if raw:
+        return Path(raw)
+    candidates = [
+        Path("/home/ubuntu/stock/czsc_mi/data/yearline_filter_override.json"),
+        Path("/home/ubuntu/stock/mystery-runtime/data/yearline_filter_override.json"),
+        RUNTIME_OVERRIDE_DIR / "yearline_filter_override.json",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    # 都不存在时返回 Rust 写入的主路径（Web save 会创建它）
+    return candidates[0]
+
+
+YLFILTER_OVERRIDE_PATH: Path = _yearline_filter_override_path()
+
+
+def load_yearline_filter_override() -> Dict[str, str]:
+    return load_override(YLFILTER_OVERRIDE_PATH, YLFILTER_ENV_KEYS)
+
+
+def save_yearline_filter_override(opts: Dict[str, Any]) -> None:
+    clean: Dict[str, str] = {}
+    for k, v in (opts or {}).items():
+        if k not in YLFILTER_ENV_KEYS or v is None:
+            continue
+        val = str(v).strip()
+        if val != "":
+            clean[k] = val
+    save_override(YLFILTER_OVERRIDE_PATH, clean)
+
+
+def clear_yearline_filter_override() -> None:
+    clear_override(YLFILTER_OVERRIDE_PATH)
+
+
+def yearline_filter_override_exists() -> bool:
+    return YLFILTER_OVERRIDE_PATH.is_file()
+
+
+def yearline_filter_options_effective() -> Dict[str, str]:
+    """实际生效 = 覆盖层文件 + 显式 env（env 优先）。"""
+    out: Dict[str, str] = dict(load_yearline_filter_override())
+    for k in YLFILTER_ENV_KEYS:
+        v = os.environ.get(k)
+        if v is not None and str(v).strip() != "":
+            out[k] = str(v).strip()
+    return out
+
+
+def yearline_filter_options_display() -> Dict[str, str]:
+    out: Dict[str, str] = dict(YLFILTER_DEFAULTS)
+    out.update(yearline_filter_options_effective())
+    return out
+
+
+def yearline_filter_cfg() -> Dict[str, Any]:
+    """供评分层使用的规范化配置：mode / per_pct / cap / ma_period。"""
+    eff = yearline_filter_options_display()
+    mode = str(eff.get("MYSTERY_YLFILTER_MODE", "hard")).strip().lower()
+    if mode not in ("hard", "distance", "off"):
+        mode = "hard"
+    try:
+        per_pct = float(eff.get("MYSTERY_YLFILTER_PER_PCT", "1"))
+    except (ValueError, TypeError):
+        per_pct = 1.0
+    try:
+        cap = float(eff.get("MYSTERY_YLFILTER_CAP", "0"))
+    except (ValueError, TypeError):
+        cap = 0.0
+    try:
+        ma_period = int(float(eff.get("MYSTERY_YLFILTER_MA_PERIOD", "250")))
+    except (ValueError, TypeError):
+        ma_period = 250
+    return {"mode": mode, "per_pct": max(0.0, per_pct),
+            "cap": max(0.0, cap), "ma_period": max(20, min(250, ma_period))}
+
+
 __all__ = [
     "RUNTIME_OVERRIDE_DIR", "resolve_override_path",
     "load_override", "save_override", "clear_override",
@@ -648,4 +745,9 @@ __all__ = [
     "MINUTE_ENV_KEYS", "MINUTE_DEFAULTS", "MINUTE_OVERRIDE_PATH",
     "load_minute_override", "save_minute_override", "clear_minute_override",
     "minute_override_exists", "minute_options_effective", "minute_cross_options",
+    "YLFILTER_ENV_KEYS", "YLFILTER_DEFAULTS", "YLFILTER_OVERRIDE_PATH",
+    "load_yearline_filter_override", "save_yearline_filter_override",
+    "clear_yearline_filter_override", "yearline_filter_override_exists",
+    "yearline_filter_options_effective", "yearline_filter_options_display",
+    "yearline_filter_cfg",
 ]

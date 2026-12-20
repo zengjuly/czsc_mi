@@ -77,6 +77,7 @@ fn w489_mystery_sections_match_gold() {
             financial: payload_gold["financial"].clone(),
             macd: payload_gold["macd"].clone(),
             chan_signals: Some(payload_gold["chan"].clone()),
+            yl_filter: None,
             include_detail: true,
         };
         let actual = assemble_payload(&input);

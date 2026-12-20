@@ -10,6 +10,7 @@
 //!   - 资金腿门槛：score>=8 或 量比>=1.5；量比 = 当日量/(前5日均量+1e-8)。
 
 use crate::indicators::rolling_mean_pub;
+use serde_json::Value;
 
 // ---------------- 结果结构 ----------------
 
@@ -89,7 +90,100 @@ fn mean(values: &[f64]) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-// ---------------- 年线滤网 ----------------
+// ---------------- 年线滤网评分规则（W587）----------------
+
+/// 年线滤网规则配置。mode:
+/// - "hard"（默认）：任一条件不满足 → 综合评分恒 0（历史口径，零回归）；
+/// - "distance"：不否决，按每项相对基准均线的绝对距离百分比扣分；
+/// - "off"：年线滤网完全不参与评分（不否决、不扣分）。
+#[derive(Debug, Clone)]
+pub struct YearlineFilterCfg {
+    pub mode: String,
+    pub per_pct: f64,     // 每偏离 1% 扣分（默认 1.0）
+    pub cap: f64,         // 扣分上限，<=0 表示不封顶
+    pub ma_period: usize, // 基准均线周期（默认 250）
+}
+
+impl Default for YearlineFilterCfg {
+    fn default() -> Self {
+        YearlineFilterCfg {
+            mode: "hard".into(),
+            per_pct: 1.0,
+            cap: 0.0,
+            ma_period: 250,
+        }
+    }
+}
+
+impl YearlineFilterCfg {
+    /// 从可选 JSON 构造；缺字段/非法值回退默认（hard）。
+    pub fn from_value(v: Option<&Value>) -> Self {
+        let mut c = YearlineFilterCfg::default();
+        let obj = match v.and_then(|x| x.as_object()) { Some(o) => o, None => return c };
+        if let Some(m) = obj.get("mode").and_then(|x| x.as_str()) {
+            let m = m.trim().to_lowercase();
+            if matches!(m.as_str(), "hard" | "distance" | "off") { c.mode = m; }
+        }
+        if let Some(p) = obj.get("per_pct").and_then(|x| x.as_f64()) {
+            if p.is_finite() && p >= 0.0 { c.per_pct = p; }
+        }
+        if let Some(cap) = obj.get("cap").and_then(|x| x.as_f64()) {
+            if cap.is_finite() && cap >= 0.0 { c.cap = cap; }
+        }
+        if let Some(mp) = obj.get("ma_period").and_then(|x| x.as_i64()) {
+            if (20..=250).contains(&mp) { c.ma_period = mp as usize; }
+        }
+        c
+    }
+}
+
+/// 距离扣分结果：(总扣分, 明细文本列表)。
+/// 每项按「|价格-基准| / 基准 × 100 × per_pct」扣分，合计受 cap 约束。
+fn distance_deduction_item(name: &str, price: f64, base: f64, per_pct: f64) -> (f64, String) {
+    if base <= 0.0 || !price.is_finite() || !base.is_finite() {
+        return (0.0, String::new());
+    }
+    let dist_pct = ((price - base).abs() / base) * 100.0;
+    let deduct = dist_pct * per_pct;
+    (deduct, format!("{}偏离{:.2}%扣{:.1}分", name, dist_pct, deduct))
+}
+
+/// 按年线滤网 7 项条件的绝对距离百分比计算扣分（distance 模式）。
+/// 返回 (总扣分, 明细文本)。
+pub fn yearline_distance_deduction(
+    close: f64, ma_base: f64, ma60: f64,
+    ma5: f64, ma10: f64, ma20: f64,
+    cfg: &YearlineFilterCfg,
+) -> (f64, Vec<String>) {
+    let mut total = 0.0f64;
+    let mut detail = Vec::new();
+    // 1) 收盘价 vs 基准均线
+    let (d, t) = distance_deduction_item("收盘价/基准均线", close, ma_base, cfg.per_pct);
+    total += d; if !t.is_empty() { detail.push(t); }
+    // 2) 收盘价 vs MA60
+    let (d, t) = distance_deduction_item("收盘价/MA60", close, ma60, cfg.per_pct);
+    total += d; if !t.is_empty() { detail.push(t); }
+    // 3-6) 各均线 vs 基准均线
+    for (nm, v) in [("MA5/基准", ma5), ("MA10/基准", ma10),
+                    ("MA20/基准", ma20), ("MA60/基准", ma60)] {
+        let (d, t) = distance_deduction_item(nm, v, ma_base, cfg.per_pct);
+        total += d; if !t.is_empty() { detail.push(t); }
+    }
+    // 7) 均线多头排列：以 MA5 相对 MA10 的倒挂幅度近似（多头排列时 MA5>MA10>MA20>MA60；
+    //    倒挂=(MA10-MA5)/MA5，完全多头则为 0，不扣分）。
+    let bull_gap = if ma5 > 0.0 {
+        ((ma10 - ma5) / ma5).max(0.0)
+    } else { 0.0 };
+    let bull_deduct = bull_gap * 100.0 * cfg.per_pct;
+    total += bull_deduct;
+    detail.push(format!("均线多头排列倒挂{:.2}%扣{:.1}分", bull_gap * 100.0, bull_deduct));
+
+    total = py_round1(total);
+    if cfg.cap > 0.0 {
+        total = total.min(cfg.cap);
+    }
+    (total, detail)
+}
 
 /// 基础过滤逐项判定（一票否决：年线/60日线/均线多头/各均线站上年线）。
 /// 输入为 M2a 已算好的 MA 列末值与均线排列末值。

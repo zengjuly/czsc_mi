@@ -360,13 +360,81 @@ class MysteryLogic:
                     '破五反五': False, '详情': [f'分析异常: {e}']}
 
     # ---------- 综合信号（评分入口） ----------
+    # ---------- W587：年线滤网距离扣分 ----------
+    @staticmethod
+    def _yearline_distance_deduction(data: pd.DataFrame, cfg: Dict[str, Any]) -> Tuple[float, list]:
+        """按年线滤网 7 项条件的绝对距离百分比扣分（distance 模式）。
+
+        与 Rust scoring.yearline_distance_deduction 同源：每项
+        |价格-基准|/基准×100×per_pct，合计受 cap 约束（<=0 不封顶）。
+        基准均线周期 cfg['ma_period'] 默认 250，缺失时用 MA250 列。
+        """
+        if data is None or len(data) == 0:
+            return 0.0, []
+        per_pct = float(cfg.get("per_pct", 1.0))
+        cap = float(cfg.get("cap", 0.0))
+        period = int(cfg.get("ma_period", 250) or 250)
+        last = data.iloc[-1]
+
+        def val(col):
+            try:
+                v = last.get(col)
+                return float(v) if pd.notna(v) else None
+            except Exception:
+                return None
+
+        close = val("收盘价")
+        ma60 = val("MA60")
+        ma5, ma10, ma20 = val("MA5"), val("MA10"), val("MA20")
+        # 基准均线：优先现算可配周期（对齐 Rust rolling_mean），失败回退 MA250 列
+        ma_base = None
+        try:
+            if close is not None and "收盘价" in data.columns and len(data) >= period:
+                ma_base = float(data["收盘价"].iloc[-period:].mean())
+        except Exception:
+            ma_base = None
+        if ma_base is None:
+            ma_base = val("MA250")
+
+        detail = []
+        total = 0.0
+
+        def add(name, price, base):
+            nonlocal total
+            if price is None or base is None or base <= 0:
+                return
+            dist_pct = abs(price - base) / base * 100.0
+            ded = dist_pct * per_pct
+            total += ded
+            detail.append(f"{name}偏离{dist_pct:.2f}%扣{ded:.1f}分")
+
+        add("收盘价/基准均线", close, ma_base)
+        add("收盘价/MA60", close, ma60)
+        add("MA5/基准", ma5, ma_base)
+        add("MA10/基准", ma10, ma_base)
+        add("MA20/基准", ma20, ma_base)
+        add("MA60/基准", ma60, ma_base)
+        # 均线多头排列：以 MA5 相对 MA10 倒挂幅度近似（多头排列 MA5>MA10 时为 0）
+        bull_gap = 0.0
+        if ma5 and ma5 > 0 and ma10 is not None:
+            bull_gap = max((ma10 - ma5) / ma5, 0.0)
+        bull_ded = bull_gap * 100.0 * per_pct
+        total += bull_ded
+        detail.append(f"均线多头排列倒挂{bull_gap * 100:.2f}%扣{bull_ded:.1f}分")
+
+        total = round(total, 1)
+        if cap > 0:
+            total = min(total, cap)
+        return total, detail
+
     def comprehensive_signal_analysis(self, data: pd.DataFrame,
                                       weekly_data: Optional[pd.DataFrame] = None,
                                       market_data: Dict = None,
                                       industry_data: Dict = None,
                                       industry_trend: bool = None,
                                       resonance: Optional[Dict] = None,
-                                      options: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                                      options: Optional[Dict[str, Any]] = None,
+                                      yl_filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """三大心法综合信号 → 综合评分/操作建议。评分 = 共振分*0.6 + 主升浪40*0.4。
 
         W71/P1-3：``resonance`` 可传入 pipeline 已算好的同一份三振共振结果，
@@ -389,7 +457,14 @@ class MysteryLogic:
             r_capital = bool(resonance.get('资金活跃', False))
             r_top = resonance.get('最强板块', [])
             r_detail = list(resonance.get('详情', []))
-            if not basic[0]:
+            # W587：年线滤网评分规则（service 层注入 cfg，缺省 hard 零回归）。
+            yl_cfg = yl_filter or {}
+            yl_mode = str(yl_cfg.get('mode', 'hard') or 'hard').strip().lower()
+            if yl_mode not in ('hard', 'distance', 'off'):
+                yl_mode = 'hard'
+
+            # hard（默认，历史口径）：年线滤网未通过 → 综合评分恒 0。
+            if yl_mode == 'hard' and not basic[0]:
                 # 综合评分仍恒 0、真三振仍恒 False（年线一票否决不被
                 # 复活，与旧行为一致，且不依赖外部传入的 resonance 值）；
                 # 仅共振诊断字段改为与 bd.resonance 同源，不再硬编码
@@ -401,8 +476,16 @@ class MysteryLogic:
                         '资金活跃': r_capital, '最强板块': r_top,
                         '年线条件': yl_checks,
                         '详情': [f'年线滤网未通过: {basic[1][:3]}'] + r_detail}
+
             main_wave = self.main_bull_wave_signal(data, weekly_data)
-            score = r_score * 0.6 + (40 if main_wave['主升浪信号'] else 0) * 0.4
+            base_score = r_score * 0.6 + (40 if main_wave['主升浪信号'] else 0) * 0.4
+            yl_deduct, yl_detail = 0.0, []
+            if yl_mode == 'distance':
+                yl_deduct, yl_detail = self._yearline_distance_deduction(data, yl_cfg)
+                score = round(max(0.0, base_score - yl_deduct), 1)
+            else:  # off 或 hard 通过
+                score = round(base_score, 1)
+
             if r_true and main_wave['主升浪信号']:
                 advice = '强烈关注（真三振 + 主升浪）'
             elif r_true:
@@ -411,14 +494,24 @@ class MysteryLogic:
                 advice = '可关注（主升浪持股期）'
             else:
                 advice = r_advice
-            return {'综合评分': round(score, 1), '操作建议': advice,
-                    '主升浪信号': main_wave['主升浪信号'], '年线滤网': main_wave['年线滤网'],
-                    '周线锚定': main_wave['周线锚定'], '破五反五': main_wave['破五反五'],
-                    '真三振': r_true,
-                    '共振评分': r_score, '共振级别': r_level,
-                    '资金活跃': r_capital, '最强板块': r_top,
-                    '年线条件': yl_checks,
-                    '详情': main_wave['详情'] + r_detail}
+            result = {'综合评分': score, '操作建议': advice,
+                      '主升浪信号': main_wave['主升浪信号'], '年线滤网': main_wave['年线滤网'],
+                      '周线锚定': main_wave['周线锚定'], '破五反五': main_wave['破五反五'],
+                      '真三振': r_true,
+                      '共振评分': r_score, '共振级别': r_level,
+                      '资金活跃': r_capital, '最强板块': r_top,
+                      '年线条件': yl_checks,
+                      '详情': main_wave['详情'] + r_detail}
+            if yl_mode == 'distance':
+                period = int(yl_cfg.get('ma_period', 250) or 250)
+                result['年线滤网模式'] = 'distance'
+                result['年线滤网扣分'] = yl_deduct
+                result['详情'] = [
+                    f'年线滤网距离扣分(基准MA{period}): -{yl_deduct:.1f}分 '
+                    f'[{"；".join(yl_detail)}]'] + result['详情']
+            elif yl_mode == 'off':
+                result['年线滤网模式'] = 'off'
+            return result
         except Exception as e:
             self.logger.error(f'❌ 综合信号分析异常: {e}')
             return {'综合评分': 0.0, '操作建议': '分析异常', '主升浪信号': False,

@@ -1757,6 +1757,7 @@ fn ConfigPanelView() -> impl IntoView {
         ("candle", "🕯️ K线形态配置（W82）"),
         ("sector", "🏭 行业板块关注（W85）"),
         ("yearline", "📐 250日线主升浪参数（W178）"),
+        ("yearline_filter", "🚧 年线滤网评分规则（距离扣分）"),
         ("chan", "🧬 缠论结构与混合分开关（W230）"),
     ];
 

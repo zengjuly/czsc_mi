@@ -21,6 +21,48 @@ use serde_json::{json, Value};
 
 use crate::data::{db_code_of, local_iso_now, sector_ti_code, RowSet, SqlClient};
 
+/// W587：读取年线滤网评分规则覆盖层（Web「运行时配置」保存）。
+/// 优先级：显式 env > czsc_mi/data > mystery-runtime/data > 包目录 data。
+/// 返回 core 期望的稀疏 JSON {mode, per_pct, cap, ma_period}；
+/// 缺失/损坏 → None（交给 YearlineFilterCfg::default 兜底 hard）。
+fn yearline_filter_cfg_value() -> Option<Value> {
+    // (env键, core短键)
+    let keys = [
+        ("MYSTERY_YLFILTER_MODE", "mode"),
+        ("MYSTERY_YLFILTER_PER_PCT", "per_pct"),
+        ("MYSTERY_YLFILTER_CAP", "cap"),
+        ("MYSTERY_YLFILTER_MA_PERIOD", "ma_period"),
+    ];
+    let mut out = serde_json::Map::new();
+    // 1) 覆盖层文件
+    let candidates = [
+        "/home/ubuntu/stock/czsc_mi/data/yearline_filter_override.json",
+        "/home/ubuntu/stock/mystery-runtime/data/yearline_filter_override.json",
+    ];
+    let mut file_vals: Option<serde_json::Map<String, Value>> = None;
+    for p in candidates {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&t) {
+                file_vals = Some(m);
+                break;
+            }
+        }
+    }
+    // 2) 显式 env 优先，其次覆盖层文件；统一转成 core 短键名
+    for (ek, short) in keys {
+        let raw = std::env::var(ek).ok().filter(|v| !v.trim().is_empty())
+            .or_else(|| file_vals.as_ref().and_then(|m| m.get(ek).map(|v| v.to_string().trim_matches('"').to_string())));
+        if let Some(s) = raw {
+            if short == "mode" {
+                out.insert(short.to_string(), json!(s));
+            } else if let Ok(n) = s.parse::<f64>() {
+                out.insert(short.to_string(), json!(n));
+            }
+        }
+    }
+    if out.is_empty() { None } else { Some(Value::Object(out)) }
+}
+
 /// stock_sector_rel 里存的是库内格式 `sh.600519`；scan_results.symbol 用
 /// `600519.SH`。对齐 data::db_code_of 的逆向口径。
 pub fn symbol_of(db_code: &str) -> String {
@@ -292,6 +334,7 @@ fn live_payload_ex(sql: &SqlClient, symbol: &str, include_detail: bool, full_dai
         financial,
         macd,
         chan_signals: None,
+        yl_filter: yearline_filter_cfg_value(),
         include_detail,
     };
     Some(assemble_payload(&input))

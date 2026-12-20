@@ -750,6 +750,63 @@
         "MYSTERY_MIN30_MA_SLOW": "MYSTERY_MIN30_MA_SLOW",
         "MYSTERY_MIN30_MA_DEADZONE": "MYSTERY_MIN30_MA_DEADZONE"
       }
+    },
+    "yearline_filter": {
+      "fields": [
+        [
+          "MYSTERY_YLFILTER_MODE",
+          "年线滤网规则模式",
+          "select",
+          [
+            "hard",
+            "distance",
+            "off"
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_PER_PCT",
+          "每偏离1%扣分",
+          "number",
+          [
+            0,
+            5,
+            0.1
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_CAP",
+          "扣分上限(0=不封顶)",
+          "number",
+          [
+            0,
+            100,
+            1
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_MA_PERIOD",
+          "基准均线周期",
+          "number",
+          [
+            20,
+            250,
+            10
+          ]
+        ]
+      ],
+      "defaults": {
+        "MYSTERY_YLFILTER_MODE": "hard",
+        "MYSTERY_YLFILTER_PER_PCT": "1",
+        "MYSTERY_YLFILTER_CAP": "0",
+        "MYSTERY_YLFILTER_MA_PERIOD": "250"
+      },
+      "override": "yearline_filter_override.json",
+      "env_map": {
+        "MYSTERY_YLFILTER_MODE": "MYSTERY_YLFILTER_MODE",
+        "MYSTERY_YLFILTER_PER_PCT": "MYSTERY_YLFILTER_PER_PCT",
+        "MYSTERY_YLFILTER_CAP": "MYSTERY_YLFILTER_CAP",
+        "MYSTERY_YLFILTER_MA_PERIOD": "MYSTERY_YLFILTER_MA_PERIOD"
+      }
     }
   }
 }

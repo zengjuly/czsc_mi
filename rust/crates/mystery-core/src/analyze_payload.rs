@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::chan;
 use crate::display::{self, DailyBars};
-use crate::indicators::{enrich, Inputs};
+use crate::indicators::{enrich, rolling_mean_pub, Inputs};
 use crate::main_wave::{self, WaveInputs};
 use crate::patterns_adv;
 use crate::patterns_classic;
@@ -51,6 +51,9 @@ pub struct PayloadInput {
     /// 缠论 6C 门控信号：{"1d":{"bs_flag","divergence"},"1w":{...}}。
     /// czsc-core 无 signals 实现，由数据层/Python 快照透传；None 时两字段留空。
     pub chan_signals: Option<Value>,
+    /// W587：年线滤网评分规则 {mode, per_pct, cap, ma_period}。
+    /// None → 默认 hard（一票否决，历史零回归）。
+    pub yl_filter: Option<Value>,
     /// whether to include detail sections (platform/patterns/technical/stage).
     pub include_detail: bool,
 }
@@ -684,7 +687,7 @@ fn build_technical(series: &Value, bars: &[Bar], weekly: &[Bar], monthly: &[Bar]
 /// 返回 (signal, resonance, mpd, score, advice, true_resonance)。
 fn build_signal_resonance(
     bars: &[Bar], weekly: &[Bar], monthly: &[Bar], index: &[Bar],
-    industry_up: Option<bool>,
+    industry_up: Option<bool>, yl_cfg: &scoring::YearlineFilterCfg,
 ) -> (Value, Value, Value, f64, String, bool) {
     let n = bars.len();
     let close: Vec<f64> = bars.iter().map(|b| b.close).collect();
@@ -823,9 +826,29 @@ fn build_signal_resonance(
     });
 
     // ---- signal（综合信号）----
-    // 综合评分 = 共振分*0.6 + 主升浪40*0.4；年线否决恒 0。
-    let score = if !basic_passed { 0.0 } else { py_round(rscore * 0.6 + if main_wave_sig { 40.0 * 0.4 } else { 0.0 }, 1) };
-    let advice = if !basic_passed {
+    // W587：年线滤网评分规则三模式。
+    // 基础分 = 共振分*0.6 + 主升浪40*0.4（不再因 basic_passed 直接归零）。
+    let base_score = py_round(rscore * 0.6 + if main_wave_sig { 40.0 * 0.4 } else { 0.0 }, 1);
+    let (score, vetoed, yl_deduct, yl_detail) = match yl_cfg.mode.as_str() {
+        "off" => (base_score, false, 0.0, Vec::new()),
+        "distance" => {
+            // 按可配基准周期现算年线基准（默认 MA250）。
+            let ma_base_series = rolling_mean_pub(&close, yl_cfg.ma_period);
+            let ma_base = last_opt(&ma_base_series).unwrap_or(last_opt(&ma250).unwrap_or(0.0));
+            let (ded, det) = scoring::yearline_distance_deduction(
+                last_close, ma_base, last_opt(&ma60).unwrap_or(0.0),
+                last_opt(&ma5).unwrap_or(0.0), last_opt(&ma10).unwrap_or(0.0),
+                last_opt(&ma20).unwrap_or(0.0), yl_cfg);
+            let s = (base_score - ded).max(0.0);
+            (py_round(s, 1), false, ded, det)
+        }
+        _ => {
+            // hard（默认，历史口径）：年线滤网未通过 → 综合评分恒 0。
+            if basic_passed { (base_score, false, 0.0, Vec::new()) }
+            else { (0.0, true, 0.0, Vec::new()) }
+        }
+    };
+    let advice = if vetoed {
         "观望（未通过年线滤网）".to_string()
     } else if is_true && main_wave_sig {
         "强烈关注（真三振 + 主升浪）".to_string()
@@ -838,8 +861,13 @@ fn build_signal_resonance(
     };
     // signal 详情 = main_wave 详情 + resonance 详情；年线否决走专用前缀。
     let mut signal_detail: Vec<String> = Vec::new();
-    if !basic_passed {
+    if vetoed {
         signal_detail.push(format!("年线滤网未通过: {}", errs_repr));
+    } else if yl_cfg.mode == "distance" {
+        signal_detail.push(format!("年线滤网距离扣分(基准MA{}): -{:.1}分 [{}]",
+            yl_cfg.ma_period, yl_deduct, yl_detail.join("; ")));
+        signal_detail.push(week_reason);
+        signal_detail.push(po5_reason);
     } else {
         signal_detail.push(week_reason);
         signal_detail.push(po5_reason);
@@ -885,8 +913,15 @@ fn build_signal_resonance(
         "缺口类型": gap_type,
         "低位地量": low_hit,
     });
+    // W587：非 hard 模式才附加展示字段（hard 默认路径字段与金标完全一致，零回归）。
+    if yl_cfg.mode != "hard" {
+        if let Value::Object(ref mut so) = signal {
+            so.insert("年线滤网模式".into(), json!(yl_cfg.mode.clone()));
+            so.insert("年线滤网扣分".into(), json!(yl_deduct));
+        }
+    }
     // Python comprehensive_signal_analysis：年线否决路径额外带「共振建议」字段。
-    if !basic_passed {
+    if vetoed {
         if let Value::Object(ref mut so) = signal {
             so.insert("共振建议".into(), json!(resonance_advice));
         }
@@ -1070,8 +1105,9 @@ pub fn assemble_payload(input: &PayloadInput) -> Value {
     let mut mystery = Map::new();
 
     // signal + resonance（评分链 + 详情 + 多周期方向因子）
+    let yl_cfg = scoring::YearlineFilterCfg::from_value(input.yl_filter.as_ref());
     let (signal, resonance, _mpd, score, advice, true_resonance) =
-        build_signal_resonance(bars, &weekly, &monthly, &input.index, input.industry_up);
+        build_signal_resonance(bars, &weekly, &monthly, &input.index, input.industry_up, &yl_cfg);
     mystery.insert("signal".into(), signal);
     mystery.insert("resonance".into(), resonance);
 

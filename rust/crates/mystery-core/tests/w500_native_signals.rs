@@ -39,6 +39,7 @@ fn w500_native_signals_match_gold() {
             financial: item["payload"]["financial"].clone(),
             macd: item["payload"]["macd"].clone(),
             chan_signals: None, // 触发原生计算
+            yl_filter: None,
             include_detail: true,
         };
         let actual = assemble_payload(&input);

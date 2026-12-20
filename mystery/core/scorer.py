@@ -106,9 +106,10 @@ def chan_score(chan: Optional[Dict[str, ChanStructure]]) -> float:
 
 def combine(breakdown: MysteryBreakdown,
             chan: Optional[Dict[str, ChanStructure]] = None,
-            mix_enabled: bool = False,
-            mpd_enabled: bool = False,
-            pattern_weight: bool = False) -> Tuple[Optional[float], str, bool]:
+    mix_enabled: bool = False,
+    mpd_enabled: bool = False,
+    pattern_weight: bool = False,
+    yl_filter: Optional[Dict[str, Any]] = None) -> Tuple[Optional[float], str, bool]:
     """综合评分 + 操作建议 + 真三振。
 
     W47：参数名从 chan_enabled 改为 mix_enabled——它控制的是「混合分
@@ -126,11 +127,14 @@ def combine(breakdown: MysteryBreakdown,
     s_mystery = signal.get('综合评分')
     advice = signal.get('操作建议', '')
     true_res = bool(signal.get('真三振', False))
+    # W587：distance/off 模式下 s_mystery 已含距离扣分结果，混合分不得再因
+    # 「年线滤网」布尔字段二次否决。仅 hard 模式（无 mode 字段）保留一票否决。
+    yl_mode = str(signal.get('年线滤网模式', 'hard') or 'hard').lower()
     if not mix_enabled:
         score = s_mystery
     else:
-        # 年线滤网一票否决：未通过时混合分强制 0（避免 0.2*S_chan 把否决股拉成正分）
-        if signal.get('年线滤网') is False:
+        # 年线滤网一票否决（仅 hard）：未通过时混合分强制 0（避免 0.2*S_chan 把否决股拉成正分）
+        if yl_mode == 'hard' and signal.get('年线滤网') is False:
             return 0.0, advice, true_res
         # P4 混合权重：0.55*Mystery + 0.25*共振 + 0.20*缠论
         s_m = float(s_mystery or 0)

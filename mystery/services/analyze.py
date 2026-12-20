@@ -279,6 +279,18 @@ def resonance_cache_tag() -> str:
     return f'|R[{sig}]'
 
 
+def yearline_filter_cache_tag() -> str:
+    """W587：年线滤网评分规则入缓存键（网页改配置后必 miss 重算）。
+
+    hard 默认口径仍生成恒定 tag（首次上线让旧缓存失效一次）；
+    distance/off 及各参数各有独立键空间，互不污染。
+    """
+    from .runtime_settings import yearline_filter_cfg
+    cfg = yearline_filter_cfg()
+    sig = (f"M{cfg['mode']}|P{cfg['per_pct']}|C{cfg['cap']}|N{cfg['ma_period']}")
+    return f'|YF[{sig}]'
+
+
 def market_env_summary(market) -> Dict[str, Any]:
     """大盘滤网快照（W37，单一实现，四方展示只读调用）。
 
@@ -672,10 +684,12 @@ class AnalysisService:
 
         # W73：service 层把「生产默认口径 + 显式 env 覆盖」注入 core（core 零 IO）。
         # 未设任何 env 时即为 yearline/80 生产默认；显式 env 可逐项覆盖或完整回退。
+        from .runtime_settings import yearline_filter_cfg
         return _pipe.run_mystery(daily, weekly, monthly, ctx,
                                  include_detail=include_detail, logic=self.logic,
                                  patterns=self.patterns,
-                                 resonance_options=resonance_options_effective())
+                                 resonance_options=resonance_options_effective(),
+                                 yl_filter=yearline_filter_cfg())
 
     def _analyze_chan(self, daily: BarSeries,
                       with_signals: bool = False) -> Dict[str, ChanStructure]:
@@ -786,6 +800,8 @@ class AnalysisService:
                 # W73：口径恒入缓存键（tag 非空）。旧 ma/85 缓存无此后缀，
                 # 不会被 yearline/80 命中，避免切换默认后的口径污染。
                 flags += resonance_cache_tag()
+                # W587：年线滤网评分规则入键（网页改配置后旧缓存必 miss 重算）
+                flags += yearline_filter_cache_tag()
                 # W82：形态口径恒入键（网页勾选/窗口/日周开关变更后旧缓存必 miss）
                 from mystery.services.runtime_settings import candle_cache_tag
                 flags += candle_cache_tag()
@@ -839,10 +855,12 @@ class AnalysisService:
 
         bd = self.run_rules(daily, weekly, monthly, ctx, include_detail)
         # 混合分开关：chan_enabled AND chan_score_enabled（结构展示 ≠ 混合分）
+        from .runtime_settings import yearline_filter_cfg
         score, advice, true_res = _scorer.combine(bd, chan,
                                                   mix_enabled=mix,
                                                   mpd_enabled=multi_period_factor_enabled(),
-                                                  pattern_weight=pattern_weight_enabled())
+                                                  pattern_weight=pattern_weight_enabled(),
+                                                  yl_filter=yearline_filter_cfg())
         last = daily.bars[-1]
         name = self.market.db.get_stock_name(internal) or ''
         # W576：板块/指数无个股名称表记录 → 从 sector_kline.sector_name 兜底，
