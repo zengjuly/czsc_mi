@@ -132,6 +132,12 @@ pub fn backfill_ths(sql: &SqlClient) -> Result<usize, String> {
 
 /// 读取个股主板块：按 source 优先级（tdx_classic_56 > ths_881）返回唯一一条。
 /// 返回 (sector_code, sector_name, source)。
+///
+/// W591：主表无通达信源时（典型：北交所股票在 tdx_industry_member 里被错标为
+/// sz./sh. 前缀，backfill 写入主表成为 sz.920xxx，与 db_code_of 的 bj.920xxx
+/// 不匹配，只剩 ths 回退源），按裸代码兜底查成员表；命中经典56清单则以 tdx
+/// 口径返回，保证扫描表/Excel/个股详情的「所属板块」统一为通达信行业名。
+/// 已有 tdx 源的股票直接返回，金标零 diff。
 pub fn resolve(sql: &SqlClient, symbol: &str) -> Option<(String, String, String)> {
     if !sql.enabled() { return None; }
     let code = db_code_of(symbol);
@@ -140,12 +146,39 @@ pub fn resolve(sql: &SqlClient, symbol: &str) -> Option<(String, String, String)
          WHERE code=? ORDER BY CASE source WHEN ? THEN 0 WHEN ? THEN 1 ELSE 9 END LIMIT 1",
         vec![json!(code), json!(SOURCE_TDX), json!(SOURCE_THS)],
     ).ok()?;
+    let mut primary: Option<(String, String, String)> = None;
+    if let Some(r) = rs.rows.first() {
+        let sc = rs.str_at(r, "sector_code").unwrap_or_default();
+        let name = rs.str_at(r, "sector_name").unwrap_or_default();
+        let source = rs.str_at(r, "source").unwrap_or_default();
+        if !sc.is_empty() && !name.is_empty() {
+            // 已是通达信口径 → 直接返回（沪深绝大多数股票，零回归）
+            if source == SOURCE_TDX { return Some((sc, name, source)); }
+            primary = Some((sc, name, source));
+        }
+    }
+    // 主表无 tdx 源：按裸代码从成员表兜底解析通达信行业。
+    if let Some(hit) = resolve_from_members(sql, &code) { return Some(hit); }
+    primary
+}
+
+/// 从 tdx_industry_member 按裸代码兜底解析通达信主行业（W591）。
+/// 成员表里北交所 920xxx 被错标为 sz./sh. 前缀，故用 substr(stock_code,-6)
+/// 做裸代码匹配；仅接受经典56清单内的 tdx_880 板块，取代码最小者为主板块。
+fn resolve_from_members(sql: &SqlClient, db_code: &str) -> Option<(String, String, String)> {
+    let bare = db_code.rsplit('.').next().unwrap_or(db_code);
+    if bare.len() != 6 || !bare.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let rs: RowSet = sql.exec_blocking(
+        "SELECT sector_code FROM tdx_industry_member \
+         WHERE substr(stock_code,-6)=? AND sector_code LIKE 'tdx_880%' \
+         ORDER BY sector_code LIMIT 1",
+        vec![json!(bare)],
+    ).ok()?;
     let r = rs.rows.first()?;
-    let sc = rs.str_at(r, "sector_code").unwrap_or_default();
-    let name = rs.str_at(r, "sector_name").unwrap_or_default();
-    let source = rs.str_at(r, "source").unwrap_or_default();
-    if sc.is_empty() || name.is_empty() { return None; }
-    Some((sc, name, source))
+    let sc = rs.str_at(r, "sector_code").unwrap_or_default(); // tdx_880360
+    let code6 = sc.strip_prefix("tdx_").unwrap_or(&sc);
+    let (name, _, _) = tdx_industries::list().iter().find(|(_, c, _)| *c == code6)?;
+    Some((sc, name.to_string(), SOURCE_TDX.to_string()))
 }
 
 /// CLI：回填主板块单表。

@@ -304,9 +304,8 @@ fn bc_resonance(row: &Value) -> String {
     else { String::new() }
 }
 
-fn index_cell(row: &Value) -> Value {
-    let ia = obj(row, "index_analysis");
-    if !ia.is_object() { return json!("—"); }
+/// 渲染单个 index_analysis 对象为「站上年线(x%)·MA多头」文本（指数/大盘共用）。
+fn index_analysis_cell(ia: &Value) -> Value {
     let above = obj(ia, "above_year").as_bool();
     let dist = as_f64(obj(ia, "year_dist_pct"));
     let ma = obj(ia, "ma_aligned").as_bool();
@@ -320,6 +319,17 @@ fn index_cell(row: &Value) -> Value {
     let m = match ma { Some(true) => "多头", Some(false) => "非多头", None => "未知" };
     s.push_str(&format!("·MA{}", m));
     json!(s)
+}
+
+/// 指数研判列：指数行取自身 index_analysis；个股行无此字段时（W591）
+/// 用大盘研判（上证指数）兜底，避免整列显示「—」。
+fn index_cell(row: &Value, market_judge: Option<&Value>) -> Value {
+    let ia = obj(row, "index_analysis");
+    if ia.is_object() { return index_analysis_cell(ia); }
+    if let Some(mj) = market_judge {
+        if mj.is_object() { return index_analysis_cell(mj); }
+    }
+    json!("—")
 }
 
 const LEVEL_CN: [&str; 5] = ["强吸筹", "疑似吸筹", "观察", "非吸筹", "数据不足"];
@@ -441,8 +451,20 @@ const MAINWAVE_DISP: [(&str, &str); 8] = [
 ];
 
 /// 从单条 payload 派生一行（按 COLUMNS 顺序返回值数组）。
+/// 构建扫描表单行（金标对拍入口，行为与历史完全一致：个股行指数研判为「—」）。
 /// idx: 1-based 序号；board: 所属板块（由调用方从 sector 反查，缺省用 payload.sector.行业名称）。
 pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
+    build_row_inner(payload, idx, board, None)
+}
+
+/// W591：带大盘研判的行构建。个股行无自身 index_analysis 时，
+/// 「指数研判」列用大盘研判（上证指数）填充；指数行仍取自身研判。
+/// 其余列与 build_row 完全一致，金标不受影响。
+pub fn build_row_with_market(payload: &Value, idx: usize, board: &str, market_judge: &Value) -> Vec<Value> {
+    build_row_inner(payload, idx, board, Some(market_judge))
+}
+
+fn build_row_inner(payload: &Value, idx: usize, board: &str, market_judge: Option<&Value>) -> Vec<Value> {
     let row = payload;
     let code = obj(row, "symbol").as_str().unwrap_or("").to_string();
     let name = obj(row, "name").as_str().unwrap_or("未知");
@@ -533,7 +555,7 @@ pub fn build_row(payload: &Value, idx: usize, board: &str) -> Vec<Value> {
     vals.push(("日K形态", candlestick_text(row, "summary_daily")));
     vals.push(("周K形态", candlestick_text(row, "summary_weekly")));
     vals.push(("形态重点观察", focus_text(row)));
-    vals.push(("指数研判", index_cell(row)));
+    vals.push(("指数研判", index_cell(row, market_judge)));
     vals.push(("主力吸筹", json!(acc_level)));
     vals.push(("吸筹阶段", json!(acc_stage)));
     vals.push(("详情", json!(detail)));

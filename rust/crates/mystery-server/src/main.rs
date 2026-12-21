@@ -112,6 +112,15 @@ async fn main() {
                           else if sub.first().copied() == Some("liquidity") { Some(native_liquidity::run(&sub[1..])) }
                           // W548：个股主板块归属单表回填
                           else if sub.first().copied() == Some("industry-backfill") { Some(native_industry::run(&sub[1..])) }
+                          // W591：按 job_id 从 scan_results 重建并刷新历史报告（展示层修复后刷新用）
+                          else if sub.first().copied() == Some("regen-report") {
+                              let jid = sub.get(1).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+                              if jid <= 0 { Some(Err("用法: regen-report <job_id>".into())) }
+                              else {
+                                  let s = SqlClient::from_env();
+                                  Some(native_scan_report::regen_report(&s, jid))
+                              }
+                          }
                           // E-2（W537）：编排层子命令（scan/watch/daily），在 native_maintain 之前拦截。
                           else if let Some(r) = native_cli_orch::run(&sub) { Some(r) }
                           else { native_maintain::run(&sub) };
@@ -835,6 +844,8 @@ async fn scan_table_handler(
     // W542-3：与 rows 平行的拼音首字母数组（小写），供前端筛选框做首字母匹配；
     // 不改变 build_row 的 66 列金标结构，仅新增一个响应字段。
     let mut initials: Vec<String> = Vec::new();
+    // W591：个股行「指数研判」列用大盘（上证指数）研判兜底，整列不再全为「—」。
+    let market_judge = native_market_detail::market_judge_value(&st.sql);
     let rows: Vec<Value> = items.iter().filter_map(|item| {
         let payload = item.get("payload_json")?;
         let keep = match adv {
@@ -856,7 +867,7 @@ async fn scan_table_handler(
         } else { raw_board.to_string() };
         let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
         initials.push(pinyin::initials(name).to_lowercase());
-        Value::Array(scan_table::build_row(&payload, i + 1, &board))
+        Value::Array(scan_table::build_row_with_market(&payload, i + 1, &board, &market_judge))
     }).collect();
     Ok(Json(json!({
         "ok": true, "job_id": q.job_id, "n": rows.len(),

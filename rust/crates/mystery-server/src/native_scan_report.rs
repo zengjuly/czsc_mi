@@ -175,9 +175,11 @@ fn yearline_deduct_detail(p: &Value) -> String {
 }
 
 fn summary_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
+    // W591：个股行「指数研判」列用大盘（上证指数）研判兜底。
+    let market_judge = crate::native_market_detail::market_judge_value(sql);
     rows.iter().enumerate().map(|(i, p)| {
         let board = tdx_board_of(sql, p);
-        let mut row = crate::scan_table::build_row(p, i + 1, &board);
+        let mut row = crate::scan_table::build_row_with_market(p, i + 1, &board, &market_judge);
         // W589：追加「扣分明细」文本列（hard 模式/旧快照无明细 → 空串）。
         row.push(json!(yearline_deduct_detail(p)));
         row
@@ -359,9 +361,11 @@ fn write_html(sql: &SqlClient, path: &PathBuf, rows: &[Value], diag: &Value, qa:
     s.push_str("<table><thead><tr>");
     for (n, _) in cols { s.push_str(&format!("<th>{}</th>", n)); }
     s.push_str("</tr></thead><tbody>");
+    // W591：个股行「指数研判」列用大盘（上证指数）研判兜底。
+    let market_judge = crate::native_market_detail::market_judge_value(sql);
     for (i, p) in rows.iter().enumerate() {
         let board = tdx_board_of(sql, p);
-        let row = crate::scan_table::build_row(p, i + 1, &board);
+        let row = crate::scan_table::build_row_with_market(p, i + 1, &board, &market_judge);
         s.push_str("<tr>");
         for v in row {
             let t = match &v {
@@ -453,6 +457,32 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
         "ok": true, "xlsx": xlsx.to_string_lossy(), "html": html.to_string_lossy(),
         "qa": qa, "n": rows.len(), "job_id": job_id,
     }))
+}
+
+/// W591 运维：按 job_id 从 scan_results 的 payload 重建 rows 并重新生成报告，
+/// 用于在展示层逻辑修复后刷新历史 job 报告（不重算评分/信号，不发通知）。
+/// 用法：`mystery-server --cli regen-report 78`
+pub fn regen_report(sql: &SqlClient, job_id: i64) -> Result<Value, String> {
+    let rs = sql.exec_blocking(
+        "SELECT payload_json FROM scan_results WHERE job_id=? ORDER BY rowid ASC",
+        vec![json!(job_id)],
+    )?;
+    let mut rows: Vec<Value> = Vec::new();
+    for r in &rs.rows {
+        if let Some(s) = rs.str_at(r, "payload_json") {
+            if let Ok(v) = serde_json::from_str::<Value>(&s) {
+                if v.get("symbol").and_then(|x| x.as_str()).unwrap_or("").is_empty() { continue; }
+                rows.push(v);
+            }
+        }
+    }
+    if rows.is_empty() { return Err(format!("job {} 无 scan_results payload", job_id)); }
+    rows.sort_by(|a, b| {
+        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    write_report(sql, job_id, &rows, "watchlist")
 }
 
 /// 飞书 scan 通道文本通知（对齐 Python scan_notify.compose_text）。

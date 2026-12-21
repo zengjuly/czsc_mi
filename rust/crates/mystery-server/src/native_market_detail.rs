@@ -242,6 +242,21 @@ pub fn analyze_index_native(sql: &SqlClient, code: &str, name: &str) -> Value {
     out
 }
 
+/// W591：扫描表/Excel「指数研判」列个股行的大盘研判兜底。
+/// 取上证指数（sh.000001）的研判，返回可供 index_analysis_cell 渲染的对象
+/// （含 above_year / year_dist_pct / ma_aligned）。无数据时返回 Null。
+pub fn market_judge_value(sql: &SqlClient) -> Value {
+    let d = analyze_index_native(sql, "sh.000001", "上证指数");
+    if !d.get("has_data").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Value::Null;
+    }
+    json!({
+        "above_year": d.get("above_year").cloned().unwrap_or(Value::Null),
+        "year_dist_pct": d.get("year_dist_pct").cloned().unwrap_or(Value::Null),
+        "ma_aligned": d.get("ma_aligned").cloned().unwrap_or(Value::Null),
+    })
+}
+
 /// Pearson 相关系数（对齐 numpy.corrcoef）。
 fn pearson(a: &[f64], b: &[f64]) -> Option<f64> {
     if a.len() != b.len() || a.len() < 15 { return None; }
