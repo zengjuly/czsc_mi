@@ -287,7 +287,9 @@ def yearline_filter_cache_tag() -> str:
     """
     from .runtime_settings import yearline_filter_cfg
     cfg = yearline_filter_cfg()
-    sig = (f"M{cfg['mode']}|P{cfg['per_pct']}|C{cfg['cap']}|N{cfg['ma_period']}")
+    sig = (f"M{cfg['mode']}|P{cfg['per_pct']}|C{cfg['cap']}|N{cfg['ma_period']}"
+           f"|W{cfg['w_close_base']},{cfg['w_close_ma60']},{cfg['w_ma5_base']},"
+           f"{cfg['w_ma10_base']},{cfg['w_ma20_base']},{cfg['w_ma60_base']},{cfg['w_bull']}")
     return f'|YF[{sig}]'
 
 

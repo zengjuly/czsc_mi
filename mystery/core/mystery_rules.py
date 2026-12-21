@@ -374,6 +374,20 @@ class MysteryLogic:
         per_pct = float(cfg.get("per_pct", 1.0))
         cap = float(cfg.get("cap", 0.0))
         period = int(cfg.get("ma_period", 250) or 250)
+        # W590：7 项扣分比例（0..1，默认 1 = W587 现状）
+        def _w(key: str) -> float:
+            try:
+                v = float(cfg.get(key, 1.0))
+            except (ValueError, TypeError):
+                v = 1.0
+            return max(0.0, min(1.0, v))
+        w_close_base = _w("w_close_base")
+        w_close_ma60 = _w("w_close_ma60")
+        w_ma5_base = _w("w_ma5_base")
+        w_ma10_base = _w("w_ma10_base")
+        w_ma20_base = _w("w_ma20_base")
+        w_ma60_base = _w("w_ma60_base")
+        w_bull = _w("w_bull")
         last = data.iloc[-1]
 
         def val(col):
@@ -399,28 +413,34 @@ class MysteryLogic:
         detail = []
         total = 0.0
 
-        def add(name, price, base):
+        def add(name, price, base, weight):
             nonlocal total
             if price is None or base is None or base <= 0:
                 return
             dist_pct = abs(price - base) / base * 100.0
-            ded = dist_pct * per_pct
+            ded = dist_pct * per_pct * weight
             total += ded
-            detail.append(f"{name}偏离{dist_pct:.2f}%扣{ded:.1f}分")
+            if abs(weight - 1.0) < 1e-9:
+                detail.append(f"{name}偏离{dist_pct:.2f}%扣{ded:.1f}分")
+            else:
+                detail.append(f"{name}偏离{dist_pct:.2f}%扣{ded:.1f}分比例{weight:.2f}")
 
-        add("收盘价/基准均线", close, ma_base)
-        add("收盘价/MA60", close, ma60)
-        add("MA5/基准", ma5, ma_base)
-        add("MA10/基准", ma10, ma_base)
-        add("MA20/基准", ma20, ma_base)
-        add("MA60/基准", ma60, ma_base)
+        add("收盘价/基准均线", close, ma_base, w_close_base)
+        add("收盘价/MA60", close, ma60, w_close_ma60)
+        add("MA5/基准", ma5, ma_base, w_ma5_base)
+        add("MA10/基准", ma10, ma_base, w_ma10_base)
+        add("MA20/基准", ma20, ma_base, w_ma20_base)
+        add("MA60/基准", ma60, ma_base, w_ma60_base)
         # 均线多头排列：以 MA5 相对 MA10 倒挂幅度近似（多头排列 MA5>MA10 时为 0）
         bull_gap = 0.0
         if ma5 and ma5 > 0 and ma10 is not None:
             bull_gap = max((ma10 - ma5) / ma5, 0.0)
-        bull_ded = bull_gap * 100.0 * per_pct
+        bull_ded = bull_gap * 100.0 * per_pct * w_bull
         total += bull_ded
-        detail.append(f"均线多头排列倒挂{bull_gap * 100:.2f}%扣{bull_ded:.1f}分")
+        if abs(w_bull - 1.0) < 1e-9:
+            detail.append(f"均线多头排列倒挂{bull_gap * 100:.2f}%扣{bull_ded:.1f}分")
+        else:
+            detail.append(f"均线多头排列倒挂{bull_gap * 100:.2f}%扣{bull_ded:.1f}分比例{w_bull:.2f}")
 
         total = round(total, 1)
         if cap > 0:

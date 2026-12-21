@@ -32,6 +32,14 @@ fn yearline_filter_cfg_value() -> Option<Value> {
         ("MYSTERY_YLFILTER_PER_PCT", "per_pct"),
         ("MYSTERY_YLFILTER_CAP", "cap"),
         ("MYSTERY_YLFILTER_MA_PERIOD", "ma_period"),
+        // W590：7 项扣分比例（0..1）
+        ("MYSTERY_YLFILTER_W_CLOSE_BASE", "w_close_base"),
+        ("MYSTERY_YLFILTER_W_CLOSE_MA60", "w_close_ma60"),
+        ("MYSTERY_YLFILTER_W_MA5_BASE", "w_ma5_base"),
+        ("MYSTERY_YLFILTER_W_MA10_BASE", "w_ma10_base"),
+        ("MYSTERY_YLFILTER_W_MA20_BASE", "w_ma20_base"),
+        ("MYSTERY_YLFILTER_W_MA60_BASE", "w_ma60_base"),
+        ("MYSTERY_YLFILTER_W_BULL", "w_bull"),
     ];
     let mut out = serde_json::Map::new();
     // 1) 覆盖层文件

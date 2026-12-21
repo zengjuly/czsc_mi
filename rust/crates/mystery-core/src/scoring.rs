@@ -102,6 +102,14 @@ pub struct YearlineFilterCfg {
     pub per_pct: f64,     // 每偏离 1% 扣分（默认 1.0）
     pub cap: f64,         // 扣分上限，<=0 表示不封顶
     pub ma_period: usize, // 基准均线周期（默认 250）
+    // W590：7 项扣分各自的比例系数（0..1，默认 1.0 = 与 W587 现状一致）。
+    pub w_close_base: f64,  // ①收盘价/基准均线
+    pub w_close_ma60: f64,  // ②收盘价/MA60
+    pub w_ma5_base: f64,    // ③MA5/基准
+    pub w_ma10_base: f64,   // ④MA10/基准
+    pub w_ma20_base: f64,   // ⑤MA20/基准
+    pub w_ma60_base: f64,   // ⑥MA60/基准
+    pub w_bull: f64,        // ⑦均线多头倒挂
 }
 
 impl Default for YearlineFilterCfg {
@@ -111,6 +119,13 @@ impl Default for YearlineFilterCfg {
             per_pct: 1.0,
             cap: 0.0,
             ma_period: 250,
+            w_close_base: 1.0,
+            w_close_ma60: 1.0,
+            w_ma5_base: 1.0,
+            w_ma10_base: 1.0,
+            w_ma20_base: 1.0,
+            w_ma60_base: 1.0,
+            w_bull: 1.0,
         }
     }
 }
@@ -133,19 +148,39 @@ impl YearlineFilterCfg {
         if let Some(mp) = obj.get("ma_period").and_then(|x| x.as_i64()) {
             if (20..=250).contains(&mp) { c.ma_period = mp as usize; }
         }
+        // W590：7 项扣分比例（0..1），非法值回退 1.0。
+        for (key, slot) in [
+            ("w_close_base", &mut c.w_close_base),
+            ("w_close_ma60", &mut c.w_close_ma60),
+            ("w_ma5_base", &mut c.w_ma5_base),
+            ("w_ma10_base", &mut c.w_ma10_base),
+            ("w_ma20_base", &mut c.w_ma20_base),
+            ("w_ma60_base", &mut c.w_ma60_base),
+            ("w_bull", &mut c.w_bull),
+        ] {
+            if let Some(w) = obj.get(key).and_then(|x| x.as_f64()) {
+                if w.is_finite() && (0.0..=1.0).contains(&w) { *slot = w; }
+            }
+        }
         c
     }
 }
 
 /// 距离扣分结果：(总扣分, 明细文本列表)。
-/// 每项按「|价格-基准| / 基准 × 100 × per_pct」扣分，合计受 cap 约束。
-fn distance_deduction_item(name: &str, price: f64, base: f64, per_pct: f64) -> (f64, String) {
+/// 每项按「|价格-基准| / 基准 × 100 × per_pct × 该项比例」扣分，合计受 cap 约束。
+/// W590：`weight` 为该扣分项的比例系数（0..1）；1.0 时明细文本与旧版完全一致（零 diff）。
+fn distance_deduction_item(name: &str, price: f64, base: f64, per_pct: f64, weight: f64) -> (f64, String) {
     if base <= 0.0 || !price.is_finite() || !base.is_finite() {
         return (0.0, String::new());
     }
     let dist_pct = ((price - base).abs() / base) * 100.0;
-    let deduct = dist_pct * per_pct;
-    (deduct, format!("{}偏离{:.2}%扣{:.1}分", name, dist_pct, deduct))
+    let deduct = dist_pct * per_pct * weight;
+    let txt = if (weight - 1.0).abs() < 1e-9 {
+        format!("{}偏离{:.2}%扣{:.1}分", name, dist_pct, deduct)
+    } else {
+        format!("{}偏离{:.2}%扣{:.1}分比例{:.2}", name, dist_pct, deduct, weight)
+    };
+    (deduct, txt)
 }
 
 /// 按年线滤网 7 项条件的绝对距离百分比计算扣分（distance 模式）。
@@ -158,15 +193,15 @@ pub fn yearline_distance_deduction(
     let mut total = 0.0f64;
     let mut detail = Vec::new();
     // 1) 收盘价 vs 基准均线
-    let (d, t) = distance_deduction_item("收盘价/基准均线", close, ma_base, cfg.per_pct);
+    let (d, t) = distance_deduction_item("收盘价/基准均线", close, ma_base, cfg.per_pct, cfg.w_close_base);
     total += d; if !t.is_empty() { detail.push(t); }
     // 2) 收盘价 vs MA60
-    let (d, t) = distance_deduction_item("收盘价/MA60", close, ma60, cfg.per_pct);
+    let (d, t) = distance_deduction_item("收盘价/MA60", close, ma60, cfg.per_pct, cfg.w_close_ma60);
     total += d; if !t.is_empty() { detail.push(t); }
     // 3-6) 各均线 vs 基准均线
-    for (nm, v) in [("MA5/基准", ma5), ("MA10/基准", ma10),
-                    ("MA20/基准", ma20), ("MA60/基准", ma60)] {
-        let (d, t) = distance_deduction_item(nm, v, ma_base, cfg.per_pct);
+    for (nm, v, w) in [("MA5/基准", ma5, cfg.w_ma5_base), ("MA10/基准", ma10, cfg.w_ma10_base),
+                       ("MA20/基准", ma20, cfg.w_ma20_base), ("MA60/基准", ma60, cfg.w_ma60_base)] {
+        let (d, t) = distance_deduction_item(nm, v, ma_base, cfg.per_pct, w);
         total += d; if !t.is_empty() { detail.push(t); }
     }
     // 7) 均线多头排列：以 MA5 相对 MA10 的倒挂幅度近似（多头排列时 MA5>MA10>MA20>MA60；
@@ -174,9 +209,14 @@ pub fn yearline_distance_deduction(
     let bull_gap = if ma5 > 0.0 {
         ((ma10 - ma5) / ma5).max(0.0)
     } else { 0.0 };
-    let bull_deduct = bull_gap * 100.0 * cfg.per_pct;
+    let bull_deduct = bull_gap * 100.0 * cfg.per_pct * cfg.w_bull;
     total += bull_deduct;
-    detail.push(format!("均线多头排列倒挂{:.2}%扣{:.1}分", bull_gap * 100.0, bull_deduct));
+    let bull_txt = if (cfg.w_bull - 1.0).abs() < 1e-9 {
+        format!("均线多头排列倒挂{:.2}%扣{:.1}分", bull_gap * 100.0, bull_deduct)
+    } else {
+        format!("均线多头排列倒挂{:.2}%扣{:.1}分比例{:.2}", bull_gap * 100.0, bull_deduct, cfg.w_bull)
+    };
+    detail.push(bull_txt);
 
     total = py_round1(total);
     if cfg.cap > 0.0 {

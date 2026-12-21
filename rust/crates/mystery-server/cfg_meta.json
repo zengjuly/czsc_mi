@@ -792,20 +792,104 @@
             250,
             10
           ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_CLOSE_BASE",
+          "①收盘价/基准均线 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_CLOSE_MA60",
+          "②收盘价/MA60 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_MA5_BASE",
+          "③MA5/基准 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_MA10_BASE",
+          "④MA10/基准 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_MA20_BASE",
+          "⑤MA20/基准 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_MA60_BASE",
+          "⑥MA60/基准 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
+        ],
+        [
+          "MYSTERY_YLFILTER_W_BULL",
+          "⑦均线多头倒挂 扣分比例(0-1)",
+          "number",
+          [
+            0,
+            1,
+            0.05
+          ]
         ]
       ],
       "defaults": {
         "MYSTERY_YLFILTER_MODE": "hard",
         "MYSTERY_YLFILTER_PER_PCT": "1",
         "MYSTERY_YLFILTER_CAP": "0",
-        "MYSTERY_YLFILTER_MA_PERIOD": "250"
+        "MYSTERY_YLFILTER_MA_PERIOD": "250",
+        "MYSTERY_YLFILTER_W_CLOSE_BASE": "1",
+        "MYSTERY_YLFILTER_W_CLOSE_MA60": "1",
+        "MYSTERY_YLFILTER_W_MA5_BASE": "1",
+        "MYSTERY_YLFILTER_W_MA10_BASE": "1",
+        "MYSTERY_YLFILTER_W_MA20_BASE": "1",
+        "MYSTERY_YLFILTER_W_MA60_BASE": "1",
+        "MYSTERY_YLFILTER_W_BULL": "1"
       },
       "override": "yearline_filter_override.json",
       "env_map": {
         "MYSTERY_YLFILTER_MODE": "MYSTERY_YLFILTER_MODE",
         "MYSTERY_YLFILTER_PER_PCT": "MYSTERY_YLFILTER_PER_PCT",
         "MYSTERY_YLFILTER_CAP": "MYSTERY_YLFILTER_CAP",
-        "MYSTERY_YLFILTER_MA_PERIOD": "MYSTERY_YLFILTER_MA_PERIOD"
+        "MYSTERY_YLFILTER_MA_PERIOD": "MYSTERY_YLFILTER_MA_PERIOD",
+        "MYSTERY_YLFILTER_W_CLOSE_BASE": "MYSTERY_YLFILTER_W_CLOSE_BASE",
+        "MYSTERY_YLFILTER_W_CLOSE_MA60": "MYSTERY_YLFILTER_W_CLOSE_MA60",
+        "MYSTERY_YLFILTER_W_MA5_BASE": "MYSTERY_YLFILTER_W_MA5_BASE",
+        "MYSTERY_YLFILTER_W_MA10_BASE": "MYSTERY_YLFILTER_W_MA10_BASE",
+        "MYSTERY_YLFILTER_W_MA20_BASE": "MYSTERY_YLFILTER_W_MA20_BASE",
+        "MYSTERY_YLFILTER_W_MA60_BASE": "MYSTERY_YLFILTER_W_MA60_BASE",
+        "MYSTERY_YLFILTER_W_BULL": "MYSTERY_YLFILTER_W_BULL"
       }
     }
   }

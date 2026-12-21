@@ -627,12 +627,33 @@ YLFILTER_ENV_KEYS: tuple = (
     "MYSTERY_YLFILTER_PER_PCT",     # 每偏离 1% 扣分，默认 1
     "MYSTERY_YLFILTER_CAP",         # 扣分上限（0=不封顶）
     "MYSTERY_YLFILTER_MA_PERIOD",   # 基准均线周期，默认 250
+    # W590：7 项扣分各自的比例系数（0..1，默认 1 = 与 W587 现状一致）
+    "MYSTERY_YLFILTER_W_CLOSE_BASE",  # ①收盘价/基准均线
+    "MYSTERY_YLFILTER_W_CLOSE_MA60",  # ②收盘价/MA60
+    "MYSTERY_YLFILTER_W_MA5_BASE",    # ③MA5/基准
+    "MYSTERY_YLFILTER_W_MA10_BASE",   # ④MA10/基准
+    "MYSTERY_YLFILTER_W_MA20_BASE",   # ⑤MA20/基准
+    "MYSTERY_YLFILTER_W_MA60_BASE",   # ⑥MA60/基准
+    "MYSTERY_YLFILTER_W_BULL",        # ⑦均线多头倒挂
+)
+YLFILTER_WEAK_KEYS: tuple = (
+    "MYSTERY_YLFILTER_W_CLOSE_BASE", "MYSTERY_YLFILTER_W_CLOSE_MA60",
+    "MYSTERY_YLFILTER_W_MA5_BASE", "MYSTERY_YLFILTER_W_MA10_BASE",
+    "MYSTERY_YLFILTER_W_MA20_BASE", "MYSTERY_YLFILTER_W_MA60_BASE",
+    "MYSTERY_YLFILTER_W_BULL",
 )
 YLFILTER_DEFAULTS: Dict[str, str] = {
     "MYSTERY_YLFILTER_MODE": "hard",
     "MYSTERY_YLFILTER_PER_PCT": "1",
     "MYSTERY_YLFILTER_CAP": "0",
     "MYSTERY_YLFILTER_MA_PERIOD": "250",
+    "MYSTERY_YLFILTER_W_CLOSE_BASE": "1",
+    "MYSTERY_YLFILTER_W_CLOSE_MA60": "1",
+    "MYSTERY_YLFILTER_W_MA5_BASE": "1",
+    "MYSTERY_YLFILTER_W_MA10_BASE": "1",
+    "MYSTERY_YLFILTER_W_MA20_BASE": "1",
+    "MYSTERY_YLFILTER_W_MA60_BASE": "1",
+    "MYSTERY_YLFILTER_W_BULL": "1",
 }
 def _yearline_filter_override_path() -> Path:
     """W587：年线滤网规则由 Web(Rust) 写入 cfg_meta.override_dir
@@ -697,7 +718,7 @@ def yearline_filter_options_display() -> Dict[str, str]:
 
 
 def yearline_filter_cfg() -> Dict[str, Any]:
-    """供评分层使用的规范化配置：mode / per_pct / cap / ma_period。"""
+    """供评分层使用的规范化配置：mode / per_pct / cap / ma_period + W590 七项比例。"""
     eff = yearline_filter_options_display()
     mode = str(eff.get("MYSTERY_YLFILTER_MODE", "hard")).strip().lower()
     if mode not in ("hard", "distance", "off"):
@@ -714,8 +735,17 @@ def yearline_filter_cfg() -> Dict[str, Any]:
         ma_period = int(float(eff.get("MYSTERY_YLFILTER_MA_PERIOD", "250")))
     except (ValueError, TypeError):
         ma_period = 250
-    return {"mode": mode, "per_pct": max(0.0, per_pct),
-            "cap": max(0.0, cap), "ma_period": max(20, min(250, ma_period))}
+    out: Dict[str, Any] = {"mode": mode, "per_pct": max(0.0, per_pct),
+                           "cap": max(0.0, cap), "ma_period": max(20, min(250, ma_period))}
+    # W590：7 项扣分比例（0..1，默认 1），非法值回退 1
+    # MYSTERY_YLFILTER_W_CLOSE_BASE -> w_close_base
+    for k in YLFILTER_WEAK_KEYS:
+        try:
+            w = float(eff.get(k, "1"))
+        except (ValueError, TypeError):
+            w = 1.0
+        out[k.replace("MYSTERY_YLFILTER_", "").lower()] = max(0.0, min(1.0, w))
+    return out
 
 
 __all__ = [
@@ -745,7 +775,7 @@ __all__ = [
     "MINUTE_ENV_KEYS", "MINUTE_DEFAULTS", "MINUTE_OVERRIDE_PATH",
     "load_minute_override", "save_minute_override", "clear_minute_override",
     "minute_override_exists", "minute_options_effective", "minute_cross_options",
-    "YLFILTER_ENV_KEYS", "YLFILTER_DEFAULTS", "YLFILTER_OVERRIDE_PATH",
+    "YLFILTER_ENV_KEYS", "YLFILTER_WEAK_KEYS", "YLFILTER_DEFAULTS", "YLFILTER_OVERRIDE_PATH",
     "load_yearline_filter_override", "save_yearline_filter_override",
     "clear_yearline_filter_override", "yearline_filter_override_exists",
     "yearline_filter_options_effective", "yearline_filter_options_display",
