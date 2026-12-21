@@ -3777,10 +3777,16 @@ fn StockFullView() -> impl IntoView {
                                 let sig = jobject(&my, "signal");
                                 let yl_mode = jstr(&sig, "年线滤网模式");
                                 let yl_deduct = jf64(&sig, "年线滤网扣分");
-                                let yl_detail: Vec<String> = jarr(&sig, "详情").into_iter()
+                                // W589：提取扣分明细整条文本，并把 [..] 内的分项拆成逐项表格。
+                                let yl_detail_raw: String = jarr(&sig, "详情").into_iter()
                                     .map(|x| vstr(&x))
-                                    .filter(|s| s.contains("年线") || s.contains("扣分") || s.contains("滤网"))
-                                    .collect();
+                                    .find(|s| s.contains("年线滤网距离扣分"))
+                                    .unwrap_or_default();
+                                let yl_items: Vec<String> = if let Some(a) = yl_detail_raw.find('[') {
+                                    let inner = yl_detail_raw[a + 1..].trim_end_matches(']').trim();
+                                    inner.split(';').map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty()).collect()
+                                } else { Vec::new() };
                                 let mode_txt = match yl_mode.as_str() {
                                     "distance" => "距离扣分".to_string(),
                                     "off" => "关闭（不参与评分）".to_string(),
@@ -3792,8 +3798,16 @@ fn StockFullView() -> impl IntoView {
                                     <summary>"年线滤网评分规则: " {mode_txt.clone()}
                                         {if yl_mode == "distance" { format!(" · 扣分 {} 分", yl_deduct) } else { String::new() }}</summary>
                                     <p class="muted">"当前规则决定年线滤网如何影响综合评分；切换到「距离扣分」后，这里显示扣了多少分及逐项依据。"</p>
-                                    {if !yl_detail.is_empty() {
-                                        view! { <ul>{yl_detail.iter().map(|s| view! { <li>{s.clone()}</li> }).collect::<Vec<_>>()}</ul> }.into_any()
+                                    {if !yl_items.is_empty() {
+                                        view! { <div>
+                                            <p><strong>"扣分合计: "</strong>{format!("{:.1} 分", yl_deduct)}</p>
+                                            <div class="table-wrap"><table class="grid">
+                                                <tr><th>"逐项扣分明细（偏离% → 扣分）"</th></tr>
+                                                {yl_items.iter().map(|s| view! { <tr><td>{s.clone()}</td></tr> }).collect::<Vec<_>>()}
+                                            </table></div>
+                                        </div> }.into_any()
+                                    } else if !yl_detail_raw.is_empty() {
+                                        view! { <p>{yl_detail_raw.clone()}</p> }.into_any()
                                     } else { view! { <p class="muted">"（当前为一刀切模式，无距离扣分明细）"</p> }.into_any() }}
                                 </details> }
                             }

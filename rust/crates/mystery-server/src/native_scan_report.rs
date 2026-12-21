@@ -132,7 +132,9 @@ fn write_sheet(ws: &mut Worksheet, header: &[&str], rows: &[Vec<Value>]) -> Resu
     }
     // 列宽： prayed 最小 10，长文本列 42。
     for (c, h) in header.iter().enumerate() {
-        let w = if h.contains("结论") || h.contains("研判") || h.contains("形态") || h.contains("观察") {
+        let w = if h.contains("扣分明细") {
+            72  // W589：扣分明细文本较长，单独放宽并自动换行
+        } else if h.contains("结论") || h.contains("研判") || h.contains("形态") || h.contains("观察") {
             42
         } else if h.contains("代码") || h.contains("过滤") || h.contains("滤网") {
             16
@@ -155,10 +157,30 @@ fn tdx_board_of(sql: &SqlClient, p: &Value) -> String {
 }
 
 /// 汇总报告 sheet：列名来自 scan_table::COLUMNS，数据来自 build_row（已对拍零差异）。
+/// W589：从 payload 的 mystery.signal.详情 中提取年线滤网扣分明细文本。
+/// 该文本由评分层写入（如「年线滤网距离扣分(基准MA250): -6.2分 [收盘价/基准均线偏离1.32%扣1.3分; ...]」）。
+fn yearline_deduct_detail(p: &Value) -> String {
+    let sig = p.get("mystery").and_then(|m| m.get("signal"));
+    let Some(details) = sig.and_then(|s| s.get("详情")).and_then(|d| d.as_array()) else {
+        return String::new();
+    };
+    for d in details {
+        if let Some(s) = d.as_str() {
+            if s.contains("年线滤网距离扣分") || (s.contains("扣分") && s.contains("基准")) {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 fn summary_rows(sql: &SqlClient, rows: &[Value]) -> Vec<Vec<Value>> {
     rows.iter().enumerate().map(|(i, p)| {
         let board = tdx_board_of(sql, p);
-        crate::scan_table::build_row(p, i + 1, &board)
+        let mut row = crate::scan_table::build_row(p, i + 1, &board);
+        // W589：追加「扣分明细」文本列（hard 模式/旧快照无明细 → 空串）。
+        row.push(json!(yearline_deduct_detail(p)));
+        row
     }).collect()
 }
 
@@ -390,7 +412,9 @@ pub fn write_report(sql: &SqlClient, job_id: i64, rows: &[Value], kind: &str) ->
     {
         let ws = wb.add_worksheet();
         ws.set_name("汇总报告").map_err(|e| format!("命名 sheet: {}", e))?;
-        let names: Vec<&str> = crate::scan_table::COLUMNS.iter().map(|(n, _)| *n).collect();
+        let mut names: Vec<&str> = crate::scan_table::COLUMNS.iter().map(|(n, _)| *n).collect();
+        // W589：汇总表追加扣分明细文本列（与 summary_rows 末尾追加值对应）。
+        names.push("扣分明细");
         write_sheet(ws, &names, &summary_rows(sql, rows)).map_err(|e| format!("汇总报告: {}", e))?;
         if !qa.is_empty() {
             ws.write_string_with_format((rows.len() + 3) as u32, 0, qa.as_str(), &Format::new().set_bold())
