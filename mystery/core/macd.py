@@ -16,7 +16,9 @@
 """
 from __future__ import annotations
 
-from typing import Dict, List, Sequence
+import os
+from datetime import datetime
+from typing import Dict, List, Optional, Sequence
 
 
 def ema(values: Sequence[float], period: int) -> List[float]:
@@ -185,3 +187,32 @@ def summarize(result: Dict[str, object]) -> Dict[str, object]:
         "cross": result.get("cross"),
         "bars": result.get("bars"),
     }
+
+
+# ---- W596：分钟监控公共常量与未收盘 bar 剔除（从已删除的 minute_macd.py 迁入）----
+_MIN_BARS = 40  # MACD 最少根数（W150c）
+_DEADZONE_ABS = float(os.environ.get("MYSTERY_MACD_DEADZONE_ABS", "0.01"))
+_DEADZONE_REL = float(os.environ.get("MYSTERY_MACD_DEADZONE_REL", "0.02"))
+
+
+def _drop_unclosed_bar(bars: List[Dict], now: Optional[datetime] = None) -> List[Dict]:
+    """W184：剔除仍在形成中的最后一根 bar，避免盘中半成品触发假交叉。
+
+    30m/60m bar 的 dt 是该 bar 对应时段的结束时刻；盘中若 now 早于该时刻，
+    说明这根还没走完，从尾部连续剔除 dt 时刻 > now 的 bar。
+    """
+    if not bars:
+        return bars
+    now = now or datetime.now()
+    out = list(bars)
+    while out:
+        dt_str = out[-1].get("dt") or ""
+        try:
+            bar_dt = datetime.strptime(dt_str[:16], "%Y-%m-%d %H:%M")
+        except (ValueError, TypeError):
+            break
+        if bar_dt > now:
+            out.pop()
+        else:
+            break
+    return out

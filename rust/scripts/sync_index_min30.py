@@ -155,19 +155,6 @@ def _aggregate_60min(bars_30: List[Dict]) -> List[Dict]:
     return out
 
 
-def _write_macd_state(repo, code: str, bars: List[Dict], freq: str) -> Optional[Dict]:
-    """算 MACD 并写 macd_state（与个股 minute_macd 同口径）。"""
-    from mystery.core.macd import macd, summarize
-    closes = [b["close"] for b in bars if b.get("close") is not None]
-    if len(closes) < 40:
-        return None
-    r = macd(closes, deadzone_abs=_DEADZONE_ABS, deadzone_rel=_DEADZONE_REL)
-    summary = summarize(r)
-    ts = bars[-1]["dt"] + ":00" if len(bars[-1]["dt"]) == 16 else bars[-1]["dt"]
-    repo.put_state(code, freq, summary, ts)
-    return summary
-
-
 def sync_one(repo, code: str, kind: str, req_code: str, limit: int,
              dry_run: bool) -> Dict:
     bars30 = fetch_bars(kind, req_code, limit)
@@ -183,11 +170,9 @@ def sync_one(repo, code: str, kind: str, req_code: str, limit: int,
     n30 = repo.upsert_bars(code, bars30, "30m")
     bars60 = _aggregate_60min(bars30)
     n60 = repo.upsert_bars(code, bars60, "60m") if bars60 else 0
-    s30 = _write_macd_state(repo, code, bars30, "30m")
-    s60 = _write_macd_state(repo, code, bars60, "60m") if bars60 else None
-    res.update({"wrote30": n30, "wrote60": n60, "bars60": len(bars60),
-                "macd30": (s30 or {}).get("state"), "macd60": (s60 or {}).get("state"),
-                "ok": True})
+    # W596：macd_state 唯一写入者为 Rust（minute-macd state-update），
+    # 本脚本只负责外部数据源取数与写 K 线，避免双口径漂移。
+    res.update({"wrote30": n30, "wrote60": n60, "bars60": len(bars60), "ok": True})
     return res
 
 
@@ -195,6 +180,20 @@ def _ensure_prod_db() -> None:
     """确保 Min30Repo 写入生产库（未 source .stockrc 时兜底，防止误写默认库）。"""
     if not os.environ.get("MYSTERY_DB_PATH"):
         os.environ["MYSTERY_DB_PATH"] = "/home/ubuntu/stock/data/db/mystery_cache.db"
+
+
+def _rust_state_update(codes: List[str]) -> Dict:
+    """W596：调用 Rust 统一计算并写 macd_state（不发通知、不写冷却）。"""
+    if not codes:
+        return {"ok": True, "updated": 0}
+    import subprocess
+    bin_path = os.environ.get("MYSTERY_NATIVE_BIN", "/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server")
+    cmd = [bin_path, "--cli", "minute-macd", "state-update", "--symbols", ",".join(codes)]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        return json.loads(out.stdout.strip().splitlines()[-1]) if out.returncode == 0 and out.stdout.strip() else {"ok": False, "error": out.stderr[-200:]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:160]}
 
 
 def run(targets: Dict[str, tuple], limit: int, dry_run: bool) -> Dict:
@@ -208,8 +207,11 @@ def run(targets: Dict[str, tuple], limit: int, dry_run: bool) -> Dict:
             results.append(sync_one(repo, code, kind, req_code, limit, dry_run))
         except Exception as e:
             results.append({"code": code, "ok": False, "error": str(e)[:160]})
-    return {"ok": all(r.get("ok") for r in results),
+    state_update = {"ok": True, "updated": 0} if dry_run else _rust_state_update(
+        [r["code"] for r in results if r.get("ok")])
+    return {"ok": all(r.get("ok") for r in results) and state_update.get("ok", False),
             "synced_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "state_update": state_update,
             "results": results}
 
 

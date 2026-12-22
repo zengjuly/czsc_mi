@@ -1024,6 +1024,42 @@ fn fmt_num(v: &Value) -> String {
     }
 }
 
+/// W596：仅更新指定代码的 macd_state（供外部数据源同步脚本调用），
+/// 不检测翻转、不发通知、不写冷却表；state=raw 供展示，notify_state 保留差分基准。
+fn state_update(conn: &mut Connection, args: &[&str], codes: &[String]) -> Result<Value, String> {
+    let ts = now_str(args);
+    let now_dt = now_from_args(args);
+    let da = env_f64("MYSTERY_MACD_DEADZONE_ABS", 0.01);
+    let dr = env_f64("MYSTERY_MACD_DEADZONE_REL", 0.02);
+    let cfg = minute_cfg();
+    let mut updated = 0usize;
+    for code in codes {
+        let states = analyze_one(conn, code, &now_dt, da, dr, &cfg);
+        let Some(obj) = states.as_object() else { continue };
+        for (freq, summ) in obj {
+            let raw = summ.get("raw_state").and_then(|v| v.as_str())
+                .or_else(|| summ.get("state").and_then(|v| v.as_str())).unwrap_or("");
+            let cur = summ.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let prev = get_state(conn, code, freq);
+            let prev_notify = prev.as_ref()
+                .and_then(|p| p.get("notify_state").and_then(|v| v.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| prev.as_ref().and_then(|p| p.get("state").and_then(|v| v.as_str())).map(|s| s.to_string()))
+                .unwrap_or_default();
+            let notify_state = if matches!(cur, "金叉" | "死叉") && matches!(raw, "金叉" | "死叉") {
+                raw.to_string()
+            } else { prev_notify };
+            let mut to_store = summ.clone();
+            to_store["state"] = json!(raw);
+            to_store["notify_state"] = json!(notify_state);
+            put_state(conn, code, freq, &to_store, &ts)?;
+            updated += 1;
+        }
+    }
+    Ok(json!({"ok": true, "codes": codes.len(), "updated": updated}))
+}
+
 // ---------------- 分发 ----------------
 pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
     if args.first() != Some(&"minute-macd") { return None; }
@@ -1050,6 +1086,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
             Ok(json!({"text": format_notification(&arr, first, 60)}))
         }
         "doctor" => doctor(&conn, healed60),
+        "state-update" => state_update(&mut conn, args, &codes),
         "sync" => sync_watchlist(&mut conn, args, &codes),
         "rebuild" => rebuild_history(&mut conn, args, &codes),
         "rebuild-60m" => rebuild_60m(&mut conn, &codes),
@@ -1190,6 +1227,31 @@ mod tests {
         assert!(in_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 15:01:00", 120));
         assert!(!in_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 16:32:00", 120));
         assert!(!in_cooldown(&conn, "159742.SZ", "30m", "金叉", "2026-12-22 15:01:00", 120));
+    }
+
+    #[test]
+    fn test_state_update_writes_raw_and_notify_state() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        let mut v = 10.0;
+        for d in 1..=40 {
+            for slot in 0..2 {
+                v += if (d + slot) % 7 < 3 { 0.3 } else { -0.2 };
+                let day = format!("2026-11-{:02}", d);
+                let hh = if slot == 0 { "10:30" } else { "11:30" };
+                let dt = format!("{} {}", day, hh);
+                conn.execute(
+                    "INSERT OR REPLACE INTO stock_kline_min30 (code,period,dt,close) VALUES (?,?,?,?)",
+                    params!["159742.SZ", "30m", dt, v],
+                ).unwrap();
+            }
+        }
+        let r = state_update(&mut conn, &["--now", "2026-12-22 15:00:00"], &["159742.SZ".to_string()]).unwrap();
+        assert_eq!(r["ok"], json!(true));
+        assert!(r["updated"].as_u64().unwrap() >= 1);
+        let st = get_state(&conn, "159742.SZ", "30m").unwrap();
+        assert!(st["notify_state"].as_str().unwrap().len() > 0);
+        assert_eq!(st["ts"], json!("2026-12-22 15:00:00"));
     }
 
     #[test]

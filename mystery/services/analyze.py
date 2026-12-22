@@ -465,7 +465,7 @@ def _minute_ma_of(symbol: str) -> Dict[str, Any]:
         return {}
     try:
         from ..core.macd import ma_cross as _ma_cross
-        from .minute_macd import _drop_unclosed_bar, _MIN_BARS
+        from ..core.macd import _drop_unclosed_bar, _MIN_BARS
         # 周期取 minute 组配置（默认 5/10），与 W573 Web 配置口径一致；
         # 死区用 W573 的 deadzone_rel，保证「粘合」显示与盘中判断同步。
         from .runtime_settings import minute_cross_options
@@ -501,8 +501,8 @@ def _refresh_macid_if_stale(repo, symbol: str, freq: str, st: Dict[str, Any]) ->
     try:
         from datetime import datetime as _dt
         from ..core.macd import macd as _macd
-        from .minute_macd import (_drop_unclosed_bar, _MIN_BARS,
-                                  _DEADZONE_ABS, _DEADZONE_REL)
+        from ..core.macd import (_drop_unclosed_bar, _MIN_BARS,
+                                 _DEADZONE_ABS, _DEADZONE_REL)
         bars = repo.load_bars(symbol, freq)
         kept = _drop_unclosed_bar(bars)
         if len(kept) < _MIN_BARS:

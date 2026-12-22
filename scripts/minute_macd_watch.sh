@@ -52,11 +52,17 @@ fi
 
 set -a; source "$CFG"; set +a
 export MYSTERY_DB_PATH="${MYSTERY_DB_PATH:-$STOCK_DIR/data/db/mystery_cache.db}"
+# W596：minute-macd 已全量 Rust 化，直连 Rust 二进制，无 Python 回退
+RUST_BIN="${MYSTERY_NATIVE_BIN:-$BASE_DIR/czsc_rust_dev/rust/target/release/mystery-server}"
+if [ ! -x "$RUST_BIN" ]; then
+  echo "[$(date '+%F %T')] 未找到 Rust 二进制: $RUST_BIN" >> "$LOG"
+  exit 127
+fi
 
 echo "[$(date '+%F %T')] ===== MACD监控开始 =====" >> "$LOG"
 cd "$BASE" || exit 1
 # run = sync + detect + 有变更才通知（首次全量上报基线）
-"$VENV" minute-macd run >> "$LOG" 2>&1
+"$RUST_BIN" --cli minute-macd run >> "$LOG" 2>&1
 rc=$?
 echo "[$(date '+%F %T')] MACD监控结束 rc=$rc =====" >> "$LOG"
 exit $rc
