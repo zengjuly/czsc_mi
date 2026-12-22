@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""W560：修正从通达信 .blk 导入时被错误加 .SZ 后缀的债券/基金/指数。
+
+通达信 .blk 只有纯 6 位代码，无市场前缀、无名称。系统按股票规则
+（5/6/9→SH，其余→SZ）猜市场，把沪市债券/基金（16/03/000 段）误判为 .SZ。
+
+本脚本以通达信全量代码表 codes.db（53557 条，含 sh/sz/bj + 名称）为权威：
+  - 唯一命中 SH -> 改 .SH，用 tdx 名称
+  - 唯一命中 SZ -> 保持 .SZ，用 tdx 名称
+  - 沪深同码歧义 -> 保持原样（不臆断，避免误改）
+  - 表中查不到 -> 保持原样（保留已有名称）
+
+用法： --dry-run 只看改动清单；默认执行（写前备份）。
+"""
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import time
+
+WL = os.environ.get("MYSTERY_WATCHLIST", "/home/ubuntu/stock/czsc_mi/data/watchlist.json")
+TDX = os.environ.get("MYSTERY_TDX_CODES_DB", "/home/ubuntu/stock/tdx-api/data/database/codes.db")
+BAK = os.environ.get("MYSTERY_WL_BACKUP_DIR", "/home/ubuntu/.local/state/czsc-mi/watchlist_backups")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    con = sqlite3.connect(TDX)
+    by_code = {}
+    for code, name, ex in con.execute("select Code, Name, Exchange from codes"):
+        if not code or not name:
+            continue
+        by_code.setdefault(str(code).strip(), []).append((str(name).strip(), str(ex).upper()))
+    con.close()
+
+    wl = json.load(open(WL, encoding="utf-8"))
+    changed = []       # (old_symbol, new_symbol, old_name, new_name, reason)
+    out = []
+    seen = set()
+    stat = {"fix_sh": 0, "keep_sz": 0, "ambig": 0, "none": 0, "dup": 0}
+
+    for x in wl:
+        sym = x["symbol"]
+        digits = sym.split(".")[0]
+        cand = by_code.get(digits, [])
+        exs = set(e for _, e in cand)
+        new_sym, new_name = sym, x.get("name", "")
+
+        if len(cand) == 1:
+            name, ex = cand[0]
+            new_sym = "%s.%s" % (digits, ex)
+            new_name = name
+            if ex == "SH":
+                stat["fix_sh"] += 1
+                reason = "唯一命中沪市(%.6s)" % name
+            else:
+                stat["keep_sz"] += 1
+                reason = "唯一命中深市(%s)" % name
+        elif len(exs) > 1:
+            stat["ambig"] += 1
+            reason = "沪深同码歧义,保持原样"
+        else:
+            stat["none"] += 1
+            reason = "tdx表无,保持原样"
+
+        if new_sym != sym or new_name != x.get("name", ""):
+            changed.append((sym, new_sym, x.get("name", ""), new_name, reason))
+
+        if new_sym in seen:
+            stat["dup"] += 1
+            continue
+        seen.add(new_sym)
+        x["symbol"] = new_sym
+        x["name"] = new_name
+        out.append(x)
+
+    print("[fix] total", len(wl), "stat", stat)
+    print("[fix] changed", len(changed))
+    for old, new, oname, nname, reason in changed:
+        print("  %-14s -> %-14s  %-12s -> %-12s  [%s]" % (
+            old, new, repr(oname), repr(nname), reason))
+
+    if args.dry_run:
+        print("[fix] DRY-RUN, no write")
+        return
+
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    os.makedirs(BAK, exist_ok=True)
+    bak = os.path.join(BAK, "W560_%s_watchlist.json" % ts)
+    shutil.copy2(WL, bak)
+    tmp = WL + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, WL)
+    print("[fix] backup:", bak)
+    print("[fix] written:", len(out), "items")
+
+
+if __name__ == "__main__":
+    main()
