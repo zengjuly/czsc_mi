@@ -155,17 +155,39 @@ fn fmt(x: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+/// W592：妖股/首板观测条件求值的完整上下文（日线全字段 + 流通股本）。
+pub struct WatchCtx<'a> {
+    pub daily: &'a [crate::yaogu::DailyBar],
+    pub float_shares: Option<f64>,
+    pub symbol: &'a str,
+}
+
 /// 评估一条规则（组）：逐条件 + AND/OR 组合（对齐原版 evaluate_rule）。
 /// `bars_by_period`: {period: [close,...]}。
 pub fn evaluate_rule(rule: &Value, bars_by_period: &std::collections::BTreeMap<String, Vec<f64>>) -> Value {
+    evaluate_rule_full(rule, bars_by_period, None)
+}
+
+/// W592：支持妖股观测指标的完整求值。ctx=None 时与原版完全等价（零回归）。
+pub fn evaluate_rule_full(rule: &Value, bars_by_period: &std::collections::BTreeMap<String, Vec<f64>>,
+                          ctx: Option<&WatchCtx<'_>>) -> Value {
     let logic = rule.get("logic").and_then(|v| v.as_str()).unwrap_or("AND").to_uppercase();
     let conds = rule.get("conditions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let empty: Vec<f64> = Vec::new();
     let mut results: Vec<Value> = Vec::new();
     for c in &conds {
         let period = c.get("period").and_then(|v| v.as_str()).unwrap_or("daily");
-        let closes = bars_by_period.get(period).unwrap_or(&empty);
-        let mut r = eval_one(c, closes);
+        let metric = c.get("metric").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let mut r = if crate::yaogu::is_yaogu_metric(&metric) {
+            match ctx {
+                Some(cx) => crate::yaogu::eval_condition(c, cx.daily, cx.float_shares, cx.symbol),
+                None => json!({"metric": metric, "op": "", "note": "", "ok": false,
+                               "reason": "缺少完整日K上下文", "detail": ""}),
+            }
+        } else {
+            let closes = bars_by_period.get(period).unwrap_or(&empty);
+            eval_one(c, closes)
+        };
         r["cond"] = c.clone();
         results.push(r);
     }

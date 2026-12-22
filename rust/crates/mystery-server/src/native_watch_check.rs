@@ -139,6 +139,35 @@ fn closes_for(c: &SqlClient, symbol: &str, period: &str) -> Vec<f64> {
     }
 }
 
+/// W592：读取完整日线 OHLCV + 换手率（升序），供妖股/首板观测条件求值。
+fn daily_bars_for(c: &SqlClient, symbol: &str) -> Vec<mystery_core::yaogu::DailyBar> {
+    let q = "SELECT date, open, high, low, close, volume, turn FROM \
+             (SELECT date, open, high, low, close, volume, turn FROM stock_kline_data \
+              WHERE code=? AND period='daily' ORDER BY date DESC LIMIT 400) ORDER BY date ASC";
+    match sql(c, q, vec![json!(db_code(symbol))]) {
+        Ok(rs) => rs.rows.iter().map(|r| mystery_core::yaogu::DailyBar {
+            date: rs.str_at(r, "date").unwrap_or_default(),
+            open: rs.f64_at(r, "open").unwrap_or(0.0),
+            high: rs.f64_at(r, "high").unwrap_or(0.0),
+            low: rs.f64_at(r, "low").unwrap_or(0.0),
+            close: rs.f64_at(r, "close").unwrap_or(0.0),
+            volume: rs.f64_at(r, "volume").unwrap_or(0.0),
+            turn: rs.f64_at(r, "turn").unwrap_or(0.0),
+        }).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// W592：读取最新流通股本（股）；float_share_snapshot.thscode 为 600000.SH 格式。
+fn float_shares_for(c: &SqlClient, symbol: &str) -> Option<f64> {
+    let disp = crate::data::display_code_of(symbol);
+    let rs = sql(c,
+        "SELECT float_shares FROM float_share_snapshot WHERE thscode=? AND float_shares>0 \
+         ORDER BY as_of DESC LIMIT 1",
+        vec![json!(disp)]).ok()?;
+    rs.rows.first().and_then(|r| rs.f64_at(r, "float_shares"))
+}
+
 /// 展开规则标的完整记录（对齐 Python watch_service._target_records）。
 /// W509 修复：动态作用域从 watchlist.json 实时解析，与展示层 `/api/watch/resolve`
 /// 共用 native_data::watchlist_items / board_symbols_map；不再查询并不存在的
@@ -346,6 +375,9 @@ fn evaluate_impl(c: &SqlClient, notify: bool, symbol_filter: Option<&str>,
                 name_map.insert(s.to_string(), n.to_string());
             }
         }
+        // W592：仅当规则含妖股/首板观测指标时才加载完整日K与流通股本，其余规则零开销。
+        let need_yaogu = conds.iter().any(|cd| cd.get("metric").and_then(|v| v.as_str())
+            .map(|m| mystery_core::yaogu::is_yaogu_metric(m)).unwrap_or(false));
         // W512：每个命中标的保留自己的带图标条件摘要（代码/名称/条件三列）。
         let mut hit_rows: Vec<(String, String, String)> = Vec::new();
         for sym in &targets {
@@ -362,7 +394,14 @@ fn evaluate_impl(c: &SqlClient, notify: bool, symbol_filter: Option<&str>,
             let mut one = rule.clone();
             one["symbol"] = json!(sym);
             if !pset.is_empty() { one["conditions"] = json!(conds); }
-            let res = watch_eval::evaluate_rule(&one, &bp);
+            let res = if need_yaogu {
+                let bars = daily_bars_for(c, sym);
+                let shares = float_shares_for(c, sym);
+                let cx = watch_eval::WatchCtx { daily: &bars, float_shares: shares, symbol: sym };
+                watch_eval::evaluate_rule_full(&one, &bp, Some(&cx))
+            } else {
+                watch_eval::evaluate_rule(&one, &bp)
+            };
             let hit = res.get("hit").and_then(|v| v.as_bool()).unwrap_or(false);
             let nm = name_map.get(sym).filter(|s| !s.is_empty()).cloned().unwrap_or_else(||
                 rule.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string());

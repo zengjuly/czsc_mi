@@ -467,7 +467,42 @@ pub fn live_payload_for_analyze(sql: &SqlClient, symbol: &str, include_detail: b
     let enriched = crate::native_accum::enrich(&payload);
     let mut enriched = enriched;
     crate::native_sector::enrich(&mut enriched, sql);
+    attach_yaogu_observe(sql, symbol, &mut enriched);
     Some(enriched)
+}
+
+/// W592：个股详情附加「妖股/首板观测」字段（四标准 + 首板复盘战法，宽严两套口径）。
+/// 只读日K与流通股本快照，失败降级不阻断主 payload。
+pub fn attach_yaogu_observe(sql: &SqlClient, symbol: &str, payload: &mut Value) {
+    let dbc = crate::data::db_code_of(symbol);
+    let rs = match sql.exec_blocking(
+        "SELECT date, open, high, low, close, volume, turn FROM \
+         (SELECT date, open, high, low, close, volume, turn FROM stock_kline_data \
+          WHERE code=? AND period='daily' ORDER BY date DESC LIMIT 400) ORDER BY date ASC",
+        vec![json!(dbc)],
+    ) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let bars: Vec<mystery_core::yaogu::DailyBar> = rs.rows.iter().map(|r| {
+        mystery_core::yaogu::DailyBar {
+            date: rs.str_at(r, "date").unwrap_or_default(),
+            open: rs.f64_at(r, "open").unwrap_or(0.0),
+            high: rs.f64_at(r, "high").unwrap_or(0.0),
+            low: rs.f64_at(r, "low").unwrap_or(0.0),
+            close: rs.f64_at(r, "close").unwrap_or(0.0),
+            volume: rs.f64_at(r, "volume").unwrap_or(0.0),
+            turn: rs.f64_at(r, "turn").unwrap_or(0.0),
+        }
+    }).collect();
+    if bars.is_empty() { return; }
+    let disp = crate::data::display_code_of(symbol);
+    let shares = sql.exec_blocking(
+        "SELECT float_shares FROM float_share_snapshot WHERE thscode=? AND float_shares>0 \
+         ORDER BY as_of DESC LIMIT 1",
+        vec![json!(disp)],
+    ).ok().and_then(|r| r.rows.first().and_then(|row| r.f64_at(row, "float_shares")));
+    payload["妖股观测"] = mystery_core::yaogu::compute(&bars, shares, symbol);
 }
 
 /// 从成分股代码列表组装扫描 rows（快照优先、实时兜底）。

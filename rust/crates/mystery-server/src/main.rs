@@ -1935,6 +1935,8 @@ async fn stock_analyze_live_handler(
                             }
                         }
                     }
+                    // W592：快照/live 两条路径统一附加「妖股/首板观测」字段
+                    native_scan::attach_yaogu_observe(&st.sql, &q.symbol, &mut payload);
                     return Ok(Json(json!({
                         "ok": true, "symbol": q.symbol, "found": true,
                         "source": "snapshot", "payload": payload,

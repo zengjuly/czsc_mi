@@ -1920,7 +1920,10 @@ impl WrCondFields {
     /// 由后端详情 condition 载入；数字字段缺失时保留默认，0 视为显式值（threshold 可为 0）。
     fn load(&self, c: &Value) {
         let m = jstr(c, "metric");
-        if matches!(m.as_str(), "ma" | "macd" | "bias") { self.metric.set(m.clone()); }
+        if matches!(m.as_str(), "ma" | "macd" | "bias"
+            | "mcap_lt" | "price_lt" | "chip_clean" | "base_consolidation"
+            | "first_limit_up" | "limit_streak" | "major_trend"
+            | "pullback_ma5" | "yaogu_buy" | "yaogu_avoid") { self.metric.set(m.clone()); }
         let p = jstr(c, "period");
         if matches!(p.as_str(), "daily" | "weekly" | "30m" | "60m") { self.period.set(p); }
         let ops = wr_ops(&self.metric.get());
@@ -1943,6 +1946,10 @@ fn wr_ops(metric: &str) -> &'static [(&'static str, &'static str)] {
         "ma" => &[("above", "站上"), ("below", "跌破"), ("golden", "金叉"), ("death", "死叉")],
         "macd" => &[("golden", "金叉"), ("death", "死叉"), ("above_zero", "零轴上"), ("below_zero", "零轴下")],
         "bias" => &[("gt", "大于 >"), ("lt", "小于 <")],
+        "mcap_lt" | "price_lt" => &[("lt", "小于 <")],
+        "chip_clean" | "first_limit_up" | "yaogu_buy" | "yaogu_avoid" => &[("is", "成立")],
+        "base_consolidation" | "major_trend" | "pullback_ma5" => &[("loose", "宽松"), ("strict", "严格")],
+        "limit_streak" => &[("eq", "等于 ="), ("lte", "不超过 ≤"), ("gte", "至少 ≥")],
         _ => &[],
     }
 }
@@ -1951,7 +1958,15 @@ fn wr_op_label(metric: &str, op: &str) -> String {
         .map(|(_, l)| l.to_string()).unwrap_or_else(|| op.to_string())
 }
 fn wr_metric_label(m: &str) -> String {
-    match m { "ma" => "均线 MA", "macd" => "MACD", "bias" => "乖离率 BIAS", _ => m }.to_string()
+    match m {
+        "ma" => "均线 MA", "macd" => "MACD", "bias" => "乖离率 BIAS",
+        "mcap_lt" => "流通市值 < 阈值(亿)", "price_lt" => "股价 < 阈值(元)",
+        "chip_clean" => "筹码洗净(不看基本面)", "base_consolidation" => "底部横盘久/未主升",
+        "first_limit_up" => "首板涨停", "limit_streak" => "连板数",
+        "major_trend" => "大周期趋势向好", "pullback_ma5" => "缩量回踩不破5日线",
+        "yaogu_buy" => "第三天低吸窗口", "yaogu_avoid" => "2板以上高位回避",
+        _ => m,
+    }.to_string()
 }
 fn wr_period_label(p: &str) -> String {
     match p { "daily" => "日线", "weekly" => "周线", "30m" => "30分钟", "60m" => "60分钟", _ => p }.to_string()
@@ -1966,7 +1981,9 @@ fn wr_build_cond(f: &WrCondFields) -> Result<Value, String> {
     let m = f.metric.get();
     let p = f.period.get();
     let op = f.op.get();
-    if !matches!(m.as_str(), "ma" | "macd" | "bias")
+    if !matches!(m.as_str(), "ma" | "macd" | "bias" | "mcap_lt" | "price_lt"
+        | "chip_clean" | "base_consolidation" | "first_limit_up" | "limit_streak"
+        | "major_trend" | "pullback_ma5" | "yaogu_buy" | "yaogu_avoid")
         || !matches!(p.as_str(), "daily" | "weekly" | "30m" | "60m")
         || op.is_empty() {
         return Err("指标/级别/操作不能为空".into());
@@ -1993,6 +2010,14 @@ fn wr_build_cond(f: &WrCondFields) -> Result<Value, String> {
                 .map_err(|_| "阈值需为数字".to_string())?;
             if !th.is_finite() || th.abs() > 1000.0 {
                 return Err("阈值需在 -1000~1000 之间".into());
+            }
+            c["threshold"] = serde_json::json!(th);
+        }
+        "mcap_lt" | "price_lt" | "limit_streak" => {
+            let th: f64 = f.threshold.get().trim().parse()
+                .map_err(|_| "阈值需为数字".to_string())?;
+            if !th.is_finite() || th < 0.0 || th > 10000.0 {
+                return Err("阈值需在 0~10000 之间".into());
             }
             c["threshold"] = serde_json::json!(th);
         }
@@ -2428,11 +2453,28 @@ fn WatchRulesView() -> impl IntoView {
                                                 on:change=move |ev| {
                                                     let m = event_target_value(&ev);
                                                     f.op.set(wr_ops(&m)[0].0.to_string());
+                                                    let th = match m.as_str() {
+                                                        "mcap_lt" => "50", "price_lt" => "10",
+                                                        "limit_streak" => "1", _ => "",
+                                                    };
+                                                    if !th.is_empty() { f.threshold.set(th.into()); }
                                                     f.metric.set(m);
                                                 }>
                                                 <option value="ma">"均线 MA"</option>
                                                 <option value="macd">"MACD"</option>
                                                 <option value="bias">"乖离率 BIAS"</option>
+                                                <optgroup label="🐉 妖股/首板观测">
+                                                    <option value="mcap_lt">"流通市值 < 阈值(亿)"</option>
+                                                    <option value="price_lt">"股价 < 阈值(元)"</option>
+                                                    <option value="chip_clean">"筹码洗净(不看基本面)"</option>
+                                                    <option value="base_consolidation">"底部横盘久/未主升"</option>
+                                                    <option value="first_limit_up">"首板涨停"</option>
+                                                    <option value="limit_streak">"连板数"</option>
+                                                    <option value="major_trend">"大周期趋势向好"</option>
+                                                    <option value="pullback_ma5">"缩量回踩不破5日线"</option>
+                                                    <option value="yaogu_buy">"第三天低吸窗口"</option>
+                                                    <option value="yaogu_avoid">"2板以上高位回避"</option>
+                                                </optgroup>
                                             </select>
                                         </label>
                                         <label>"级别"
@@ -2493,6 +2535,21 @@ fn WatchRulesView() -> impl IntoView {
                                                     <input type="number" step="0.1" prop:value=move || f.threshold.get()
                                                         on:input=move |ev| f.threshold.set(event_target_value(&ev)) />
                                                 </label>
+                                            </> }.into_any(),
+                                            "mcap_lt" | "price_lt" | "limit_streak" => view! { <>
+                                                <label class="wr-cond-num">"阈值"
+                                                    <input type="number" step="0.1" prop:value=move || f.threshold.get()
+                                                        on:input=move |ev| f.threshold.set(event_target_value(&ev)) />
+                                                </label>
+                                                <span class="muted">{move || match f.metric.get().as_str() {
+                                                    "mcap_lt" => "流通市值上限（亿元，默认50）".to_string(),
+                                                    "price_lt" => "股价上限（元，默认10）".to_string(),
+                                                    _ => "连板数阈值（≥2 为高位回避）".to_string(),
+                                                }}</span>
+                                            </> }.into_any(),
+                                            "chip_clean" | "base_consolidation" | "first_limit_up" | "major_trend"
+                                            | "pullback_ma5" | "yaogu_buy" | "yaogu_avoid" => view! { <>
+                                                <span class="muted">"🐉 妖股/首板观测指标，按日K与流通股本现算；宽严口径在操作下拉切换"</span>
                                             </> }.into_any(),
                                             _ => view! { <span></span> }.into_any(),
                                         }}
@@ -3820,6 +3877,47 @@ fn StockFullView() -> impl IntoView {
                                     "" => "来源未标记".to_string(),
                                     other => other.to_string(),
                                 }} "）"</p>
+
+                            // W592：妖股四标准 + 首板复盘战法观测字段（宽严两套口径）
+                            {
+                                let yg = jobject(&p, "妖股观测");
+                                let yd = jobject(&yg, "观测明细");
+                                let y1 = jobject(&yd, "回踩第1日");
+                                let y2 = jobject(&yd, "回踩第2日");
+                                let yn = |b: bool| if b { "✅ 是" } else { "— 否" };
+                                let yl = yn(jbool(&yg, "底部横盘_宽松"));
+                                let ys = yn(jbool(&yg, "底部横盘_严格"));
+                                let tl = yn(jbool(&yg, "大周期趋势_宽松"));
+                                let ts = yn(jbool(&yg, "大周期趋势_严格"));
+                                let pl = yn(jbool(&yg, "缩量回踩5日线_宽松"));
+                                let ps = yn(jbool(&yg, "缩量回踩5日线_严格"));
+                                view! { <details open>
+                                    <summary>"🐉 妖股四标准 & 首板复盘观测：" {jstr(&yg, "战法结论")}</summary>
+                                    <p class="muted">{jstr(&yg, "数据状态")}" · 不看基本面(PE/PB/ROE)，仅以换手/波动刻画筹码；宽松与严格两套口径并列展示。"</p>
+                                    <div class="table-wrap"><table class="grid">
+                                        <tr><th>"观测项"</th><th>"宽松口径"</th><th>"严格口径"</th><th>"实测值 / 说明"</th></tr>
+                                        <tr><td>"流通市值 < 50亿"</td><td>{yn(jbool(&yg,"市值<50亿"))}</td><td>{yn(jbool(&yg,"市值<50亿"))}</td>
+                                            <td>{jfmt(&yg,"流通市值(亿)")}" 亿（流通股本 "{jfmt(&yd,"流通股本(亿股)")}" 亿股）"</td></tr>
+                                        <tr><td>"股价 < 10元"</td><td>{yn(jbool(&yg,"股价<10元"))}</td><td>{yn(jbool(&yg,"股价<10元"))}</td>
+                                            <td>{jfmt(&yg,"最新价")}" 元"</td></tr>
+                                        <tr><td>"筹码洗净（不看基本面）"</td><td>{yn(jbool(&yg,"筹码洗净"))}</td><td>{yn(jbool(&yg,"筹码洗净"))}</td>
+                                            <td>"20日均换手 "{jfmt(&yd,"20日均换手%")}"% / 60日均换手 "{jfmt(&yd,"60日均换手%")}"%；近120日连板 "{jstr(&yd,"近120日出现连板")}</td></tr>
+                                        <tr><td>"底部横盘久 / 未走主升"</td><td>{yl}</td><td>{ys}</td>
+                                            <td>"横盘 "{jfmt(&yg,"横盘天数")}" 天；120日涨幅 "{jfmt(&yd,"近120日涨幅%")}"%；60日振幅 "{jfmt(&yd,"近60日振幅%")}"%；距MA250 "{jfmt(&yd,"距MA250%")}"%"</td></tr>
+                                        <tr><td>"选妖四标准命中"</td><td>{jstr(&yg,"选妖四标准_宽松")}</td><td>{jstr(&yg,"选妖四标准_严格")}</td>
+                                            <td>"四门槛同时满足才进入首板复盘池"</td></tr>
+                                        <tr><td>"首板涨停 / 连板数"</td><td>{yn(jbool(&yg,"首板涨停"))}</td><td>{yn(jbool(&yg,"首板涨停"))}</td>
+                                            <td>"连板 "{jfmt(&yg,"连板数")}"；最近涨停日 "{jstr(&yg,"最近涨停日")}"；高位接力回避 "{yn(jbool(&yg,"高位接力回避"))}</td></tr>
+                                        <tr><td>"大周期趋势向好"</td><td>{tl}</td><td>{ts}</td>
+                                            <td>"MA250上行 "{yn(jbool(&yd,"MA250上行"))}"（宽松：价>MA60或MA60>MA250；严格：价>MA60且MA60>MA250且MA250上行）"</td></tr>
+                                        <tr><td>"两天缩量回踩不破5日线"</td><td>{pl}</td><td>{ps}</td>
+                                            <td>{jstr(&yg,"回踩状态")}" · T+1 量比 "{jfmt(&y1,"量比首板")}" 收盘 "{jfmt(&y1,"收盘")}" / MA5 "{jfmt(&y1,"MA5")}"；T+2 量比 "{jfmt(&y2,"量比首板")}" 收盘 "{jfmt(&y2,"收盘")}" / MA5 "{jfmt(&y2,"MA5")}</td></tr>
+                                        <tr><td>"第三天低吸窗口（博弈第四天二板）"</td><td>{yn(jbool(&yg,"第三天低吸窗口"))}</td><td>{yn(jbool(&yg,"第三天低吸窗口"))}</td>
+                                            <td>{jstr(&yg,"战法结论")}</td></tr>
+                                    </table></div>
+                                    <p class="muted">{jstr(&yd,"口径说明")}</p>
+                                </details> }
+                            }
 
                             // W496：财务信息（与 Excel 报表财务列同源）
                             <details>
