@@ -537,12 +537,14 @@ MINUTE_ENV_KEYS = [
     "MYSTERY_MIN30_MA_FAST",      # 快线周期，默认5
     "MYSTERY_MIN30_MA_SLOW",      # 慢线周期，默认10
     "MYSTERY_MIN30_MA_DEADZONE",  # 死区相对比例，默认0.002(0.2%)
+    "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN",  # W595 同向通知冷却(分钟)，默认120
 ]
 MINUTE_DEFAULTS: Dict[str, str] = {
     "MYSTERY_MIN30_CROSS_MODE": "macd",
     "MYSTERY_MIN30_MA_FAST": "5",
     "MYSTERY_MIN30_MA_SLOW": "10",
     "MYSTERY_MIN30_MA_DEADZONE": "0.002",
+    "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN": "120",
 }
 def _minute_override_path() -> Path:
     """W573：盘中配置由 Web(Rust) 写入 cfg_meta.override_dir
@@ -617,8 +619,12 @@ def minute_cross_options() -> Dict[str, object]:
         dz = float(eff.get("MYSTERY_MIN30_MA_DEADZONE", "0.002"))
     except (ValueError, TypeError):
         dz = 0.002
+    try:
+        cooldown = int(float(eff.get("MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN", "120")))
+    except (ValueError, TypeError):
+        cooldown = 120
     return {"mode": mode, "fast": max(1, fast), "slow": max(2, slow),
-            "deadzone_rel": max(0.0, dz)}
+            "deadzone_rel": max(0.0, dz), "cooldown_min": max(0, cooldown)}
 
 
 # ---- W587：年线滤网评分规则（hard 一票否决 / distance 距离扣分 / off 关闭）----

@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+from datetime import datetime
 import threading
 from typing import Dict, List, Optional
 
@@ -92,6 +93,13 @@ class Min30Repo:
                     "PRAGMA table_info(macd_state)").fetchall()]
                 if "notify_state" not in scols:
                     conn.execute("ALTER TABLE macd_state ADD COLUMN notify_state TEXT")
+                # W595：同 (code,freq,to) 通知冷却表
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS macd_notify_cooldown (
+                        code TEXT NOT NULL, freq TEXT NOT NULL, direction TEXT NOT NULL,
+                        last_ts TEXT, PRIMARY KEY (code, freq, direction)
+                    )
+                """)
                 conn.commit()
             finally:
                 conn.close()
@@ -204,14 +212,55 @@ class Min30Repo:
         with self._lock:
             conn = self._connect()
             try:
+                notify_state = summary.get("notify_state")
+                # W595：保留语义——未显式给 notify_state 时沿用旧值，
+                # 杜绝指数分钟同步等辅助写入冲掉通知差分基准。
                 conn.execute(
-                    "INSERT OR REPLACE INTO macd_state "
+                    "INSERT OR IGNORE INTO macd_state "
                     "(code,freq,state,cross,dif,dea,hist,ts,notify_state) "
                     "VALUES (?,?,?,?,?,?,?,?,?)",
                     (code, freq, summary.get("state"), summary.get("cross"),
                      summary.get("dif"), summary.get("dea"),
-                     summary.get("hist"), ts,
-                     summary.get("notify_state") or summary.get("state")))
+                     summary.get("hist"), ts, notify_state))
+                conn.execute(
+                    "UPDATE macd_state SET state=?,cross=?,dif=?,dea=?,hist=?,ts=?,"
+                    "notify_state=COALESCE(?,notify_state) WHERE code=? AND freq=?",
+                    (summary.get("state"), summary.get("cross"),
+                     summary.get("dif"), summary.get("dea"),
+                     summary.get("hist"), ts, notify_state, code, freq))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def in_cooldown(self, code: str, freq: str, to: str,
+                    ts: str, cooldown_min: int) -> bool:
+        """W595：同 (code,freq,to) 在冷却窗口内返回 True（抑制重复通知）。"""
+        if cooldown_min <= 0:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT last_ts FROM macd_notify_cooldown "
+                    "WHERE code=? AND freq=? AND direction=?", (code, freq, to)).fetchone()
+            finally:
+                conn.close()
+        if not row or not row[0]:
+            return False
+        try:
+            a = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
+            b = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+            return (b - a).total_seconds() < cooldown_min * 60
+        except (ValueError, TypeError):
+            return False
+
+    def touch_cooldown(self, code: str, freq: str, to: str, ts: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO macd_notify_cooldown "
+                    "(code,freq,direction,last_ts) VALUES (?,?,?,?)", (code, freq, to, ts))
                 conn.commit()
             finally:
                 conn.close()

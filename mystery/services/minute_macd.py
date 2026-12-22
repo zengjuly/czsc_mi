@@ -409,27 +409,20 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
             # 通知：死区内（粘合）不上报翻转；死区外按真实方向判翻转
             if cur in ("金叉", "死叉") and raw in ("金叉", "死叉"):
                 notify_state = raw
-                if prev is None:
-                    # 首次：全部上报当前状态
-                    if first_run_all:
-                        if code not in name_cache:
-                            name_cache[code] = _name_of(code)
-                        events.append({
-                            "code": code, "name": name_cache[code], "freq": freq,
-                            "from": "首次", "to": raw,
-                            "dif": summ.get("dif"), "dea": summ.get("dea"),
-                            "hist": summ.get("hist"), "ts": now,
-                        })
-                elif prev_notify != raw:
-                    # 状态翻转：金叉↔死叉（相对上一次死区外已确认状态）
+                fire = (first_run_all if prev is None else prev_notify != raw)
+                # W595：同 (code,freq,to) 冷却窗口内抑制重复通知（仍更新 notify_state）
+                if fire and not repo.in_cooldown(code, freq, raw, now,
+                                                 int(mopt.get("cooldown_min", 120))):
                     if code not in name_cache:
                         name_cache[code] = _name_of(code)
                     events.append({
                         "code": code, "name": name_cache[code], "freq": freq,
-                        "from": prev_state, "to": raw,
+                        "from": "首次" if prev is None else prev_notify,
+                        "to": raw,
                         "dif": summ.get("dif"), "dea": summ.get("dea"),
                         "hist": summ.get("hist"), "ts": now,
                     })
+                    repo.touch_cooldown(code, freq, raw, now)
             # 状态表每轮都写（含粘合→raw_state），杜绝陈旧快照；
             # notify_state 单独保留已确认状态，供下一轮通知翻转比对。
             repo.put_state(code, freq,

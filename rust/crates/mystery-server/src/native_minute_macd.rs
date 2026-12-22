@@ -44,7 +44,7 @@ fn env_f64(key: &str, default: f64) -> f64 {
 // 优先 MYSTERY_MIN30_* 环境变量；否则读 minute_override.json(与 native_config/cfg_meta 同路径)。
 // 返回 (mode, fast, slow, deadzone_rel)。
 #[derive(Clone, Copy)]
-struct MinuteCfg { ma_mode: bool, fast: usize, slow: usize, deadzone_rel: f64 }
+struct MinuteCfg { ma_mode: bool, fast: usize, slow: usize, deadzone_rel: f64, cooldown_min: i64 }
 
 fn minute_override_path() -> std::path::PathBuf {
     if let Ok(v) = std::env::var("MYSTERY_MIN30_OVERRIDE") {
@@ -61,6 +61,7 @@ fn minute_cfg() -> MinuteCfg {
     let mut fast = 5usize;
     let mut slow = 10usize;
     let mut dz = 0.002f64;
+    let mut cooldown_min = 120i64;
     // 覆盖层 JSON（键为 env 名，值字符串/数字均可）
     let p = minute_override_path();
     if let Ok(t) = std::fs::read_to_string(&p) {
@@ -81,6 +82,10 @@ fn minute_cfg() -> MinuteCfg {
                     dz = x.as_str().and_then(|s| s.parse().ok())
                         .or_else(|| x.as_f64()).unwrap_or(dz);
                 }
+                if let Some(x) = o.get("MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN") {
+                    cooldown_min = x.as_str().and_then(|s| s.parse().ok())
+                        .or_else(|| x.as_i64()).unwrap_or(cooldown_min);
+                }
             }
         }
     }
@@ -89,10 +94,13 @@ fn minute_cfg() -> MinuteCfg {
     if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_FAST") { if let Ok(n) = v.parse() { fast = n; } }
     if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_SLOW") { if let Ok(n) = v.parse() { slow = n; } }
     if let Ok(v) = std::env::var("MYSTERY_MIN30_MA_DEADZONE") { if let Ok(n) = v.parse() { dz = n; } }
+    if let Ok(v) = std::env::var("MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN") { if let Ok(n) = v.parse() { cooldown_min = n; } }
     if fast < 1 { fast = 1; }
     if slow < 2 { slow = 2; }
     if fast >= slow { fast = slow - 1; }
-    MinuteCfg { ma_mode: mode.to_lowercase() == "ma", fast, slow, deadzone_rel: dz.max(0.0) }
+    if cooldown_min < 0 { cooldown_min = 0; }
+    MinuteCfg { ma_mode: mode.to_lowercase() == "ma", fast, slow,
+                deadzone_rel: dz.max(0.0), cooldown_min }
 }
 
 // W580_MA_MODE: MA 快慢线交叉，输出结构兼容 macd()（dif=MA快, dea=MA慢, hist=差），
@@ -196,9 +204,23 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_min30_period_dt ON stock_kline_min30(period, dt);
          CREATE TABLE IF NOT EXISTS macd_state (
             code TEXT NOT NULL, freq TEXT NOT NULL, state TEXT, cross TEXT,
-            dif REAL, dea REAL, hist REAL, ts TEXT, PRIMARY KEY (code, freq));",
+            dif REAL, dea REAL, hist REAL, ts TEXT, PRIMARY KEY (code, freq));
+         CREATE TABLE IF NOT EXISTS macd_notify_cooldown (
+            code TEXT NOT NULL, freq TEXT NOT NULL, direction TEXT NOT NULL, last_ts TEXT,
+            PRIMARY KEY (code, freq, direction));",
     )
     .map_err(|e| format!("建表失败: {}", e))?;
+    // W595：notify_state 保存「上一次死区外已确认状态」，与展示用 state(raw) 分离；
+    // 兼容老库按需补列。
+    let cols: Vec<String> = conn.prepare("PRAGMA table_info(macd_state)")
+        .map_err(|e| format!("读表结构失败: {}", e))?
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("读表结构失败: {}", e))?
+        .filter_map(|x| x.ok()).collect();
+    if !cols.iter().any(|c| c == "notify_state") {
+        conn.execute("ALTER TABLE macd_state ADD COLUMN notify_state TEXT", [])
+            .map_err(|e| format!("补 notify_state 列失败: {}", e))?;
+    }
     // W583_ROOT: DB级触发器 —— 60m表只接受标准4个时间点。
     // 任何进程(Rust/Python/手工SQL)写入 10:00/11:00/13:30/14:30 的60m行都会被静默丢弃,
     // 从数据层根治"30m时间点混入60m导致MA错乱"的问题, 不依赖应用层自觉。
@@ -338,7 +360,7 @@ fn prune(conn: &Connection, period: &str, days: i64) -> Result<usize, String> {
 
 fn get_state(conn: &Connection, code: &str, freq: &str) -> Option<Value> {
     conn.query_row(
-        "SELECT state,cross,dif,dea,hist,ts FROM macd_state WHERE code=? AND freq=?",
+        "SELECT state,cross,dif,dea,hist,ts,notify_state FROM macd_state WHERE code=? AND freq=?",
         params![code, freq],
         |r| {
             Ok(json!({
@@ -348,26 +370,54 @@ fn get_state(conn: &Connection, code: &str, freq: &str) -> Option<Value> {
                 "dea": r.get::<_, Option<f64>>(3)?,
                 "hist": r.get::<_, Option<f64>>(4)?,
                 "ts": r.get::<_, Option<String>>(5)?,
+                "notify_state": r.get::<_, Option<String>>(6)?,
             }))
         },
     ).ok()
 }
 
 fn put_state(conn: &Connection, code: &str, freq: &str, s: &Value, ts: &str) -> Result<(), String> {
+    let state = s.get("state").and_then(|v| v.as_str());
+    let cross = s.get("cross").and_then(|v| v.as_str());
+    let dif = s.get("dif").and_then(num_f);
+    let dea = s.get("dea").and_then(num_f);
+    let hist = s.get("hist").and_then(num_f);
+    let notify_state = s.get("notify_state").and_then(|v| v.as_str());
+    // W595：先插后更，未显式提供 notify_state 时保留旧值。
+    // 杜绝 rebuild / 指数分钟同步等辅助写入冲掉通知差分基准。
     conn.execute(
-        "INSERT OR REPLACE INTO macd_state (code,freq,state,cross,dif,dea,hist,ts)
-         VALUES (?,?,?,?,?,?,?,?)",
-        params![
-            code, freq,
-            s.get("state").and_then(|v| v.as_str()),
-            s.get("cross").and_then(|v| v.as_str()),
-            s.get("dif").and_then(num_f),
-            s.get("dea").and_then(num_f),
-            s.get("hist").and_then(num_f),
-            ts,
-        ],
+        "INSERT OR IGNORE INTO macd_state (code,freq,state,cross,dif,dea,hist,ts,notify_state)
+         VALUES (?,?,?,?,?,?,?,?,?)",
+        params![code, freq, state, cross, dif, dea, hist, ts, notify_state],
+    ).map_err(|e| format!("写状态失败: {}", e))?;
+    conn.execute(
+        "UPDATE macd_state SET state=?,cross=?,dif=?,dea=?,hist=?,ts=?,
+         notify_state=COALESCE(?,notify_state) WHERE code=? AND freq=?",
+        params![state, cross, dif, dea, hist, ts, notify_state, code, freq],
     ).map_err(|e| format!("写状态失败: {}", e))?;
     Ok(())
+}
+
+/// W595：同 (code,freq,to) 冷却窗口（分钟）。返回 true 表示应抑制重复通知。
+fn in_cooldown(conn: &Connection, code: &str, freq: &str, to: &str,
+               ts: &str, cooldown_min: i64) -> bool {
+    if cooldown_min <= 0 { return false; }
+    let last: Option<String> = conn.query_row(
+        "SELECT last_ts FROM macd_notify_cooldown WHERE code=? AND freq=? AND direction=?",
+        params![code, freq, to], |r| r.get(0)).ok();
+    let Some(last) = last else { return false; };
+    let parse = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").ok();
+    match (parse(&last), parse(ts)) {
+        (Some(a), Some(b)) => (b - a).num_minutes() < cooldown_min,
+        _ => false,
+    }
+}
+
+fn touch_cooldown(conn: &Connection, code: &str, freq: &str, to: &str, ts: &str) {
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO macd_notify_cooldown (code,freq,direction,last_ts) VALUES (?,?,?,?)",
+        params![code, freq, to, ts],
+    );
 }
 
 fn states_count(conn: &Connection) -> i64 {
@@ -780,29 +830,40 @@ fn detect_crosses(conn: &mut Connection, args: &[&str], watch: &[WatchInfo]) -> 
             let prev = get_state(conn, &w.code, freq);
             let prev_state = prev.as_ref().and_then(|p| p.get("state"))
                 .and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // W595：通知差分基于「上一次死区外已确认状态」notify_state，
+            // 展示仍写 state=raw；粘合期 raw 提前翻转不再污染通知差分。
+            let prev_notify = prev.as_ref()
+                .and_then(|p| p.get("notify_state").and_then(|v| v.as_str()))
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| prev_state.clone());
+            let mut notify_state = prev_notify.clone();
             if matches!(cur, "金叉" | "死叉") && matches!(raw, "金叉" | "死叉") {
+                notify_state = raw.to_string();
                 let fire = match &prev {
                     None => first_all,
-                    Some(_) => prev_state != raw,
+                    Some(_) => prev_notify != raw,
                 };
-                if fire {
+                if fire && !in_cooldown(conn, &w.code, freq, raw, &ts, cfg.cooldown_min) {
                     let name = names.get(&w.code).and_then(|v| v.as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| name_of(conn, &w.code, &w.name));
                     events.push(json!({
                         "code": w.code, "name": name, "freq": freq,
-                        "from": if prev.is_none() { json!("首次") } else { json!(prev_state) },
+                        "from": if prev.is_none() { json!("首次") } else { json!(prev_notify) },
                         "to": raw,
                         "dif": summ.get("dif"), "dea": summ.get("dea"),
                         "hist": summ.get("hist"), "ts": ts,
                         "ma_mode": summ.get("ma_mode"), "fast": summ.get("fast"),
                         "slow": summ.get("slow"),
                     }));
+                    touch_cooldown(conn, &w.code, freq, raw, &ts);
                 }
             }
-            // 状态表每轮写 state=raw（供展示）
+            // 状态表每轮写 state=raw（供展示）+ notify_state（供差分）
             let mut to_store = summ.clone();
             to_store["state"] = json!(raw);
+            to_store["notify_state"] = json!(notify_state);
             put_state(conn, &w.code, freq, &to_store, &ts)?;
         }
     }
@@ -1111,6 +1172,26 @@ mod tests {
         assert!(text.contains("🔥强势"));
         assert!(text.contains("（原死叉）"));
     }
+    #[test]
+    fn test_notify_state_and_cooldown_helpers() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        put_state(&conn, "159742.SZ", "30m",
+                  &json!({"state":"死叉","cross":"死叉","notify_state":"金叉"}),
+                  "2026-12-22 14:31:40").unwrap();
+        let st = get_state(&conn, "159742.SZ", "30m").unwrap();
+        assert_eq!(st["state"], json!("死叉"));
+        assert_eq!(st["notify_state"], json!("金叉"));
+        // 辅助写入未带 notify_state → 必须保留
+        put_state(&conn, "159742.SZ", "30m", &json!({"state":"粘合"}), "2026-12-22 14:35:00").unwrap();
+        assert_eq!(get_state(&conn, "159742.SZ", "30m").unwrap()["notify_state"], json!("金叉"));
+        assert!(!in_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 14:31:40", 120));
+        touch_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 14:31:40");
+        assert!(in_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 15:01:00", 120));
+        assert!(!in_cooldown(&conn, "159742.SZ", "30m", "死叉", "2026-12-22 16:32:00", 120));
+        assert!(!in_cooldown(&conn, "159742.SZ", "30m", "金叉", "2026-12-22 15:01:00", 120));
+    }
+
     #[test]
     fn test_py_round() {
         assert_eq!(py_round(1.23445, 4), 1.2345);

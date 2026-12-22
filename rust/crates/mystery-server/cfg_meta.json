@@ -735,20 +735,32 @@
             0.05,
             0.001
           ]
+        ],
+        [
+          "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN",
+          "同向通知冷却(分钟,0=关闭)",
+          "number",
+          [
+            0,
+            1440,
+            1
+          ]
         ]
       ],
       "defaults": {
         "MYSTERY_MIN30_CROSS_MODE": "macd",
         "MYSTERY_MIN30_MA_FAST": "5",
         "MYSTERY_MIN30_MA_SLOW": "10",
-        "MYSTERY_MIN30_MA_DEADZONE": "0.002"
+        "MYSTERY_MIN30_MA_DEADZONE": "0.002",
+        "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN": "120"
       },
       "override": "minute_override.json",
       "env_map": {
         "MYSTERY_MIN30_CROSS_MODE": "MYSTERY_MIN30_CROSS_MODE",
         "MYSTERY_MIN30_MA_FAST": "MYSTERY_MIN30_MA_FAST",
         "MYSTERY_MIN30_MA_SLOW": "MYSTERY_MIN30_MA_SLOW",
-        "MYSTERY_MIN30_MA_DEADZONE": "MYSTERY_MIN30_MA_DEADZONE"
+        "MYSTERY_MIN30_MA_DEADZONE": "MYSTERY_MIN30_MA_DEADZONE",
+        "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN": "MYSTERY_MIN30_NOTIFY_COOLDOWN_MIN"
       }
     },
     "yearline_filter": {
