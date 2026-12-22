@@ -215,11 +215,11 @@ fn maybe_trigger_mifav(wl: &PathBuf) {
             .or_else(|| rc_get("MI_FAV_INSTANCE"))
             .unwrap_or_default();
         if inst.is_empty() { return Ok(()); }
-        // fingerprint (sha1 crate 已在依赖；原版用 sha256，但 state 只需自洽比较，用 sha1 亦可——
-        // 为避免与原版 state 混用，state 文件名保持同名、hash 值算法不同会导致多触发一次同步，无害)
+        // fingerprint：W597 统一走 Rust 原生 mifav-sync，sha256 与原版口径一致，
+        // 同一 state 文件名与算法，切换时不额外触发同步。
         let bytes = std::fs::read(wl).map_err(|e| e.to_string())?;
-        use sha1::{Digest, Sha1};
-        let mut h = Sha1::new(); h.update(&bytes);
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new(); h.update(&bytes);
         let fp = format!("{:x}", h.finalize());
         let state = wl.parent().unwrap_or(&repo).join(".mifav_autosync_state.json");
         let prev = std::fs::read_to_string(&state).ok()
@@ -229,11 +229,11 @@ fn maybe_trigger_mifav(wl: &PathBuf) {
         // 触发后台 mifav-sync
         let log = repo.join("data").join("logs").join("mifav_autosync.log");
         let _ = std::fs::create_dir_all(log.parent().unwrap());
-        let py = std::env::var("MYSTERY_VENV_PYTHON")
-            .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/python".into());
+        let bin = crate::self_exe_path();
         let script = format!(
-            "set -a; source {}; set +a; cd {}; exec {} -m mystery.apps.cli mifav-sync --reason watchlist_changed",
-            shell_quote(&stockrc), shell_quote(&repo.to_string_lossy()), shell_quote(&py));
+            "set -a; source {}; set +a; cd {}; exec {} --cli mifav-sync --instance {} --reason watchlist_changed",
+            shell_quote(&stockrc), shell_quote(&repo.to_string_lossy()),
+            shell_quote(bin.to_string_lossy().as_ref()), shell_quote(inst.as_str()));
         use std::process::{Command, Stdio};
         let lf = std::fs::OpenOptions::new().create(true).append(true).open(&log).ok();
         let mut cmd = Command::new("/bin/bash");

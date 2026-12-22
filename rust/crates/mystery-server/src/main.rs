@@ -2082,7 +2082,7 @@ fn launch_scan(exe: &PathBuf, dbp: &str, log_dir: &PathBuf, task_id: &str, kind:
 /// （仍是 Ok），拼进 systemd-run 的 exec 会因文件不存在而 exit 127，导致后台扫描卡在 0/0。
 /// 故：env 显式覆盖优先；否则仅当 current_exe 指向真实存在的文件才采用；
 /// 含 " (deleted)" 或文件不存在时回退到固定发布路径。
-fn self_exe_path() -> PathBuf {
+pub(crate) fn self_exe_path() -> PathBuf {
     if let Ok(p) = std::env::var("MYSTERY_SERVER_BIN") {
         if !p.trim().is_empty() { return PathBuf::from(p); }
     }
@@ -2093,7 +2093,7 @@ fn self_exe_path() -> PathBuf {
 }
 
 /// 判断 current_exe 路径是否可作为子进程 exec 目标：不含 " (deleted)" 且文件真实存在。
-fn exe_path_is_valid(p: &PathBuf) -> bool {
+pub(crate) fn exe_path_is_valid(p: &PathBuf) -> bool {
     !p.to_string_lossy().contains(" (deleted)") && p.is_file()
 }
 

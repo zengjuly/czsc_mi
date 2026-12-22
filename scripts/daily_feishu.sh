@@ -57,13 +57,16 @@ export MYSTERY_REPORT_DIR="${MYSTERY_REPORT_DIR:-$STOCK_DIR/output}"
   echo "[daily_feishu] pipeline 返回码: ${rc}"
 
   source "${VENV}/bin/activate"
+  NATIVE_BIN="/home/ubuntu/czsc_rust_dev/rust/target/release/mystery-server"
+[ ! -x "$NATIVE_BIN" ] && NATIVE_BIN="/home/ubuntu/czsc_rust_dev/rust/target/debug/mystery-server"
   if [ "${rc}" -eq 0 ]; then
-    # W584: 成功时不再单独发日报 —— 扫描完成通知已含完整总结(大盘滤网/Top8/链接)。
-    echo "[daily_feishu] 日报通知已由扫描完成通知承载, 跳过二次通知"
+    # W584: 成功时不再单独发日报通知 —— 扫描完成那条(native_scan_report::notify)
+    # 已包含完整总结(大盘滤网/Top8/链接)。避免同一次扫描收到两条。
+    echo "[daily_feishu] 日报通知已由扫描完成通知承载, 跳过二次 notify"
   else
     # 失败告警：附日志最后 15 行
     tail_err="$(tail -15 "${LOG}" | sed 's/^/  /')"
-    python scripts/feishu_notify.py --error "pipeline 退出码 ${rc}
+    "$NATIVE_BIN" --cli notify --error "pipeline 退出码 ${rc}
 
 ${tail_err}"
   fi

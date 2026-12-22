@@ -129,14 +129,9 @@ def _write_items(items: List[Dict], notify: bool = True) -> None:
     os.makedirs(os.path.dirname(_DEFAULT_WATCHLIST), exist_ok=True)
     with open(_DEFAULT_WATCHLIST, 'w', encoding='utf-8') as f:
         json.dump(items, f, ensure_ascii=False, indent=1)
-    # W149: 用户显式修改自选股后异步触发 mi_fav 同步（改后立即 commit+push）。
-    # 读时升级写回传 notify=False，避免首次加载误推默认 6 只覆盖远端真相源。
-    if notify:
-        try:
-            from .mifav_autosync import maybe_trigger
-            maybe_trigger(_DEFAULT_WATCHLIST, reason="watchlist_changed")
-        except Exception as _e:  # noqa: BLE001
-            logger.debug(f"mifav autosync hook 不可用（已忽略）: {_e}")
+    # W597: mi_fav 自动同步已统一由 Rust native_watchlist::maybe_autosync 接管，
+    # 不再从 Python 侧拉起 mifav-sync（避免双实现重复触发与指纹算法漂移）。
+    _ = notify
 
 
 def load_watchlist_items() -> List[Dict]:

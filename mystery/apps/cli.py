@@ -350,44 +350,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     _btl.log_finish(db_path, tid, "done",
                     job_id=job_id,
                     n_results=(nres[0] if nres else 0))
-    # W128：后台扫描成功完成 → 同步 Excel 到 O2 + 飞书通知。
-    # 分离部署后 CLI 跑在 O1，报表生成在 O1，但下载直链走 O2 的 /reports/，
-    # 故先把 Excel scp 到 O2 output；自选扫描无 job_id 也要通知。
-    # 通知/同步失败绝不影响扫描结果（内部吞异常，此处再包双保险）。
-    if rc == 0:
-        try:
-            from ..services.scan_notify import (notify_scan_result,
-                                                 find_job_excel,
-                                                 find_latest_daily_excel)
-            _kind = "全市场" if getattr(args, "market", False) else (
-                "自选" if getattr(args, "watchlist", False) else "板块")
-            # 找本次 Excel（有 job_id 找 job 报表，否则找最新日报）
-            _excel = (find_job_excel(int(job_id)) if job_id else "") \
-                or find_latest_daily_excel()
-            # 同步到 O2（下载直链的真相源），失败仅告警不影响通知
-            if _excel:
-                try:
-                    import subprocess as _sp
-                    _o2 = "ubuntu@129.146.81.231:/home/ubuntu/stock/output/"
-                    _key = os.path.expanduser("~/.ssh/id_ed25519_o2sync")
-                    _sp.run(["scp", "-o", "StrictHostKeyChecking=no",
-                             "-o", "ConnectTimeout=10", "-i", _key,
-                             _excel, _o2], check=True, timeout=60,
-                            stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
-                    print(f"[W128] Excel 已同步 O2: {os.path.basename(_excel)}",
-                          flush=True)
-                except Exception as se:  # noqa: BLE001
-                    print(f"[W128] Excel 同步 O2 失败(不影响通知): "
-                          f"{str(se)[:100]}", file=sys.stderr)
-            _r = notify_scan_result(
-                int(job_id) if job_id else 0,
-                title=f"📊 后台扫描完成（{_kind}）",
-                n_ok=(nres[0] if nres else None),
-            )
-            print(f"[W128] 飞书通知: text={_r.get('text_ok')} "
-                  f"report={_r.get('report_url') or '无'}", flush=True)
-        except Exception as e:  # noqa: BLE001 通知失败不影响扫描
-            print(f"[W128] 飞书通知跳过: {str(e)[:120]}", file=sys.stderr)
+    # W597: 扫描完成通知已统一由 Rust native_scan_report::notify 承担，
+    # 不再从 Python 侧调用 scan_notify.py（避免双通知与错误链接）。
     return rc
 
 
@@ -1036,72 +1000,17 @@ def _cmd_refresh_board_names(args: argparse.Namespace) -> int:
 
 
 def _cmd_cleanup(args: argparse.Namespace) -> int:
-    """W101：定时清理历史数据（scan_results/陈旧缓存/冗余日K/可选VACUUM）。
-
-    默认 dry-run 只统计不删；--apply 真删。策略可用 env 覆盖：
-      MYSTERY_CLEAN_SCAN_DAYS / MYSTERY_CLEAN_REPLAY_DAYS /
-      MYSTERY_CLEAN_CACHE_DAYS / MYSTERY_CLEAN_KLINE_CAP /
-      MYSTERY_CLEAN_VACUUM_RATIO
+    """W597：cleanup 已全量 Rust 化，请走 `mystery-server --cli cleanup`。
     """
-    from ..services.retention import run_cleanup, format_report
-    from ..store._repos._helpers import _DEFAULT_DB
-
-    db_path = getattr(args, "db", None) or _DEFAULT_DB
-    kw: dict = {
-        "apply": bool(args.apply),
-        "do_vacuum": not args.no_vacuum,
-    }
-    for name in ("scan_days", "replay_days", "cache_days", "kline_cap"):
-        val = getattr(args, name, None)
-        if val is not None:
-            kw[name] = int(val)
-    if getattr(args, "vacuum_ratio", None) is not None:
-        kw["vacuum_ratio"] = float(args.vacuum_ratio)
-
-    result = run_cleanup(db_path, **kw)
-    if getattr(args, "json", False):
-        print(json.dumps(result, ensure_ascii=False, default=str))
-    else:
-        print(format_report(result))
-    return 0 if result.get("ok") else 1
+    print("[cleanup] 已 Rust 化：请使用 mystery-server --cli cleanup", file=sys.stderr)
+    return 2
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    """只读数据质量审计（不改变任何写入行为）。"""
-    from ..store import db as dbmod
-    from ..store.audit import audit_kline
-    db = dbmod.MysteryDB()
-    report = audit_kline(db.db_path, period=args.period)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, default=str))
-        return 0
-    print(f"数据库: {report['db_path']}")
-    print(f"周期: {report['period']}  总行数: {report['row_count']}")
-    checks = report["checks"]
-    print("--- 质量问题 ---")
-    print(f"  重复主键 (code,date,period): {checks['duplicate_pk']}")
-    print(f"  空/非正收盘价:               {checks['null_or_nonpos_close']}")
-    print(f"  OHLC 逻辑错误:               {checks['invalid_ohlc']}")
-    print(f"  量>0 但额缺失:               {checks['volume_no_amount']}")
-    print(f"  交易日跳空(>7天):            {checks['date_gaps_gt_7d']}")
-    # W81：换手缺失（轻量，仅查最新交易日）
-    if "turnover_zero_recent" in checks:
-        print(f"  换手缺失({checks.get('latest_trade_date', '')}): "
-              f"{checks['turnover_zero_recent']} 只，占比 "
-              f"{checks.get('turnover_zero_ratio')}")
-        if checks.get("turnover_missing_likely"):
-            print("  ⚠️ 当日换手缺失占比 >50%，疑似数据源/股本快照缺失"
-                  "（勿当成真实缩量）")
-    if args.verbose:
-        for key in ("duplicate_pk", "null_or_nonpos_close", "invalid_ohlc",
-                    "volume_no_amount", "date_gaps_gt_7d",
-                    "turnover_zero_recent"):
-            samples = report["samples"].get(key) or []
-            if samples:
-                print(f"\n样本[{key}]（前 {len(samples)} 条）:")
-                for s in samples[:20]:
-                    print("  ", s)
-    return 0
+    """W597：audit 已全量 Rust 化，请走 `mystery-server --cli audit`。
+    """
+    print("[audit] 已 Rust 化：请使用 mystery-server --cli audit", file=sys.stderr)
+    return 2
 
 
 def main(argv: Optional[list] = None) -> int:
@@ -1375,12 +1284,7 @@ def main(argv: Optional[list] = None) -> int:
     p.set_defaults(func=_cmd_cleanup)
 
     # W596：minute-macd 已全量 Rust 化，统一走 mystery-server --cli minute-macd
-    # W146：配置驱动的 mi_fav 配置同步（实例无关）
-    from ..services import mifav_sync
-    mifav_sync.register(sub)
-    # W156：个股评论 + 定制观测条件（与/或 + 飞书通知）
-    from . import watch_cli
-    watch_cli.register(sub)
+    # W597: mifav-sync / watch_cli 已 Rust 原生化，旧 Python 实现已删除。
 
     args = parser.parse_args(argv)
     args.cfg = load_config()

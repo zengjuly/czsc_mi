@@ -13,15 +13,25 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
+import secrets
 import stat
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# W597: Rust auth.rs 为唯一鉴权实现，本运维工具自包含 PBKDF2 写入，
+# 与 Rust 端 web_auth.json 契约（pbkdf2_sha256 / 200000 次 / 16B salt）保持一致。
+AUTH_FILE = Path.home() / ".config" / "czsc_mi" / "web_auth.json"
+_ITERATIONS = 200_000
 
-from mystery.apps.web.auth import AUTH_FILE, hash_password  # noqa: E402
+
+def hash_password(password: str) -> dict:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, _ITERATIONS)
+    return {"salt": salt.hex(), "iterations": _ITERATIONS,
+            "hash": dk.hex(), "alg": "pbkdf2_sha256"}
 
 
 def main() -> int:
