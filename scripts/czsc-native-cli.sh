@@ -3,17 +3,15 @@
 #
 # 用法与 czsc-mi 完全一致：  czsc-native-cli.sh <subcommand> [args...]
 #
-# 子命令分三类：
+# W598：本模块编排已全量 Rust 化，Python CLI 仅保留 W525 外部数据源命令，
+# 子命令分两类（不再有未知命令回退 Python 分支）：
 #   1) NATIVE_CMDS（czsc_mi 本模块编排）→ mystery-server --cli <cmd> [args]
-#   2) EXTERNAL_CMDS（外部数据源取数：daily-rebuild / valuation-sync）→ Python
-#      这类命令直连通达信/同花顺/Financial-API 在线源，数据源按 W525 边界保留 Python，
-#      属明确的外部数据源调用，不计入「未原生化回退」，严格模式亦放行。
-#   3) 其余未知命令 → 回退 Python（严格模式 MYSTERY_NATIVE_FALLBACK=0 时拦截）。
+#   2) EXTERNAL_CMDS（sync / daily-rebuild / valuation-sync）+ sync-shares --from-adjustments
+#      → Python（直连在线源/外部 duckdb，W525 边界保留）
 #
 # 环境变量：
 #   MYSTERY_NATIVE_BIN  : Rust 二进制路径（默认自动探测 release > debug）
-#   CZSC_MI_PY_CLI      : 外部数据源 / 回退用的 Python CLI（默认 venv/bin/czsc-mi）
-#   MYSTERY_NATIVE_FALLBACK=0 : 严格模式，仅拦截第 3 类未知命令。
+#   CZSC_MI_PY_CLI      : 外部数据源 Python CLI（默认 venv/bin/czsc-mi）
 #
 # W541 参数级外部源特判：sync-shares --from-adjustments 读 Financial-API 的
 #   duckdb(raw_adjustment_events)，属外部数据源链路（W525 保留 Python），
@@ -94,13 +92,6 @@ for c in $EXTERNAL_CMDS; do
   fi
 done
 
-# 3) 其余未知命令 → 回退 Python（严格模式拦截）
-if [ "${MYSTERY_NATIVE_FALLBACK:-1}" = "0" ]; then
-  echo "[native-cli] 子命令 '$sub' 尚未 Rust 原生化（严格模式）" >&2
-  exit 2
-fi
-if [ -z "$PY_CLI" ] || [ ! -x "$PY_CLI" ]; then
-  echo "[native-cli] 子命令 '$sub' 未覆盖且无 Python CLI 可回退" >&2
-  exit 127
-fi
-exec "$PY_CLI" "$@"
+# 3) 未知命令：W597 后 Python CLI 已裁剪至 4 条外部数据源命令，无回退目标
+echo "[native-cli] 未知子命令 '$sub'（本模块编排已全量 Rust 化，外部数据源仅支持 $EXTERNAL_CMDS 与 sync-shares --from-adjustments）" >&2
+exit 2

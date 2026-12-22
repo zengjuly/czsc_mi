@@ -2683,7 +2683,7 @@ fn YearlineView() -> impl IntoView {
                     <td>{label}</td><td>{key}</td><td>{val}</td>
                 </tr> }).collect::<Vec<_>>()}
             </table></div>
-            <p class="muted">"ⓘ 参数覆盖层（resonance_override.json / MYSTERY_YL_* env）由 CLI 维护；网页只读展示，修改请走 `czsc-mi yearline-wave` 或配置覆盖层。"</p>
+            <p class="muted">"ⓘ 参数覆盖层由上方「运行时配置」Web 面板维护，修改即时写入对应 override JSON 并生效；无需再走 Python CLI。"</p>
             <p class="muted">"回测基准见 W178_250日线主升浪_回测报告.md；生产默认口径见 W178 交付说明。"</p>
         </section>
     }

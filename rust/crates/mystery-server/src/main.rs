@@ -1816,7 +1816,7 @@ async fn watchlist_items_handler(State(_st): State<AppState>) -> Result<Json<Val
 #[derive(Debug, Deserialize)]
 struct WatchlistPriorityReq { priority: i64, codes: Vec<String> }
 
-/// 写：复用原版 CLI `czsc-mi watchlist priority`（不直接改 json）。
+/// 写：委托 native_watchlist::set_priority_rust 原生设置自选股优先级（W516）。
 async fn watchlist_priority_handler(
     State(st): State<AppState>, Json(req): Json<WatchlistPriorityReq>,
 ) -> Result<Json<Value>, StatusCode> {
@@ -2243,10 +2243,8 @@ async fn scan_job_delete_handler(
 }
 
 // ===========================================================================
-// W217：缠论交互图 —— 复用原版 CzscAdapter.plot_html 生成自包含 plotly HTML。
-// 数据/算法与原版完全一致（同源），不在 Rust WASM 重算；Rust server 以 ubuntu
-// 用户 fork 生产 venv 的 python（对 db 可写，与原版 web 进程同身份），把 HTML
-// 返回前端 iframe 渲染。白名单校验 symbol/freq，防命令注入；timeout 兜底。
+// W217 建、W236 原生化：缠论交互图 —— 纯 Rust 生成自包含 plotly HTML
+//（chan_plot::plot_html），不再 fork Python。白名单校验 symbol/freq 防命令注入。
 // ===========================================================================
 
 /// symbol 白名单：内部格式 600872.SH / 000001.SZ / 830001.BJ / 指数 sh.000001 等。
@@ -2403,13 +2401,12 @@ mod chan_image_tests {
 }
 
 // ===========================================================================
-// W218：运行时配置覆盖层网页读写（5 组）—— 复用原版函数，口径零偏差。
-// 桥接脚本 scripts/config_panel.py 调用原版 runtime_settings/analyze 的
-// *_options_display / save_*_override / clear_*_override；Rust 只做白名单分发、
-// write_guard 保护、备份目录注入。字段元数据由原版单一来源驱动，前端据此渲染。
+// W218 建、W597 去 Python 桥接：运行时配置覆盖层网页读写（8 组）——
+// 由 native_config.rs 直接读写 override JSON，字段元数据由 cfg_meta.json 单一来源驱动；
+// Rust 负责组白名单分发、write_guard 保护、备份目录注入。
 // ===========================================================================
 
-/// group 白名单：仅允许原版 5 组配置覆盖层。
+/// group 白名单：与 cfg_meta.json 的 8 组保持一致。
 fn valid_config_group(g: &str) -> bool {
     matches!(g, "resonance" | "wave3" | "candle" | "sector" | "yearline" | "chan" | "minute" | "yearline_filter")
 }
@@ -2779,9 +2776,9 @@ fn valid_wl_code(c: &str) -> bool {
 }
 
 // ===========================================================================
-// W220：观测条件规则 CRUD。桥接脚本 scripts/watch_rules_panel.py 复用原版
-// MysteryDB.add_rule/update_rule/delete_rule（口径零偏差 + W161 规则同步），
-// Rust 只做白名单分发、write_guard 保护、备份目录注入、payload base64 编码。
+// W220 建、W597 去 Python 桥接：观测条件规则 CRUD。
+// 由 native_data.rs 直接读写 SQLite，Rust 负责白名单分发、write_guard 保护、
+// 备份目录注入与 payload base64 编码。
 // ===========================================================================
 
 fn wr_backup_dir(st: &AppState) -> String {

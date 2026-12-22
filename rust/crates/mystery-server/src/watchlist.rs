@@ -1,8 +1,6 @@
-//! P2-b：自选股分级（W192）——只读列表 + 写复用原版 CLI `czsc-mi watchlist priority`。
-//! 读 watchlist.json（对齐 _norm_priority / tier_of），写不直接改 json（避免双写破坏原版格式），
-//! 统一交给 CLI，保证 normalize_symbol / 持仓逻辑 / mifav 同步与原版一致。
+//! P2-b：自选股分级（W192）——只读列表 + 写委托 native_watchlist::set_priority_rust。
+//! W598：已去除 Python CLI 依赖与未使用的 Command 导入。
 use serde_json::{json, Value};
-use std::process::Command;
 
 /// 默认 watchlist 路径（O3 server 重启时以 MYSTERY_WATCHLIST env 覆盖为绝对路径）。
 pub fn watchlist_path() -> String {
@@ -58,7 +56,7 @@ pub fn list_items() -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// W516：原生设置优先级（去 Python CLI）——直接读写 watchlist.json。
+/// W516：原生设置优先级——委托 native_watchlist::set_priority_rust。
 /// `cli` 参数保留仅为兼容调用方签名，实际不再使用。
 pub fn set_priority(_cli: &str, priority: i64, codes: &[String]) -> Result<Value, String> {
     crate::native_watchlist::set_priority_rust(priority, codes)
