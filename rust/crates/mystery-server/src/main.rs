@@ -846,7 +846,7 @@ async fn scan_table_handler(
     let mut initials: Vec<String> = Vec::new();
     // W591：个股行「指数研判」列用大盘（上证指数）研判兜底，整列不再全为「—」。
     let market_judge = native_market_detail::market_judge_value(&st.sql);
-    let rows: Vec<Value> = items.iter().filter_map(|item| {
+    let selected: Vec<Value> = items.iter().filter_map(|item| {
         let payload = item.get("payload_json")?;
         let keep = match adv {
             Some("all_but_market") => resonance::all_but_market(payload),
@@ -855,7 +855,15 @@ async fn scan_table_handler(
         };
         if !keep { return None; }
         Some(payload.clone())
-    }).enumerate().take(q.n).map(|(i, payload)| {
+    }).enumerate().take(q.n).map(|(_, payload)| payload).collect();
+    let mut rows: Vec<Value> = Vec::with_capacity(selected.len());
+    // W593：历史 job 的 scan_results payload 无「妖股观测」，展示层兜底现算；
+    // 限前 400 行，避免全市场 5586 行表格接口执行 2×N 次 SQL 拖慢响应。
+    for (i, mut payload) in selected.into_iter().enumerate() {
+        if i < 400 && payload.get("妖股观测").is_none() {
+            let sym = payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            native_scan::attach_yaogu_observe(&st.sql, &sym, &mut payload);
+        }
         // W564：扫描表「所属板块」统一通达信标准行业口径。
         // 优先取 stock_primary_industry 的 tdx_classic_56 主行业（与板块强度表同源），
         // 避免历史快照 sector.行业名称 残留同花顺口径（如 化学制药/零售/汽车零部件）。
@@ -867,8 +875,8 @@ async fn scan_table_handler(
         } else { raw_board.to_string() };
         let name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("");
         initials.push(pinyin::initials(name).to_lowercase());
-        Value::Array(scan_table::build_row_with_market(&payload, i + 1, &board, &market_judge))
-    }).collect();
+        rows.push(Value::Array(scan_table::build_row_with_market(&payload, i + 1, &board, &market_judge)));
+    }
     Ok(Json(json!({
         "ok": true, "job_id": q.job_id, "n": rows.len(),
         "columns": scan_table::columns_meta(), "rows": rows,

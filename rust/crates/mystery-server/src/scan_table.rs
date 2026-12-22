@@ -88,6 +88,10 @@ pub const COLUMNS: &[(&str, &str)] = &[
     // 加在末尾以不破坏既有 68 列顺序与「详情」link 的固定 index 50。
     ("滤网模式", "txt"),
     ("滤网扣分", "num"),
+    // W593：妖股四标准 + 首板复盘观测三列（来自 payload["妖股观测"]）。
+    ("流通市值", "num"),
+    ("连板数", "num"),
+    ("妖股观测", "txt"),
 ];
 
 // ---- 小工具 -------------------------------------------------------------
@@ -569,6 +573,20 @@ fn build_row_inner(payload: &Value, idx: usize, board: &str, market_judge: Optio
     let yl_mode = obj(signal(row), "年线滤网模式");
     vals.push(("滤网模式", if yl_mode.is_string() { yl_mode.clone() } else { json!("—") }));
     vals.push(("滤网扣分", num_or_dash(obj(signal(row), "年线滤网扣分"))));
+    // W593：妖股四标准与首板复盘观测。扫描/详情路径在 payload 上附加「妖股观测」对象；
+    // 旧快照或板块/指数无此字段 → 三列均为「-」。
+    let yg = obj(row, "妖股观测");
+    vals.push(("流通市值", num_or_dash(obj(yg, "流通市值(亿)"))));
+    vals.push(("连板数", num_or_dash(obj(yg, "连板数"))));
+    vals.push(("妖股观测", if !yg.is_object() { json!("-") } else {
+        let loose = obj(yg, "选妖四标准_宽松").as_str().unwrap_or("0/4");
+        let strict = obj(yg, "选妖四标准_严格").as_str().unwrap_or("0/4");
+        let mut text = format!("宽松{}·严格{}", loose, strict);
+        if let Some(c) = obj(yg, "战法结论").as_str() {
+            if !c.is_empty() { text.push_str("｜"); text.push_str(c); }
+        }
+        json!(text)
+    }));
 
     assert_eq!(vals.len(), COLUMNS.len(), "派生列数与 COLUMNS 定义不一致");
     // 用列名校验顺序
@@ -612,9 +630,28 @@ mod tests {
     }
 
     #[test]
-    fn columns_count_is_70() {
-        assert_eq!(COLUMNS.len(), 70);
-        assert_eq!(columns_meta().len(), 70);
+    fn columns_count_is_73() {
+        assert_eq!(COLUMNS.len(), 73);
+        assert_eq!(columns_meta().len(), 73);
+    }
+
+    #[test]
+    fn yaogu_columns_derived_from_payload() {
+        let mut p: Value = serde_json::from_str(r#"{"symbol":"000639.SZ","name":"西王食品"}"#).unwrap();
+        let row = build_row(&p, 1, "");
+        assert_eq!(row[70], json!("-"));
+        assert_eq!(row[71], json!("-"));
+        assert_eq!(row[72], json!("-"));
+        p["妖股观测"] = json!({
+            "流通市值(亿)": 16.08, "连板数": 1,
+            "选妖四标准_宽松": "3/4", "选妖四标准_严格": "2/4",
+            "战法结论": "🐉 首板已确认，观察两日缩量回踩"
+        });
+        let row = build_row(&p, 1, "");
+        assert_eq!(row[70], json!(16.08));
+        assert_eq!(row[71], json!(1));
+        assert!(row[72].as_str().unwrap().contains("宽松3/4·严格2/4"));
+        assert!(row[72].as_str().unwrap().contains("首板已确认"));
     }
 
     #[test]

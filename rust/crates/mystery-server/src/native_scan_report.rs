@@ -477,6 +477,13 @@ pub fn regen_report(sql: &SqlClient, job_id: i64) -> Result<Value, String> {
         }
     }
     if rows.is_empty() { return Err(format!("job {} 无 scan_results payload", job_id)); }
+    // W593：历史 payload 无「妖股观测」，重生成报告时现算补齐三列。
+    for p in &mut rows {
+        if p.get("妖股观测").is_none() {
+            let sym = p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            crate::native_scan::attach_yaogu_observe(sql, &sym, p);
+        }
+    }
     rows.sort_by(|a, b| {
         let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
         let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);

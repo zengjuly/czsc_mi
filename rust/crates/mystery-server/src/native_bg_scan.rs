@@ -225,6 +225,10 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
             Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
                 // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
                 attach_strategies(sql, &mut p);
+                // W593：扫描快照补齐「妖股观测」（live 路径已带，幂等跳过）。
+                if p.get("妖股观测").is_none() {
+                    crate::native_scan::attach_yaogu_observe(sql, symbol, &mut p);
+                }
                 rows.push(p);
             }
             _ => {
@@ -303,6 +307,10 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
             Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
                 // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
                 attach_strategies(sql, &mut p);
+                // W593：扫描快照补齐「妖股观测」（live 路径已带，幂等跳过）。
+                if p.get("妖股观测").is_none() {
+                    crate::native_scan::attach_yaogu_observe(sql, symbol, &mut p);
+                }
                 rows.push(p);
             }
             _ => {
