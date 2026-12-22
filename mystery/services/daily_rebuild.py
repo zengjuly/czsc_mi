@@ -10,7 +10,7 @@
 避免把新的半成品写回。失败不抛给调用方，逐票记录 errors。
 
 设计要点：
-- 复用 AnalysisService.market 的多源退避，但**直连在线源**（ths_official →
+- 复用 MarketDataClient 的多源退避，但**直连在线源**（ths_official →
   tdx_api → tdx_local），绕开 SQLite "未过期"短路——否则当日半成品会被
   当成最新直接返回，重建无效。
 - 不写大盘指数/板块（它们有自己的 W182/W183 同步链）。
@@ -24,7 +24,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
-from .analyze import AnalysisService
+from ..adapters.market import MarketDataClient
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def _is_after_close(now=None) -> bool:
             (now.hour == _CLOSE_HOUR and now.minute >= _CLOSE_MINUTE))
 
 
-def _fetch_online_today(svc: AnalysisService, code: str, date: str):
+def _fetch_online_today(svc: MarketDataClient, code: str, date: str):
     """直连在线源重拉 code 的 date 当日日K（跳过 SQLite/DuckDB 缓存短路）。
 
     返回 (df, source)；全部失败返回 (None, '')。不走 _cache_online_bars
@@ -54,7 +54,7 @@ def _fetch_online_today(svc: AnalysisService, code: str, date: str):
     边界）。改为回看 _LOOKBACK_DAYS 天的宽区间，再由调用方按 date 精确过滤。
     """
     from datetime import datetime, timedelta
-    market = svc.market
+    market = svc
     last_exc = None
     try:
         end_dt = datetime.strptime(date[:10], '%Y-%m-%d')
@@ -104,10 +104,10 @@ def rebuild_today_daily(cfg: Optional[Dict] = None,
         return {'ok': False, 'scanned': 0, 'updated': 0, 'failed': 0,
                 'errors': [], 'note': '无法确定目标交易日（交易日历/库均为空）'}
 
-    svc = AnalysisService(cfg)
+    svc = MarketDataClient(cfg)
     if all_market:
         try:
-            codes = [s['code'] for s in svc.market.fetch_stock_list()]
+            codes = [s['code'] for s in svc.fetch_stock_list()]
         except Exception as e:
             return {'ok': False, 'date': target, 'scanned': 0, 'updated': 0,
                     'failed': 0, 'errors': [str(e)[:80]], 'note': '证券列表获取失败'}
@@ -127,7 +127,7 @@ def rebuild_today_daily(cfg: Optional[Dict] = None,
         codes = codes[:limit]
 
     from ..adapters import codes as _codes
-    db = svc.market.db
+    db = svc.db
     scanned = updated = skipped = failed = 0
     errors: List[str] = []
     for code in codes:

@@ -91,7 +91,7 @@ def compute_ttm_dividend(events: List[Dict], price: Optional[float],
 
 def _batch_fetch(svc, command: str, ths_codes: List[str], timeout: int = 90) -> Dict[str, Dict]:
     """按 100 只/批调用 fuyao 批量命令，返回 {thscode: item}。"""
-    ths = svc.market.ths
+    ths = svc.ths
     out: Dict[str, Dict] = {}
     for i in range(0, len(ths_codes), _BATCH):
         batch = ths_codes[i:i + _BATCH]
@@ -111,7 +111,7 @@ def _batch_fetch(svc, command: str, ths_codes: List[str], timeout: int = 90) -> 
 def _latest_report_date(svc, code: str, fallback: str) -> str:
     """优先库内已有 report_date，避免为估值快照新建多余财报行。"""
     try:
-        fin = svc.market.db.get_financial(code) or {}
+        fin = svc.db.get_financial(code) or {}
         rd = fin.get('report_date')
         if rd:
             return rd
@@ -140,12 +140,12 @@ def sync_valuations(cfg: Optional[Dict] = None,
                 'updated': 0, 'failed': 0, 'errors': [],
                 'note': '盘中拒绝批量估值同步（估值/现价盘中在变，15:30 后运行；--force 可强跑）'}
 
-    from .analyze import AnalysisService
-    svc = AnalysisService(cfg)
+    from ..adapters.market import MarketDataClient
+    svc = MarketDataClient(cfg)
     if all_market:
         try:
             codes = [s['code'] if isinstance(s, dict) else s
-                     for s in svc.market.fetch_stock_list()]
+                     for s in svc.fetch_stock_list()]
         except Exception as e:  # noqa: BLE001
             return {'ok': False, 'scanned': 0, 'valuation_n': 0, 'dividend_n': 0,
                     'updated': 0, 'failed': 0, 'errors': [str(e)[:80]],
@@ -167,8 +167,8 @@ def sync_valuations(cfg: Optional[Dict] = None,
     if limit:
         codes = codes[:limit]
 
-    ths = svc.market.ths
-    db = svc.market.db
+    ths = svc.ths
+    db = svc.db
     ths_codes = [ths._to_ths_code(c) for c in codes]
     now = datetime.now()
 

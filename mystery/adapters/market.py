@@ -12,9 +12,24 @@ import logging
 import os
 import threading
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
+
+# W597: 宽基指数清单从 services/index_analysis.py 迁入外部源客户端，
+# 供 sync.py 使用，避免为 8 行常量拉入整套 Python 分析实现。
+MAJOR_INDEXES: Tuple[Tuple[str, str], ...] = (
+    ("上证指数", "000001.SH"),
+    ("深证成指", "399001.SZ"),
+    ("创业板指", "399006.SZ"),
+    ("沪深300", "000300.SH"),
+    ("上证50", "000016.SH"),
+    ("中证500", "000905.SH"),
+    ("科创50", "000688.SH"),
+    ("中证1000", "000852.SH"),
+)
+
+
 
 from ..core.models import Bar, BarSeries
 from . import codes as _codes

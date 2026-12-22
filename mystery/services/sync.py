@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
-from .analyze import AnalysisService
+from ..adapters.market import MarketDataClient
 from .task_lock import clear_progress, hold_task_lock, report_progress
 
 logger = logging.getLogger(__name__)
@@ -102,7 +102,7 @@ def _save_checkpoint(cp: dict) -> None:
 
 
 # ---------------- DuckDB 批量预同步（v1.22.x）----------------
-def _batch_presync_from_duckdb(svc: AnalysisService, codes: List[str]) -> int:
+def _batch_presync_from_duckdb(svc: MarketDataClient, codes: List[str]) -> int:
     """批量从 DuckDB 读取最新数据写入 SQLite，避免逐股走在线降级链。
 
     返回成功写入的股票数。DuckDB 不存在或无数据时返回 0（静默，后续走逐股 sync）。
@@ -110,8 +110,8 @@ def _batch_presync_from_duckdb(svc: AnalysisService, codes: List[str]) -> int:
     from ..adapters.codes import db_code_of, is_bj_stock, normalize_symbol
     from ..adapters.calendar import get_latest_trade_date
 
-    db = svc.market.db
-    ths = svc.market.ths
+    db = svc.db
+    ths = svc.ths
 
     # DuckDB 路径检查
     if not ths.marketdb_path or not os.path.exists(ths.marketdb_path):
@@ -247,7 +247,7 @@ def sync_market(period: Optional[str] = None,
     同名任务并发直接拒绝（不排队）；--force 旧语义（强制全量重灌）保留，
     但 W49 起 force 不再绕锁——绕锁重灌正是 09-18 WAL 换建僵死事故的形态。
     """
-    db_path = AnalysisService(cfg).market.db.db_path
+    db_path = MarketDataClient(cfg).db.db_path
     _label_periods = periods or [period or 'daily']
     label = (f"days={days} periods={'/'.join(_label_periods)}"
              + (f" limit={limit}" if limit else ""))
@@ -284,11 +284,11 @@ def _sync_market_impl(db_path: str,
     if not periods:
         periods = ['daily']
 
-    svc = AnalysisService(cfg)
+    svc = MarketDataClient(cfg)
     if symbols:
         codes = list(symbols)
     else:
-        codes = [s['code'] for s in svc.market.fetch_stock_list()]
+        codes = [s['code'] for s in svc.fetch_stock_list()]
     if not codes:
         raise RuntimeError("证券列表为空，拒绝同步（检查行情源/本地库证券表）")
     if limit:
@@ -322,7 +322,7 @@ def _sync_market_impl(db_path: str,
             from ..adapters.calendar import get_latest_trade_date as _gltd
             _latest = _gltd()
             if _latest:
-                _conn = svc.market.db._connect()
+                _conn = svc.db._connect()
                 try:
                     # 一次聚合查询替代逐票 MAX：GROUP BY 拿每票最新日
                     _rows = _conn.execute(
@@ -382,12 +382,12 @@ def _sync_market_impl(db_path: str,
                 continue
             try:
                 freq = _PERIOD_FREQ[p]
-                s = svc.market.fetch_bars(code, freq)
+                s = svc.fetch_bars(code, freq)
                 if not s.bars:
                     logger.warning(f"[sync] {code} 无数据（{p}），跳过")
                     failed += 1
                     continue
-                df = svc.market.to_df(s)
+                df = svc.to_df(s)
                 # W185-A：盘中扫描触发的 sync(symbols=...) 会经在线源拿到
                 # 当日未完结快照，落库前剔除，杜绝半成品 bar 固化。
                 if p == 'daily':
@@ -395,7 +395,7 @@ def _sync_market_impl(db_path: str,
                     df = drop_unclosed_daily(df)
                     if df is None or df.empty:
                         continue
-                svc.market.db.upsert_kline(df, db_code, p)
+                svc.db.upsert_kline(df, db_code, p)
                 synced += 1
                 updated_rows += len(df)
                 if not no_persist:
@@ -620,7 +620,7 @@ def sync_major_indexes(cfg: Optional[Dict] = None, days: int = 15,
     from datetime import datetime, timedelta
     from ..adapters import codes as _codes
     from ..adapters.market import MarketDataClient
-    from .index_analysis import MAJOR_INDEXES
+    from ..adapters.market import MAJOR_INDEXES
 
     if latest is None:
         try:
