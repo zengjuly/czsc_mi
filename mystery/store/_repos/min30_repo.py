@@ -86,6 +86,12 @@ class Min30Repo:
                         PRIMARY KEY (code, freq)
                     )
                 """)
+                # W594：notify_state 记录上一次死区外已确认状态（金叉/死叉），
+                # 与 state(raw_state) 分离，防止粘合期 raw 提前翻转污染通知差分。
+                scols = [r[1] for r in conn.execute(
+                    "PRAGMA table_info(macd_state)").fetchall()]
+                if "notify_state" not in scols:
+                    conn.execute("ALTER TABLE macd_state ADD COLUMN notify_state TEXT")
                 conn.commit()
             finally:
                 conn.close()
@@ -184,14 +190,15 @@ class Min30Repo:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    "SELECT state,cross,dif,dea,hist,ts FROM macd_state "
+                    "SELECT state,cross,dif,dea,hist,ts,notify_state FROM macd_state "
                     "WHERE code=? AND freq=?", (code, freq)).fetchone()
             finally:
                 conn.close()
         if not row:
             return None
         return {"state": row[0], "cross": row[1], "dif": row[2],
-                "dea": row[3], "hist": row[4], "ts": row[5]}
+                "dea": row[3], "hist": row[4], "ts": row[5],
+                "notify_state": row[6]}
 
     def put_state(self, code: str, freq: str, summary: Dict, ts: str) -> None:
         with self._lock:
@@ -199,10 +206,12 @@ class Min30Repo:
             try:
                 conn.execute(
                     "INSERT OR REPLACE INTO macd_state "
-                    "(code,freq,state,cross,dif,dea,hist,ts) VALUES (?,?,?,?,?,?,?,?)",
+                    "(code,freq,state,cross,dif,dea,hist,ts,notify_state) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
                     (code, freq, summary.get("state"), summary.get("cross"),
                      summary.get("dif"), summary.get("dea"),
-                     summary.get("hist"), ts))
+                     summary.get("hist"), ts,
+                     summary.get("notify_state") or summary.get("state")))
                 conn.commit()
             finally:
                 conn.close()

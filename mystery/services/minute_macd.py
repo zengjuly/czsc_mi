@@ -401,8 +401,14 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
             detail.setdefault(code, {})[freq] = raw
             prev = repo.get_state(code, freq)
             prev_state = (prev or {}).get("state")
+            # W594：通知翻转基于「上一次死区外已确认状态」，而非状态表的 state(raw)。
+            # W249 让状态表写 raw 供展示；粘合期 raw 提前翻转会污染状态表，
+            # 之后真正走出死区时 prev_state==raw 会吞掉通知（603195.SH 60m 案例）。
+            prev_notify = (prev or {}).get("notify_state") or prev_state
+            notify_state = prev_notify
             # 通知：死区内（粘合）不上报翻转；死区外按真实方向判翻转
             if cur in ("金叉", "死叉") and raw in ("金叉", "死叉"):
+                notify_state = raw
                 if prev is None:
                     # 首次：全部上报当前状态
                     if first_run_all:
@@ -414,8 +420,8 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
                             "dif": summ.get("dif"), "dea": summ.get("dea"),
                             "hist": summ.get("hist"), "ts": now,
                         })
-                elif prev_state != raw:
-                    # 状态翻转：金叉↔死叉
+                elif prev_notify != raw:
+                    # 状态翻转：金叉↔死叉（相对上一次死区外已确认状态）
                     if code not in name_cache:
                         name_cache[code] = _name_of(code)
                     events.append({
@@ -424,8 +430,10 @@ def detect_crosses(repo: Optional[Min30Repo] = None,
                         "dif": summ.get("dif"), "dea": summ.get("dea"),
                         "hist": summ.get("hist"), "ts": now,
                     })
-            # 状态表每轮都写（含粘合→raw_state），杜绝陈旧快照；写入 state=raw 供展示
-            repo.put_state(code, freq, {**summ, "state": raw}, now)
+            # 状态表每轮都写（含粘合→raw_state），杜绝陈旧快照；
+            # notify_state 单独保留已确认状态，供下一轮通知翻转比对。
+            repo.put_state(code, freq,
+                           {**summ, "state": raw, "notify_state": notify_state}, now)
     if annotate:
         annotate_events(events, cfg=cfg)
     return {"events": events, "first_run": first_run, "detail": detail,
