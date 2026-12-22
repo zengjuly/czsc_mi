@@ -1,27 +1,12 @@
 //! P2-b：自选股分级（W192）——只读列表 + 写委托 native_watchlist::set_priority_rust。
 //! W598：已去除 Python CLI 依赖与未使用的 Command 导入。
 use serde_json::{json, Value};
+use crate::util::{norm_priority, tier_of, watchlist_path};
 
 /// 默认 watchlist 路径（O3 server 重启时以 MYSTERY_WATCHLIST env 覆盖为绝对路径）。
-pub fn watchlist_path() -> String {
-    std::env::var("MYSTERY_WATCHLIST")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".to_string())
-}
 
-fn norm_priority(v: &Value) -> i64 {
-    let n = match v {
-        Value::Number(x) => x.as_i64().unwrap_or(9),
-        Value::String(s) => s.parse().unwrap_or(9),
-        _ => 9,
-    };
-    if matches!(n, 1 | 2 | 3 | 9) { n } else { 9 }
-}
 
 /// held + priority → 通知分档 key（对齐 tier_of）：held 恒最高挡。
-pub fn tier_of(held: bool, priority: i64) -> &'static str {
-    if held { return "held"; }
-    match priority { 1 => "P1", 2 => "P2", 3 => "P3", _ => "P9" }
-}
 
 /// 只读：加载自选股条目，返回 {symbol,name,source,board,held,priority,tier}。
 pub fn list_items() -> Result<Vec<Value>, String> {

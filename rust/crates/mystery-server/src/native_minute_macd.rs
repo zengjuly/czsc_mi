@@ -19,24 +19,18 @@ use chrono::{Duration, Local, NaiveDateTime};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::process::Command;
+use crate::util::{db_path, norm_priority, tier_of, watchlist_path, py_round, env_i64, env_f64};
 
 const MIN_BARS: usize = 40;
 const REWRITE_TAIL: usize = 16;
 const KEEP_30_DAYS: i64 = 20;
 const KEEP_60_DAYS: i64 = 40;
 
-fn db_path() -> String {
-    std::env::var("MYSTERY_DB_PATH")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string())
-}
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
 }
 fn has_flag(args: &[&str], flag: &str) -> bool {
     args.iter().any(|s| *s == flag)
-}
-fn env_f64(key: &str, default: f64) -> f64 {
-    std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
 }
 
 /// Python round(x, 4)——banker's rounding，用格式化串贴近。
@@ -146,10 +140,6 @@ fn ma(values: &[f64], period: usize) -> Vec<f64> {
     out
 }
 
-fn py_round(v: f64, digits: usize) -> f64 {
-    let s = format!("{:.*}", digits, v);
-    s.parse::<f64>().unwrap_or(v)
-}
 
 // ---------------- K 线结构 ----------------
 #[derive(Clone, Debug)]
@@ -542,22 +532,6 @@ struct WatchInfo {
     above_5w: bool,
 }
 
-fn watchlist_path() -> String {
-    std::env::var("MYSTERY_WATCHLIST")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/watchlist.json".to_string())
-}
-fn norm_priority(v: &Value) -> i64 {
-    let n = match v {
-        Value::Number(x) => x.as_i64().unwrap_or(9),
-        Value::String(s) => s.parse().unwrap_or(9),
-        _ => 9,
-    };
-    if matches!(n, 1 | 2 | 3 | 9) { n } else { 9 }
-}
-fn tier_of(held: bool, priority: i64) -> &'static str {
-    if held { return "held"; }
-    match priority { 1 => "P1", 2 => "P2", 3 => "P3", _ => "P9" }
-}
 
 fn load_json_file(path: &str) -> Result<Value, String> {
     let s = std::fs::read_to_string(path).map_err(|e| format!("读取 {} 失败: {}", path, e))?;
@@ -776,9 +750,6 @@ fn rebuild_60m(conn: &mut Connection, codes: &[String]) -> Result<Value, String>
     }))
 }
 
-fn env_i64(key: &str, default: i64) -> i64 {
-    std::env::var(key).ok().and_then(|s| s.parse().ok()).unwrap_or(default)
-}
 fn workers(n: usize) -> usize {
     let w = env_i64("MYSTERY_MIN30_WORKERS", 8).max(1) as usize;
     std::cmp::max(1, std::cmp::min(w, n.max(1)))

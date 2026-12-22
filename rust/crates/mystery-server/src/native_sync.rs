@@ -15,6 +15,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::process::Command;
+use crate::util::{db_path, to_thscode};
 
 /// 8 只宽基指数（与 mystery.services.index_analysis.MAJOR_INDEXES 同序）。
 const MAJOR_INDEXES: [(&str, &str); 8] = [
@@ -36,10 +37,6 @@ const UPSERT_KLINE_SQL: &str = "INSERT INTO stock_kline_data \
     close=excluded.close, volume=excluded.volume, amount=excluded.amount, \
     turn=COALESCE(excluded.turn, turn), pctChg=COALESCE(excluded.pctChg, pctChg)";
 
-fn db_path() -> String {
-    std::env::var("MYSTERY_DB_PATH")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string())
-}
 
 /// 浮点归一：None/NaN/不可转 → None（等价 Python _f）。
 fn norm_f(v: Option<&Value>) -> Option<f64> {
@@ -380,15 +377,6 @@ fn run_major_indexes(args: &[&str]) -> Result<Value, String> {
 // ---------------- W529：sync-shares（流通股本快照） ----------------
 
 /// 任意库内码 → thscode：sh.600519 / sh600519 → 600519.SH（等价 sync_shares._to_thscode）。
-fn to_thscode(code: &str) -> String {
-    let s = code.replace('.', "");
-    let head = s.get(..2).unwrap_or("").to_lowercase();
-    if head == "sh" || head == "sz" || head == "bj" {
-        format!("{}.{}", &s[2..], head.to_uppercase())
-    } else {
-        code.to_uppercase()
-    }
-}
 
 /// 股本推算：float_market_cap / last_price（等价 estimate_float_shares）。
 fn estimate_float_shares(cap: Option<f64>, px: Option<f64>) -> Option<f64> {

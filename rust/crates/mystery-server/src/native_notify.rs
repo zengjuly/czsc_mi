@@ -19,6 +19,7 @@ use crate::auth;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use crate::util::{env_trim};
 
 // W563: notify base URL fallback -> O3 (report producer + 443 detail/reports host).
 // Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
@@ -26,9 +27,6 @@ use std::path::PathBuf;
 const DEFAULT_BASE_URL: &str = "https://o3.zzhappyxiaowu.dpdns.org";
 // 注：Python mystery.services.feishu 的 scan 默认 URL 由配置提供；生产由 FEISHU_WEBHOOK_SCAN / 配置文件注入。
 
-fn env_trim(k: &str) -> String {
-    std::env::var(k).unwrap_or_default().trim().to_string()
-}
 
 fn server_name() -> String {
     let n = env_trim("MYSTERY_SERVER_NAME");

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
+use crate::util::{civil_from_days};
 
 #[derive(Clone)]
 pub struct SqlClient {
@@ -640,18 +641,6 @@ pub fn local_iso_now() -> String {
 }
 
 /// Howard Hinnant civil_from_days：days since 1970-01-01 → (year, month, day)。
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
 
 /// 生成 8 位 hex task_id（对齐 Python uuid4().hex[:8]，防命令注入）。
 /// 读 /dev/urandom，失败时用纳秒时间兜底。

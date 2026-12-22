@@ -16,6 +16,7 @@ use crate::data::{db_code_of, sector_kline_code, sector_ti_code, RowSet, SqlClie
 use mystery_core::accumulation::{accumulation_label, analyze_accumulation, AccumBar};
 use mystery_core::candlestick;
 use mystery_core::sector_strength::industry_score;
+use crate::util::{py_round};
 
 // ---------------------------------------------------------------------------
 // 日期 / 周K重采样（对齐 analyze_payload 私有实现：剔除周末、W-FRI 分组、
@@ -39,16 +40,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 fn civil_from_days(days: i64) -> Option<String> {
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let y = y + if m <= 2 { 1 } else { 0 };
+    let (y, m, d) = crate::util::civil_from_days(days);
     Some(format!("{:04}-{:02}-{:02}", y, m, d))
 }
 
@@ -129,10 +121,6 @@ fn to_accum(bars: &[KBar]) -> Vec<AccumBar> {
     }).collect()
 }
 
-fn py_round(x: f64, n: usize) -> f64 {
-    if !x.is_finite() { return x; }
-    format!("{:.*}", n, x).parse::<f64>().unwrap_or(x)
-}
 
 fn sma_last(closes: &[f64], n: usize) -> Option<f64> {
     if closes.len() < n { return None; }

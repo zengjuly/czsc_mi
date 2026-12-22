@@ -10,11 +10,8 @@
 use chrono::{NaiveDate, Utc};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
 use serde_json::{json, Map, Value};
+use crate::util::{db_path, env_i64, env_f64, to_thscode};
 
-fn db_path() -> String {
-    std::env::var("MYSTERY_DB_PATH")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string())
-}
 
 fn now_iso() -> String {
     Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -684,22 +681,7 @@ fn derived_turn(volume: Option<f64>, float_shares: Option<f64>, unit: &str) -> O
     if turn > 0.0 && turn < 80.0 { Some(round4(turn)) } else { None }
 }
 
-fn to_thscode(code: &str) -> String {
-    let s = code.replace('.', "");
-    let p = s.get(0..2).unwrap_or("").to_ascii_lowercase();
-    if matches!(p.as_str(), "sh" | "sz" | "bj") {
-        format!("{}.{}", &s[2..], p.to_ascii_uppercase())
-    } else {
-        code.to_ascii_uppercase()
-    }
-}
 
-fn env_i64(k: &str, d: i64) -> i64 {
-    std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d)
-}
-fn env_f64(k: &str, d: f64) -> f64 {
-    std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d)
-}
 
 // ==========================================================================
 // 分发入口

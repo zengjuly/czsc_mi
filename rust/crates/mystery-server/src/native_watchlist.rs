@@ -5,6 +5,7 @@
 
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+use crate::util::{shell_quote, norm_priority, boards_path};
 
 const SOURCES: [&str; 3] = ["tdx_local", "manual", "scan"];
 const DEFAULT_PRIORITY: i64 = 9;
@@ -16,23 +17,11 @@ fn wl_path() -> PathBuf {
 
 /// W240：暴露给 native_tdx 做写前备份。
 pub fn watchlist_path_for_backup() -> PathBuf { wl_path() }
-fn boards_path() -> PathBuf {
-    PathBuf::from(std::env::var("MYSTERY_TDX_BOARDS")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into()))
-}
 fn today() -> String {
     // 复用 native_data 的 sql_now 前 10 位即 YYYY-MM-DD
     crate::native_data::sql_now()[..10].to_string()
 }
 
-fn norm_priority(v: &Value) -> i64 {
-    let n = match v {
-        Value::Number(x) => x.as_i64().unwrap_or(9),
-        Value::String(s) => s.parse().unwrap_or(9),
-        _ => 9,
-    };
-    if matches!(n, 1|2|3|9) { n } else { 9 }
-}
 
 /// normalize_symbol：sh600519/600519.SH/SH600519/sh.600519/600519/bj920002 → 600519.SH。
 /// W267：标的类型判定（对齐前端 detect_kind）。板块 tdx_880xxx / 881xxx / 884xxx；
@@ -246,9 +235,6 @@ fn maybe_trigger_mifav(wl: &PathBuf) {
     })();
 }
 
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 pub fn overview() -> Value {
     let items = load_items();

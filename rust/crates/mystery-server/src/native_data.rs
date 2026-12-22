@@ -6,6 +6,7 @@
 use crate::data::{RowSet, SqlClient};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
+use crate::util::{civil_from_days};
 
 fn sql(c: &SqlClient, s: &str, p: Vec<Value>) -> Result<RowSet, String> {
     c.exec_blocking(s, p)
@@ -23,18 +24,6 @@ pub fn sql_now() -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
 
 /// 微秒时间戳后缀（对齐 Python strftime %f 的 6 位微秒语义）。
 fn stamp() -> String {

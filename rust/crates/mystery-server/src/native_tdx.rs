@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
 use crate::native_watchlist::{load_items, write_items};
+use crate::util::{boards_path};
 
 const DEFAULT_PRIORITY: i64 = 9;
 
@@ -17,10 +18,6 @@ const DEFAULT_PRIORITY: i64 = 9;
 // 路径 / 目录探测（对齐 tdx_local.resolve_blocknew_dirs）
 // ---------------------------------------------------------------------------
 
-fn boards_path() -> PathBuf {
-    PathBuf::from(std::env::var("MYSTERY_TDX_BOARDS")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/czsc_mi/data/tdx_boards.json".into()))
-}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(std::env::var("MYSTERY_REPO_DIR")

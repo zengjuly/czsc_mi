@@ -14,6 +14,7 @@
 use serde_json::{json, Value};
 
 use crate::data::{local_iso_now, RowSet, SqlClient};
+use crate::util::{bg_log_progress, bg_log_finish};
 
 const BG_TICK_SECS: u64 = 5;
 const BG_TICK_DONE: i64 = 50;
@@ -101,25 +102,6 @@ fn live_full_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
     Some(d)
 }
 
-fn bg_log_progress(sql: &SqlClient, task_id: &str, done: usize, total: usize, stage: &str) {
-    let ts = local_iso_now();
-    let _ = sql.exec_blocking(
-        "UPDATE bg_task_log SET done=?, total=?, stage=?, updated_at=? \
-         WHERE id=? AND status='running'",
-        vec![json!(done), json!(total), json!(stage), json!(ts), json!(task_id)],
-    );
-}
-fn bg_log_finish(sql: &SqlClient, task_id: &str, status: &str, job_id: Option<i64>,
-                 n_results: usize, error: &str) {
-    let ts = local_iso_now();
-    let _ = sql.exec_blocking(
-        "UPDATE bg_task_log SET status=?, job_id=?, n_results=?, error=?, \
-         updated_at=? WHERE id=?",
-        vec![json!(status), job_id.map(|v| json!(v)).unwrap_or(Value::Null),
-             json!(n_results), json!(error.chars().take(300).collect::<String>()),
-             json!(ts), json!(task_id)],
-    );
-}
 
 /// 泛化落库：scan_type/scope 由 kind 决定，对齐 Python _build_scan_meta。
 fn persist_scan_ex(sql: &SqlClient, kind: &str, codes_n: usize, rows: &[Value],

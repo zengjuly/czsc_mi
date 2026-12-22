@@ -20,6 +20,7 @@
 use serde_json::{json, Value};
 
 use crate::data::{db_code_of, local_iso_now, sector_ti_code, RowSet, SqlClient};
+use crate::util::{bg_log_progress, bg_log_finish};
 
 /// W587：读取年线滤网评分规则覆盖层（Web「运行时配置」保存）。
 /// 优先级：显式 env > czsc_mi/data > mystery-runtime/data > 包目录 data。
@@ -615,32 +616,8 @@ const BG_TICK_SECS: u64 = 5;
 const BG_TICK_DONE: i64 = 50;
 
 /// 台账进度心跳（对齐 Python bg_task_log.log_progress，仅更新 running 任务）。
-fn bg_log_progress(sql: &SqlClient, task_id: &str, done: usize, total: usize, stage: &str) {
-    let ts = local_iso_now();
-    let _ = sql.exec_blocking(
-        "UPDATE bg_task_log SET done=?, total=?, stage=?, updated_at=? \
-         WHERE id=? AND status='running'",
-        vec![json!(done), json!(total), json!(stage), json!(ts), json!(task_id)],
-    );
-}
 
 /// 台账终态（对齐 Python bg_task_log.log_finish）。
-fn bg_log_finish(sql: &SqlClient, task_id: &str, status: &str,
-                 job_id: Option<i64>, n_results: usize, error: &str) {
-    let ts = local_iso_now();
-    let _ = sql.exec_blocking(
-        "UPDATE bg_task_log SET status=?, job_id=?, n_results=?, error=?, \
-         updated_at=? WHERE id=?",
-        vec![
-            json!(status),
-            job_id.map(|v| json!(v)).unwrap_or(Value::Null),
-            json!(n_results),
-            json!(error.chars().take(300).collect::<String>()),
-            json!(ts),
-            json!(task_id),
-        ],
-    );
-}
 
 /// bg 专用：取全市场扫描（scan_type='market'）的完整 payload 快照。
 ///

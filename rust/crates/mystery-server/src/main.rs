@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
 use tower_http::{cors::CorsLayer, services::ServeDir};
+use crate::util::{shell_quote};
 
 mod analysis;
 mod auth;
@@ -48,6 +49,7 @@ mod native_mifav;
 mod native_rebuild;
 mod native_notify;
 mod feishu; // W598: 飞书 webhook 解析与发送唯一出口
+mod util; // W598 第4步: 跨模块重复小工具函数唯一实现
 mod tdx_industries;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
@@ -2099,15 +2101,6 @@ pub(crate) fn exe_path_is_valid(p: &PathBuf) -> bool {
 }
 
 /// 极简 shell 单引号包裹（对齐 shlex.quote 的常规场景：无单引号路径）。
-fn shell_quote(s: &str) -> String {
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
-        s.to_string()
-    } else if !s.contains('\'') {
-        format!("'{}'", s)
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
 
 #[cfg(unix)]
 fn libc_getuid() -> u32 {
