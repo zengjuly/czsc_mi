@@ -66,11 +66,9 @@ else
     exit "$rc"; }
 fi
 
-# W39 板块指数日K增量（三振行业腿数据源）：fuyao index-historical 归一通道，
-# 每板块从库内断点前扩 15 天幂等 UPSERT；失败不阻塞主流程。
-echo "[daily_pipeline] 2/5 同步板块指数日K（sector-sync-kline）..."
-if "$CLI" sector-sync-kline --days 15; then SECTOR_OK=ok; else \
-  echo "[daily_pipeline] ⚠️ sector-sync-kline 失败（不阻塞主流程）"; fi
+# W598：sector_kline 唯一写入者为 17:45 cron 的 docs/sync_industry_kline.py
+#（tdx-api 通达信源，61 个 880/881 板块，符合 W579/W565 口径）；
+# 原 fuyao/ths 通道 sector-sync-kline 已移除，避免同花顺源污染通达信板块。
 
 # W586 自选指数日线（399967.SZ 等非宽基深证指数）：走 tdx-web /api/index/all，
 # 补 sector/major 两条链路都不覆盖的自选指数，保证 scan 前台行情最新。失败不阻塞。

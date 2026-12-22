@@ -6,7 +6,7 @@
 (code,date,period) 幂等 upsert 进 stock_kline_data，并补一条 stock_industry_info
 名称记录。
 
-背景：板块（tdx_880xxx）日K走 sector_kline，由 sector-sync-kline 同步；
+背景：板块（tdx_880xxx）日K走 sector_kline，由 docs/sync_industry_kline.py（tdx-api 通达信源）同步；
 宽基8只走 sync-major-indexes（fuyao）。唯独自选里的非宽基指数（如 399967.SZ
 中证军工）三条链路都不覆盖，行情永久停在首次入库日。本脚本补这一缺口。
 

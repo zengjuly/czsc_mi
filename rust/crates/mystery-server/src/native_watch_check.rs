@@ -9,7 +9,6 @@ use crate::data::SqlClient;
 use crate::native_data::{sql_now, watch_rule_list};
 use mystery_core::watch_eval;
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn sql(c: &SqlClient, s: &str, p: Vec<Value>) -> Result<crate::data::RowSet, String> {
     c.exec_blocking(s, p)
@@ -254,14 +253,6 @@ fn target_records(c: &SqlClient, rule: &Value) -> Vec<Value> {
     expand_target_records(rule, &items, &board_map)
 }
 
-fn feishu_watch_url() -> String {
-    if let Ok(v) = std::env::var("FEISHU_WEBHOOK_WATCH") { if !v.trim().is_empty() { return v.trim().to_string(); } }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
-    let p = format!("{}/.config/czsc_mi/feishu_webhook_watch", home);
-    if let Ok(s) = std::fs::read_to_string(&p) { if !s.trim().is_empty() { return s.trim().to_string(); } }
-    "https://open.feishu.cn/open-apis/bot/v2/hook/1a921454-1b90-477b-974e-77db484cea0e".to_string()
-}
-
 /// W512：把逐标的命中记录渲染为飞书 post 表格行（纯函数便于契约测试）。
 /// 每个命中标的一行：代码｜名称｜带图标条件结果。图标语义 ✅站上/金叉 ❌跌破/死叉 ⚪不成立。
 fn watch_table_lines(rule_name: &str, logic: &str, hit_rows: &[(String, String, String)], reason: &str) -> Vec<Value> {
@@ -294,18 +285,8 @@ fn send_watch_table(rule_name: &str, logic: &str, hit_rows: &[(String, String, S
             "content": lines
         }}}
     }).to_string();
-    let out = Command::new("curl")
-        .arg("-s").arg("-m").arg("8")
-        .arg("-H").arg("Content-Type: application/json")
-        .arg("-X").arg("POST").arg("-d").arg(&payload)
-        .arg(feishu_watch_url()).output();
-    match out {
-        Ok(o) => {
-            let body = String::from_utf8_lossy(&o.stdout);
-            body.contains("Success") || body.contains("\"code\":0") || body.contains("\"code\": 0")
-        }
-        Err(_) => false,
-    }
+    let url = crate::feishu::channel_webhook_url("watch", crate::feishu::HOOK_DEFAULT_WATCH);
+    crate::feishu::post_json(&url, &payload, 8)
 }
 
 /// 规则级通知开关：SQL 层返回整数 1/0，Python/手写规则可能是 bool，两者都要认。

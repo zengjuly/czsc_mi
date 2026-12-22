@@ -72,55 +72,6 @@ fn web_base_url() -> String {
     }
 }
 
-fn scan_hook_url() -> String {
-    // 对齐 feishu.channel_webhook_url("scan")：
-    // 渠道专属 env > 渠道专属文件 > 内置默认 > 通用 env > 通用文件
-    let e = env_trim("FEISHU_WEBHOOK_SCAN");
-    if !e.is_empty() {
-        return e;
-    }
-    let home = env_trim("HOME");
-    let home = if home.is_empty() { "/home/ubuntu".to_string() } else { home };
-    for name in ["feishu_webhook_scan", "feishu_webhook"] {
-        let p = format!("{}/.config/czsc_mi/{}", home, name);
-        if let Ok(v) = std::fs::read_to_string(&p) {
-            let t = v.trim().to_string();
-            if !t.is_empty() {
-                return t;
-            }
-        }
-    }
-    // 内置默认（若 Python 侧配置了 scan 默认 URL，以 env/文件为准；此处兜底走通用）
-    let g = env_trim("FEISHU_WEBHOOK");
-    if !g.is_empty() {
-        return g;
-    }
-    let p = format!("{}/.config/czsc_mi/feishu_webhook", home);
-    if let Ok(v) = std::fs::read_to_string(&p) {
-        let t = v.trim().to_string();
-        if !t.is_empty() {
-            return t;
-        }
-    }
-    // 无 webhook：Python 侧 channel_webhook_url 会返回内置默认（非通用），
-    // 但 feishu_notify 在 _webhook 为空时走预览分支——这里返回空串触发预览。
-    String::new()
-}
-
-/// 对齐 urllib.parse.quote(s, safe='')：UTF-8 逐字节 percent-encode。
-fn url_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char)
-            }
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
-}
-
 fn arg(args: &[&str], key: &str) -> Option<String> {
     args.iter()
         .position(|s| *s == key)
@@ -257,7 +208,7 @@ fn today_local(conn: &rusqlite::Connection) -> String {
 fn detail_url(job_id: i64, token: &str) -> String {
     let mut q = format!("scan_job={}", job_id);
     if !token.is_empty() {
-        q.push_str(&format!("&at={}", url_encode(token)));
+        q.push_str(&format!("&at={}", crate::feishu::url_encode(token)));
     }
     format!("{}/?{}", web_base_url(), q)
 }
@@ -311,7 +262,7 @@ fn report_url(file: &str) -> String {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(file);
-    format!("{}/reports/{}", web_base_url(), url_encode(name))
+    format!("{}/reports/{}", web_base_url(), crate::feishu::url_encode(name))
 }
 
 fn now_stamp() -> String {
@@ -501,7 +452,7 @@ pub fn build_ok_message(
 }
 
 fn send_text(text: &str) -> bool {
-    let url = scan_hook_url();
+    let url = crate::feishu::channel_webhook_url("scan", "");
     if url.is_empty() {
         println!("未配置 scan 飞书 webhook（FEISHU_WEBHOOK_SCAN 或 ~/.config/czsc_mi/feishu_webhook_scan），跳过发送");
         println!("---- 消息预览 ----");
@@ -510,25 +461,7 @@ fn send_text(text: &str) -> bool {
         return false;
     }
     let tagged = format!("【{}】{}", server_name(), text);
-    let payload = json!({"msg_type": "text", "content": {"text": tagged}}).to_string();
-    let out = std::process::Command::new("curl")
-        .arg("-s").arg("-m").arg("15")
-        .arg("-H").arg("Content-Type: application/json")
-        .arg("-X").arg("POST").arg("-d").arg(&payload)
-        .arg(&url)
-        .output();
-    match out {
-        Ok(o) => {
-            let body = String::from_utf8_lossy(&o.stdout);
-            let ok = body.contains("Success") || body.contains("\"code\":0") || body.contains("\"code\": 0");
-            println!("飞书发送: {} {}", if ok { "✅" } else { "❌" }, &body[..body.len().min(200)]);
-            ok
-        }
-        Err(e) => {
-            println!("飞书发送异常: {}", e);
-            false
-        }
-    }
+    crate::feishu::post_text(&url, &tagged, 15)
 }
 
 /// W584: 供扫描完成通知复用 —— 打开本地DB生成完整日报正文(大盘滤网+Top8+真三振+管线+链接)。
@@ -583,7 +516,7 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
     }
 
     // 未配置 webhook → 预览 + exit 0（Python 语义）
-    if scan_hook_url().is_empty() {
+    if crate::feishu::channel_webhook_url("scan", "").is_empty() {
         println!("未配置飞书 webhook，跳过发送（消息预览）：");
         println!("{}", text);
         return Some(Ok(if json_mode {
@@ -609,8 +542,8 @@ mod tests {
 
     #[test]
     fn test_url_encode() {
-        assert_eq!(url_encode("abc-_.~"), "abc-_.~");
-        assert_eq!(url_encode("扫描 报告.xlsx"), "%E6%89%AB%E6%8F%8F%20%E6%8A%A5%E5%91%8A.xlsx");
+        assert_eq!(crate::feishu::url_encode("abc-_.~"), "abc-_.~");
+        assert_eq!(crate::feishu::url_encode("扫描 报告.xlsx"), "%E6%89%AB%E6%8F%8F%20%E6%8A%A5%E5%91%8A.xlsx");
     }
 
     #[test]

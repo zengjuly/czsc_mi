@@ -21,8 +21,6 @@ use crate::data::SqlClient;
 // Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
 // and systemd-run bg process does not inherit shell MYSTERY_WEB_BASE_URL.
 const DEFAULT_BASE_URL: &str = "https://o3.zzhappyxiaowu.dpdns.org";
-const SCAN_HOOK_DEFAULT: &str =
-    "https://open.feishu.cn/open-apis/bot/v2/hook/63b6ae47-72ca-4f08-9d4c-6c40e0260a0f";
 const MAJOR_INDEXES: &[(&str, &str)] = &[
     ("sh.000001", "上证指数"), ("sz.399001", "深证成指"), ("sz.399006", "创业板指"),
     ("sh.000300", "沪深300"), ("sh.000016", "上证50"), ("sh.000905", "中证500"),
@@ -45,33 +43,6 @@ fn date_str() -> String {
 
 fn web_base_url() -> String {
     std::env::var("MYSTERY_WEB_BASE_URL").unwrap_or_default().trim().trim_end_matches('/').to_string()
-}
-
-fn scan_hook_url() -> String {
-    // 优先级：渠道专属环境变量 > 渠道配置文件 > 内置默认 > 通用 webhook。
-    if let Ok(v) = std::env::var("FEISHU_WEBHOOK_SCAN") {
-        if !v.trim().is_empty() { return v.trim().to_string(); }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/ubuntu".into());
-    for name in ["feishu_webhook_scan", "feishu_webhook"] {
-        let p = format!("{}/.config/czsc_mi/{}", home, name);
-        if let Ok(v) = std::fs::read_to_string(&p) {
-            if !v.trim().is_empty() { return v.trim().to_string(); }
-        }
-    }
-    SCAN_HOOK_DEFAULT.to_string()
-}
-
-/// 与 Python urllib.parse.quote(..., safe='') 对齐：UTF-8 逐字节 percent-encode。
-fn url_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.as_bytes() {
-        match *b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
-            _ => out.push_str(&format!("%{:02X}", b)),
-        }
-    }
-    out
 }
 
 /// 三振六门闩诊断（对齐 Python resonance_diag.diagnose 的只读统计部分）。
@@ -515,7 +486,7 @@ pub fn notify(job_id: i64, kind: &str, n_ok: usize, n_fail: usize,
         }
         if !xlsx_str.is_empty() {
             let name = std::path::Path::new(xlsx_str).file_name().and_then(|s| s.to_str()).unwrap_or(xlsx_str);
-            lines.push(format!("📥 Excel 报告下载：{}/reports/{}", base, url_encode(name)));
+            lines.push(format!("📥 Excel 报告下载：{}/reports/{}", base, crate::feishu::url_encode(name)));
         }
         lines.join("\n")
     } else {
@@ -531,18 +502,8 @@ pub fn notify(job_id: i64, kind: &str, n_ok: usize, n_fail: usize,
         ls.join("\n")
     };
     let payload = json!({"msg_type": "text", "content": {"text": text}}).to_string();
-    let out = std::process::Command::new("curl")
-        .arg("-s").arg("-m").arg("8")
-        .arg("-H").arg("Content-Type: application/json")
-        .arg("-X").arg("POST").arg("-d").arg(&payload)
-        .arg(scan_hook_url()).output();
-    let sent = match out {
-        Ok(o) => {
-            let body = String::from_utf8_lossy(&o.stdout);
-            body.contains("Success") || body.contains("\"code\":0") || body.contains("\"code\": 0")
-        }
-        Err(_) => false,
-    };
+    let url = crate::feishu::channel_webhook_url("scan", crate::feishu::HOOK_DEFAULT_SCAN);
+    let sent = crate::feishu::post_json(&url, &payload, 8);
     Ok(json!({"sent": sent, "text": text, "report": xlsx.unwrap_or("")}))
 }
 
@@ -552,7 +513,7 @@ mod tests {
 
     #[test]
     fn url_encode_chinese_filename() {
-        let enc = url_encode("扫描报告_job42_20261204.xlsx");
+        let enc = crate::feishu::url_encode("扫描报告_job42_20261204.xlsx");
         assert!(enc.starts_with("%E6%89%AB%E6%8F%8F%E6%8A%A5%E5%91%8A"));
         assert!(enc.ends_with(".xlsx"));
         assert!(!enc.contains(" "));
@@ -574,6 +535,6 @@ mod tests {
     #[test]
     fn hook_url_env_priority() {
         // 仅校验存在性（不实际改 env 以免并行测试串扰）
-        assert!(!SCAN_HOOK_DEFAULT.is_empty());
+        assert!(!crate::feishu::HOOK_DEFAULT_SCAN.is_empty());
     }
 }

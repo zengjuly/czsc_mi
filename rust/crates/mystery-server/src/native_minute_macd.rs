@@ -887,36 +887,14 @@ fn detect_crosses(conn: &mut Connection, args: &[&str], watch: &[WatchInfo]) -> 
 }
 
 /// 飞书通知：curl 子进程（零外部依赖），对齐 native_watch_check 模板。
-fn feishu_macd_url() -> String {
-    if let Ok(u) = std::env::var("FEISHU_WEBHOOK_MACD") {
-        if !u.trim().is_empty() { return u.trim().to_string(); }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = format!("{}/.config/czsc_mi/feishu_webhook_macd", home);
-        if let Ok(s) = std::fs::read_to_string(&p) {
-            if !s.trim().is_empty() { return s.trim().to_string(); }
-        }
-    }
-    "https://open.feishu.cn/open-apis/bot/v2/hook/86b27f77-20b6-4706-ae48-a97ecd7d5901".to_string()
-}
 fn send_notification(text: &str, ma_mode: bool) -> bool {
     if text.is_empty() { return false; }
     let tag = if ma_mode { "均线MA" } else { "MACD" };
     let prefix = format!("[CZSC-MI {} · O3]\n", tag);
     let body = format!("【O3】{}{}", prefix, text);
     let payload = json!({"msg_type": "text", "content": {"text": body}}).to_string();
-    match Command::new("curl")
-        .arg("-s").arg("-m").arg("8")
-        .arg("-H").arg("Content-Type: application/json")
-        .arg("-X").arg("POST").arg("-d").arg(&payload)
-        .arg(feishu_macd_url()).output()
-    {
-        Ok(o) => {
-            let b = String::from_utf8_lossy(&o.stdout);
-            b.contains("Success") || b.contains("\"code\":0") || b.contains("\"code\": 0")
-        }
-        Err(_) => false,
-    }
+    let url = crate::feishu::channel_webhook_url("macd", crate::feishu::HOOK_DEFAULT_MACD);
+    crate::feishu::post_json(&url, &payload, 8)
 }
 
 /// 对齐 format_notification：五档 + 档内细分 + 🔥强势；首次两段式。

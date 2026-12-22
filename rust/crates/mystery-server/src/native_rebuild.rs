@@ -70,10 +70,7 @@ pub fn run_rebuild(target: &str, args: &[&str]) -> Value {
             let failed = r.get("failed").and_then(|v| v.as_i64()).unwrap_or(0);
             (format!("指数同步：{} 拉齐 / {} 失败", synced, failed), json!({"raw": r}))
         }),
-        "sectors" => call_native("sector-sync-kline", &sub, |r| {
-            let synced = r.get("synced").and_then(|v| v.as_i64()).unwrap_or(0);
-            (format!("板块重建：K线 {}", synced), json!({"sectors": 0, "constituents": 0, "kline": synced, "raw": r}))
-        }),
+        "sectors" => call_sector_tdx(),
         "daily" | "weekly" | "monthly" => call_native("sync", &sub, |r| {
             (format!("{} 全量同步完成：{}", target, trunc(r, 120)), json!({"raw": r}))
         }),
@@ -120,6 +117,29 @@ fn call_native(action: &str, sub: &[&str], extract: impl FnOnce(&Value) -> (Stri
         }
         Some(Err(e)) => json!({"ok": false, "note": format!("重建失败：{}", e)}),
         None => json!({"ok": false, "note": "重建失败：未知子命令"}),
+    }
+}
+
+/// W598：sector_kline 唯一写入者 = docs/sync_industry_kline.py（tdx-api 通达信源）。
+fn call_sector_tdx() -> Value {
+    let repo = std::env::var("MYSTERY_REPO_DIR")
+        .unwrap_or_else(|_| "/home/ubuntu/czsc_rust_dev".into());
+    let script = std::env::var("MYSTERY_SECTOR_KLINE_SCRIPT")
+        .unwrap_or_else(|_| format!("{}/docs/sync_industry_kline.py", repo.trim_end_matches('/')));
+    let py = std::env::var("MYSTERY_VENV_PYTHON")
+        .unwrap_or_else(|_| "/home/ubuntu/stock/venv/bin/python".into());
+    match std::process::Command::new(py).arg(&script).output() {
+        Ok(o) if o.status.success() => {
+            let out = String::from_utf8_lossy(&o.stdout);
+            let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
+            wrap_ok(
+                &format!("板块日K重建（tdx-api 通达信源）：{}", trunc(&json!(last), 120)),
+                json!({"sectors": 61, "constituents": 0, "kline": 0, "external": "tdx_api"}),
+            )
+        }
+        Ok(o) => json!({"ok": false, "note": format!("板块重建失败：{}",
+            trunc(&json!(String::from_utf8_lossy(&o.stderr)), 160))}),
+        Err(e) => json!({"ok": false, "note": format!("板块重建失败：{}", e)}),
     }
 }
 
