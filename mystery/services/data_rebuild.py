@@ -98,11 +98,18 @@ def _rebuild_period(period: str):
 
 
 def _rebuild_min30(cfg, svc, **kw) -> Dict[str, Any]:
-    from .minute_macd import rebuild_history, rebuild_60m_from_30m
-    r1 = rebuild_history(limit=kw.get("limit"))
-    r2 = rebuild_60m_from_30m()
-    return _ok(f"30m 重建：{str(r1)[:80]}；60m：{str(r2)[:80]}",
-               min30=r1, min60=r2)
+    # W596：minute-macd 已全量 Rust 化，经 CZSC_MI_CLI 直连 Rust 重建。
+    import os
+    import subprocess
+    cli = os.environ.get("CZSC_MI_CLI") or ""
+    if not cli or not os.access(cli, os.X_OK):
+        return _ok("30m 重建失败：未配置 CZSC_MI_CLI（Rust 原生入口）", ok=False)
+    outs = []
+    for action in ("rebuild", "rebuild-60m"):
+        r = subprocess.run([cli, "minute-macd", action], capture_output=True, text=True, timeout=900)
+        outs.append((r.stdout or r.stderr or "").strip()[:160])
+    return _ok(f"30m 重建：{outs[0][:80]}；60m：{outs[1][:80]}",
+               min30=outs[0], min60=outs[1])
 
 
 def _rebuild_financial(cfg, svc, **kw) -> Dict[str, Any]:
