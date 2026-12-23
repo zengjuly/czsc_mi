@@ -153,6 +153,19 @@ struct Bar {
     amount: Option<f64>,
 }
 impl Bar {
+    /// W598-DS 第2步：网关 MinuteBar → 本模块 Bar。
+    fn from_minute(m: crate::data_source::MinuteBar) -> Bar {
+        Bar {
+            dt: m.dt,
+            open: m.open,
+            high: m.high,
+            low: m.low,
+            close: m.close,
+            volume: m.volume,
+            amount: m.amount,
+        }
+    }
+
     fn from_json(v: &Value) -> Option<Bar> {
         let dt = v.get("dt").and_then(|x| x.as_str()).unwrap_or("").to_string();
         if dt.is_empty() {
@@ -605,7 +618,7 @@ fn load_ma5w_map(args: &[&str]) -> Map<String, Value> {
 }
 
 // ---------------- 取数（fixture / tdx-web 外部源）----------------
-/// fixture: {code: [bar,...]}（已归一）；生产：curl tdx-web /api/kline-history。
+/// fixture: {code: [bar,...]}（已归一）；生产：data_source 网关（W598-DS）。
 fn fetch_bars(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<usize>) -> Vec<Bar> {
     fetch_bars_ex(code, fixture, limit).0
 }
@@ -625,47 +638,11 @@ fn fetch_bars_ex(code: &str, fixture: &Option<Map<String, Value>>, limit: Option
         }
         return (Vec::new(), Some("fixture 无该代码".to_string()));
     }
-    // 生产：tdx-web REST（外部数据源，本体不切 Rust；这里仅编排调用）
-    let six: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-    let url = format!(
-        "http://localhost:8080/api/kline-history?code={}&type=minute30&limit={}",
-        six, limit.unwrap_or(200)
-    );
-    let out = match Command::new("curl").arg("-s").arg("-m").arg("15").arg(&url).output() {
-        Ok(o) => o,
-        Err(e) => return (Vec::new(), Some(format!("curl 失败: {}", e))),
-    };
-    let body = String::from_utf8_lossy(&out.stdout).to_string();
-    let payload: Value = match serde_json::from_str(&body) {
-        Ok(p) => p,
-        Err(e) => return (Vec::new(), Some(format!("响应解析失败: {} | {}", e, body.chars().take(80).collect::<String>()))),
-    };
-    if payload.get("code").and_then(num_f).unwrap_or(-1.0) != 0.0 {
-        let msg = payload.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        return (Vec::new(), Some(format!("接口 rc={}: {}", payload.get("code").and_then(num_f).unwrap_or(-1.0), msg)));
-    }
-    let list = payload.get("data").and_then(|d| d.get("List")).and_then(|v| v.as_array());
-    let mut bars = Vec::new();
-    if let Some(lst) = list {
-        for it in lst {
-            let raw = it.get("Time").and_then(|x| x.as_str()).unwrap_or("");
-            if raw.len() < 16 { continue; }
-            let dt = format!("{} {}", &raw[..10], &raw[11..16]);
-            let num1000 = |k: &str| it.get(k).and_then(num_f).map(|v| py_round(v / 1000.0, 4));
-            bars.push(Bar {
-                dt,
-                open: num1000("Open"), high: num1000("High"), low: num1000("Low"),
-                close: num1000("Close"), volume: it.get("Volume").and_then(num_f),
-                amount: it.get("Amount").and_then(num_f),
-            });
-        }
-    } else {
-        return (Vec::new(), Some("数据源无该品种分钟数据（板块/指数不覆盖）".to_string()));
-    }
-    if bars.is_empty() {
-        return (Vec::new(), Some("数据源返回空分钟列表".to_string()));
-    }
-    (bars, None)
+    // W598-DS 第2步：生产取数统一走 data_source 网关
+    // （品种路由 + 端点 fallback + ×1000 还原 + 失败原因），本模块不再内联 HTTP。
+    let (bars, err) = crate::data_source::fetch_minute_bars(code, "minute30", limit.unwrap_or(200));
+    let bars = bars.into_iter().map(Bar::from_minute).collect();
+    (bars, err)
 }
 
 fn load_bars_fixture(args: &[&str]) -> Option<Map<String, Value>> {
