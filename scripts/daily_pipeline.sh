@@ -39,6 +39,11 @@ cd "$ROOT"
 CLI="${CZSC_MI_CLI:-$VENV_BASE/bin/czsc-mi}"
 
 export MYSTERY_DB_PATH="${MYSTERY_DB_PATH:-$STOCK_DIR/data/db/mystery_cache.db}"
+# W598-DS 修复：resolve 行业归属（stock_primary_industry）被 SqlClient::enabled() 门卫
+# 短路导致扫描 sector 区退化为同花顺概念名/「通达信88」残留——管线 shell 拉起的
+# CLI 子进程必须与服务进程(m3-rust)同一开关口径。
+export MYSTERY_SQL_ENABLED="${MYSTERY_SQL_ENABLED:-1}"
+export MYSTERY_SQL_URL="${MYSTERY_SQL_URL:-http://127.0.0.1:18610/sql}"
 # 两个缠论开关显式声明（W20）：结构展示默认开，混合分默认关（综合分=Mystery 1.22.30）
 export MYSTERY_CHAN_ENABLED="${MYSTERY_CHAN_ENABLED:-1}"
 export MYSTERY_CHAN_SCORE="${MYSTERY_CHAN_SCORE:-0}"
@@ -75,7 +80,16 @@ if /home/ubuntu/stock/venv/bin/python "$_SYNC_WATCH_IDX" --days 60; then \
 # （报告目录），日报页脚与飞书正文读取展示，不再静默。
 STATUS_JSON="${MYSTERY_REPORT_DIR:-$(pwd)/output}/pipeline_status.json"
 mkdir -p "$(dirname "${STATUS_JSON}")"
-SHARES_OK=fail; TURNOVER_OK=fail; SECTOR_OK=${SECTOR_OK:-fail}
+SHARES_OK=fail; TURNOVER_OK=fail
+# W598-DS 修复：W598 第3步移除管线内 sector-sync-kline 后 SECTOR_OK 恒为 fail，
+# 导致日报/飞书永远显示「DEGRADED 板块K线 未成功」。sector_kline 唯一写入者为
+# 17:45 cron 的 docs/sync_industry_kline.py（tdx-api），此处只验库内新鲜度。
+SECTOR_OK=fail
+_SECTOR_MAX="$(/home/ubuntu/stock/venv/bin/python -c "
+import sqlite3, os
+c = sqlite3.connect(os.environ.get('MYSTERY_DB_PATH', '$STOCK_DIR/data/db/mystery_cache.db'))
+print(c.execute('SELECT MAX(trade_date) FROM sector_kline').fetchone()[0] or '')" 2>/dev/null || true)"
+if [ "$_SECTOR_MAX" = "$(date '+%F')" ]; then SECTOR_OK=ok; fi
 echo "[daily_pipeline] 3/5 除权事件股本重拉（无事件零 HTTP）..."
 if "$CLI" sync-shares --from-adjustments; then SHARES_OK=ok; else \
   echo "[daily_pipeline] ⚠️ sync-shares --from-adjustments 失败（不阻塞主流程）"; fi

@@ -24,6 +24,9 @@
 #   需要 Rust fixture 对拍时直接调用 mystery-server --cli sync --bars-json ...。
 
 set -uo pipefail
+# W598-DS 修复：resolve 行业归属依赖 SqlClient::enabled() 门卫，
+# CLI 子进程与服务进程(m3-rust, Environment=MYSTERY_SQL_ENABLED=1)保持同一口径。
+export MYSTERY_SQL_ENABLED="${MYSTERY_SQL_ENABLED:-1}"
 
 # 探测 Rust 二进制
 BIN="${MYSTERY_NATIVE_BIN:-}"
