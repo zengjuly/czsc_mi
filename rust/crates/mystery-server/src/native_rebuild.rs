@@ -159,10 +159,12 @@ fn call_min30(sub: &[&str]) -> Value {
         Some(Err(e)) => return json!({"ok": false, "note": format!("重建失败：{}", e)}),
         None => return json!({"ok": false, "note": "重建失败：未知子命令"}),
     };
+    // W598 第6步：透传 30m 失败名单（code+原因），台账/前端可直接展示
+    let failed30 = r1.get("failed").cloned().unwrap_or(json!([]));
     json!({
         "ok": true,
         "note": format!("30m 重建：{}；60m：{}", trunc(&r1, 80), trunc(&r2, 80)),
-        "min30": r1, "min60": r2,
+        "min30": r1, "min60": r2, "failed": failed30,
     })
 }
 

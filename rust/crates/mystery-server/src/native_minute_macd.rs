@@ -607,15 +607,23 @@ fn load_ma5w_map(args: &[&str]) -> Map<String, Value> {
 // ---------------- 取数（fixture / tdx-web 外部源）----------------
 /// fixture: {code: [bar,...]}（已归一）；生产：curl tdx-web /api/kline-history。
 fn fetch_bars(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<usize>) -> Vec<Bar> {
+    fetch_bars_ex(code, fixture, limit).0
+}
+
+/// W598 第6步：带失败原因的取数——rebuild/sync 结果输出 failed 名单，
+/// 便于区分"数据源不覆盖该品种（板块/指数）"与"瞬时网络失败"。
+fn fetch_bars_ex(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<usize>)
+    -> (Vec<Bar>, Option<String>)
+{
     if let Some(m) = fixture {
         if let Some(arr) = m.get(code).and_then(|v| v.as_array()) {
             let mut bars: Vec<Bar> = arr.iter().filter_map(Bar::from_json).collect();
             if let Some(n) = limit {
                 if bars.len() > n { bars = bars.split_off(bars.len() - n); }
             }
-            return bars;
+            return (bars, None);
         }
-        return Vec::new();
+        return (Vec::new(), Some("fixture 无该代码".to_string()));
     }
     // 生产：tdx-web REST（外部数据源，本体不切 Rust；这里仅编排调用）
     let six: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -623,10 +631,19 @@ fn fetch_bars(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<us
         "http://localhost:8080/api/kline-history?code={}&type=minute30&limit={}",
         six, limit.unwrap_or(200)
     );
-    let out = Command::new("curl").arg("-s").arg("-m").arg("15").arg(&url).output();
-    let body = match out { Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(), Err(_) => return Vec::new() };
-    let payload: Value = match serde_json::from_str(&body) { Ok(p) => p, Err(_) => return Vec::new() };
-    if payload.get("code").and_then(num_f).unwrap_or(-1.0) != 0.0 { return Vec::new(); }
+    let out = match Command::new("curl").arg("-s").arg("-m").arg("15").arg(&url).output() {
+        Ok(o) => o,
+        Err(e) => return (Vec::new(), Some(format!("curl 失败: {}", e))),
+    };
+    let body = String::from_utf8_lossy(&out.stdout).to_string();
+    let payload: Value = match serde_json::from_str(&body) {
+        Ok(p) => p,
+        Err(e) => return (Vec::new(), Some(format!("响应解析失败: {} | {}", e, body.chars().take(80).collect::<String>()))),
+    };
+    if payload.get("code").and_then(num_f).unwrap_or(-1.0) != 0.0 {
+        let msg = payload.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        return (Vec::new(), Some(format!("接口 rc={}: {}", payload.get("code").and_then(num_f).unwrap_or(-1.0), msg)));
+    }
     let list = payload.get("data").and_then(|d| d.get("List")).and_then(|v| v.as_array());
     let mut bars = Vec::new();
     if let Some(lst) = list {
@@ -642,8 +659,13 @@ fn fetch_bars(code: &str, fixture: &Option<Map<String, Value>>, limit: Option<us
                 amount: it.get("Amount").and_then(num_f),
             });
         }
+    } else {
+        return (Vec::new(), Some("数据源无该品种分钟数据（板块/指数不覆盖）".to_string()));
     }
-    bars
+    if bars.is_empty() {
+        return (Vec::new(), Some("数据源返回空分钟列表".to_string()));
+    }
+    (bars, None)
 }
 
 fn load_bars_fixture(args: &[&str]) -> Option<Map<String, Value>> {
@@ -681,9 +703,14 @@ fn sync_watchlist(conn: &mut Connection, args: &[&str], codes: &[String]) -> Res
     let mut ok = 0;
     let mut fail = 0;
     let mut written = 0usize;
+    let mut failed: Vec<Value> = Vec::new();
     for code in codes {
-        let bars = fetch_bars(code, &fixture, None);
-        if bars.is_empty() { fail += 1; continue; }
+        let (bars, reason) = fetch_bars_ex(code, &fixture, None);
+        if bars.is_empty() {
+            fail += 1;
+            failed.push(json!({"code": code, "reason": reason.unwrap_or_default()}));
+            continue;
+        }
         let tail30: Vec<Bar> = if bars.len() > REWRITE_TAIL {
             bars[bars.len() - REWRITE_TAIL..].to_vec()
         } else { bars.clone() };
@@ -698,7 +725,7 @@ fn sync_watchlist(conn: &mut Connection, args: &[&str], codes: &[String]) -> Res
     let pruned60 = prune(conn, "60m", env_i64("MYSTERY_MIN60_KEEP_DAYS", KEEP_60_DAYS))?;
     Ok(json!({
         "codes_total": codes.len(), "ok": ok, "fail": fail,
-        "bars_written": written, "bars_pruned": pruned30 + pruned60,
+        "failed": failed, "bars_written": written, "bars_pruned": pruned30 + pruned60,
         "elapsed_s": 0.0, "workers": workers(codes.len()),
     }))
 }
@@ -709,9 +736,14 @@ fn rebuild_history(conn: &mut Connection, args: &[&str], codes: &[String]) -> Re
     let mut ok = 0;
     let mut fail = 0;
     let mut written = 0usize;
+    let mut failed: Vec<Value> = Vec::new();
     for code in codes {
-        let bars = fetch_bars(code, &fixture, limit);
-        if bars.is_empty() { fail += 1; continue; }
+        let (bars, reason) = fetch_bars_ex(code, &fixture, limit);
+        if bars.is_empty() {
+            fail += 1;
+            failed.push(json!({"code": code, "reason": reason.unwrap_or_default()}));
+            continue;
+        }
         written += upsert_bars(conn, code, &bars, "30m")?;
         let bars60 = aggregate_60min(&bars);
         if !bars60.is_empty() {
@@ -721,7 +753,7 @@ fn rebuild_history(conn: &mut Connection, args: &[&str], codes: &[String]) -> Re
     }
     Ok(json!({
         "codes_total": codes.len(), "ok": ok, "fail": fail,
-        "bars_written": written, "elapsed_s": 0.0, "rebuild": true,
+        "failed": failed, "bars_written": written, "elapsed_s": 0.0, "rebuild": true,
     }))
 }
 
