@@ -1018,6 +1018,91 @@ fn state_update(conn: &mut Connection, args: &[&str], codes: &[String]) -> Resul
     Ok(json!({"ok": true, "codes": codes.len(), "updated": updated}))
 }
 
+// ---------------- minute-sync（W598-DS 第4步：收编 rust/scripts/sync_index_min30.py）----------------
+/// 指数/ETF/板块 30m 定时同步的唯一实现（原 Python 脚本语义对齐）：
+/// 网关取数 → 升序去重 → 30m 全量 upsert → 本地聚合 60m 全量 upsert → 进程内 state-update。
+/// 目标清单与原脚本 DEFAULT_TARGETS 一致（8 指数 + 3 ETF + 5 板块，共 16 只）；
+/// 路由由 data_source 网关按代码自动判定，无需 kind 映射。
+const MINUTE_SYNC_TARGETS: [(&str, &str); 16] = [
+    ("000001.SH", "上证指数"),
+    ("399001.SZ", "深证成指"),
+    ("399006.SZ", "创业板指"),
+    ("000300.SH", "沪深300"),
+    ("000016.SH", "上证50"),
+    ("000905.SH", "中证500"),
+    ("000688.SH", "科创50"),
+    ("000852.SH", "中证1000"),
+    ("513130.SH", "恒生科技ETF"),
+    ("159742.SZ", "恒生科技ETF(官方)"),
+    ("159920.SZ", "恒生ETF"),
+    ("881105.SH", "农林牧渔"),
+    ("881252.SH", "医药商业"),
+    ("881290.SH", "航海装备"),
+    ("881314.SH", "机器人"),
+    ("881459.SH", "电力"),
+];
+
+fn minute_sync(conn: &mut Connection, args: &[&str]) -> Result<Value, String> {
+    let dry = has_flag(args, "--dry-run");
+    let limit: usize = arg(args, "--limit")
+        .and_then(|s| s.trim().parse().ok())
+        .or_else(|| std::env::var("MYSTERY_MIN30_BAR_LIMIT").ok().and_then(|s| s.parse().ok()))
+        .unwrap_or(200);
+    let targets: Vec<String> = codes_from_args(args).unwrap_or_else(|| {
+        MINUTE_SYNC_TARGETS.iter().map(|(c, _)| c.to_string()).collect()
+    });
+    let name_of = |code: &str| -> &'static str {
+        MINUTE_SYNC_TARGETS
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map(|(_, n)| *n)
+            .unwrap_or("")
+    };
+    let mut results: Vec<Value> = Vec::new();
+    let mut ok_codes: Vec<String> = Vec::new();
+    for code in &targets {
+        let (mut bars, err) = crate::data_source::fetch_minute_bars(code, "minute30", limit);
+        if bars.is_empty() {
+            results.push(json!({"code": code, "ok": false, "error": err.unwrap_or_else(|| "无分钟数据".into())}));
+            continue;
+        }
+        let mut bars: Vec<Bar> = bars.into_iter().map(Bar::from_minute).collect();
+        // 防御性升序 + dt 去重（对齐原脚本 fetch_bars 语义）
+        bars.sort_by(|a, b| a.dt.cmp(&b.dt));
+        let mut seen = std::collections::HashSet::new();
+        bars.retain(|b| seen.insert(b.dt.clone()));
+        let latest = bars.last().map(|b| b.dt.clone()).unwrap_or_default();
+        if dry {
+            results.push(json!({"code": code, "ok": true, "bars30": bars.len(), "latest": latest, "dry_run": true}));
+            continue;
+        }
+        let n30 = upsert_bars(conn, code, &bars, "30m")?;
+        let b60 = aggregate_60min(&bars);
+        let n60 = if b60.is_empty() { 0 } else { upsert_bars(conn, code, &b60, "60m")? };
+        ok_codes.push(code.clone());
+        results.push(json!({
+            "code": code, "name": name_of(code), "ok": true,
+            "bars30": bars.len(), "wrote30": n30, "bars60": b60.len(), "wrote60": n60,
+            "latest": latest,
+        }));
+    }
+    // W596：macd_state 唯一写入者 —— 进程内直调 state-update（不发通知、不写冷却）。
+    let su = if dry {
+        json!({"ok": true, "updated": 0, "dry_run": true})
+    } else {
+        state_update(conn, &[], &ok_codes)?
+    };
+    let all_ok = results.iter().all(|r| r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false))
+        && su.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(json!({
+        "ok": all_ok,
+        "targets": targets.len(),
+        "synced_at": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "state_update": su,
+        "results": results,
+    }))
+}
+
 // ---------------- 分发 ----------------
 pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
     if args.first() != Some(&"minute-macd") { return None; }
@@ -1045,6 +1130,7 @@ fn run_minute_macd(args: &[&str]) -> Result<Value, String> {
         }
         "doctor" => doctor(&conn, healed60),
         "state-update" => state_update(&mut conn, args, &codes),
+        "minute-sync" => minute_sync(&mut conn, args), // W598-DS 第4步
         "sync" => sync_watchlist(&mut conn, args, &codes),
         "rebuild" => rebuild_history(&mut conn, args, &codes),
         "rebuild-60m" => rebuild_60m(&mut conn, &codes),
