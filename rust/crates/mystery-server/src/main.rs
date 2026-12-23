@@ -50,6 +50,7 @@ mod native_rebuild;
 mod native_notify;
 mod feishu; // W598: 飞书 webhook 解析与发送唯一出口
 mod util; // W598 第4步: 跨模块重复小工具函数唯一实现
+mod data_source; // W598 数据源归一: 统一分钟行情网关
 mod tdx_industries;
 
 /// 测试专用：设置 MYSTERY_WATCHLIST 等环境变量的测试必须串行，避免并发竞争。
