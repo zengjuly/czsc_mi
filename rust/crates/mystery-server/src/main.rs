@@ -1687,6 +1687,8 @@ async fn rebuild_start_handler(
 
     if let Err(e) = &launch {
         eprintln!("[rebuild/start launch] {}", e);
+        // W598 第5步：拉起失败也要收尾台账，否则任务永远停在 running（前端显示"等待中…"）。
+        crate::util::bg_log_finish(&st.sql, &task_id, "error", None, 0, e);
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
     Ok(Json(json!({

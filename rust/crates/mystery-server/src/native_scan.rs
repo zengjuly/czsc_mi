@@ -114,16 +114,6 @@ pub fn sector_stocks_native(sql: &SqlClient, code: &str) -> Result<Value, String
 }
 
 /// 取某 symbol 的最新完整 payload 快照（与个股详情 analyze-live 同源）。
-fn snapshot_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
-    let rs = sql.exec_blocking(
-        "SELECT payload_json FROM scan_results WHERE symbol=? \
-         ORDER BY job_id DESC LIMIT 1",
-        vec![json!(symbol)],
-    ).ok()?;
-    let raw = rs.str_at(rs.rows.first()?, "payload_json")?;
-    serde_json::from_str::<Value>(&raw).ok()
-}
-
 /// 实时兜底：从 DB 读日K + 指数 + 财务 + MACD + 行业，用 core 编排完整 payload。
 /// `include_detail`：top10 对齐 include_detail=False；bg 对齐 True（完整明细）。
 /// W503：`full_daily` 控制日K根数——false=末300根（bg/top10 快路径），
@@ -507,21 +497,14 @@ pub fn attach_yaogu_observe(sql: &SqlClient, symbol: &str, payload: &mut Value) 
 }
 
 /// 从成分股代码列表组装扫描 rows（快照优先、实时兜底）。
+/// W598 第5步：与 watchlist/market 扫描共用 scan_row_payload（W577 陈旧过滤 +
+/// W517/W593 策略与妖股附加），live 口径统一为 live_full_payload（明细更全，
+/// 与个股实时分析一致）；score 降序口径不变。
 fn build_rows(sql: &SqlClient, codes: &[String]) -> Vec<Value> {
     let mut rows: Vec<Value> = codes.iter().filter_map(|code| {
-        let symbol = symbol_of(code);
-        let payload = snapshot_payload(sql, &symbol)
-            .or_else(|| live_payload_ex(sql, &symbol, false, false))?;
-        if payload.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
-            return None;
-        }
-        Some(payload)
+        crate::native_bg_scan::scan_row_payload(sql, &symbol_of(code))
     }).collect();
-    rows.sort_by(|a, b| {
-        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    crate::native_bg_scan::sort_rows_by_score(&mut rows);
     rows
 }
 

@@ -187,6 +187,34 @@ fn is_nodata_nonstock(symbol: &str) -> bool {
     !is_stock
 }
 
+/// W598 第5步：单票扫描 payload 组装——快照优先、W577 陈旧过滤、live 兜底，
+/// 并附加 W517 三浪/250 策略字段与 W593 妖股观测（幂等）。
+/// watchlist/market 扫描（前台 build_scan_rows、后台 bg_scan）与板块 top10
+/// build_rows 三处共用，消除三份复制实现。
+pub fn scan_row_payload(sql: &SqlClient, symbol: &str) -> Option<Value> {
+    let payload = full_snapshot(sql, symbol)
+        .filter(|p| !snapshot_is_stale(sql, symbol, p))
+        .or_else(|| live_full_payload(sql, symbol))?;
+    let mut p = payload;
+    if p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        return None;
+    }
+    attach_strategies(sql, &mut p);
+    if p.get("妖股观测").is_none() {
+        crate::native_scan::attach_yaogu_observe(sql, symbol, &mut p);
+    }
+    Some(p)
+}
+
+/// 扫描 rows 通用排序：score 降序（None 视为最小）。
+pub fn sort_rows_by_score(rows: &mut [Value]) {
+    rows.sort_by(|a, b| {
+        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
 /// 返回 (按 score 降序的 rows, failed 数)。
 pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
     -> Result<(Vec<Value>, usize), String>
@@ -199,21 +227,9 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
     let mut rows = Vec::with_capacity(codes.len());
     let mut failed = 0usize;
     for symbol in &codes {
-        // W577：快照日期落后于最新K线时不得复用，强制 live 现算，避免日期停在 12-04/12-11。
-        let payload = full_snapshot(sql, symbol)
-            .filter(|p| !snapshot_is_stale(sql, symbol, p))
-            .or_else(|| live_full_payload(sql, symbol));
-        match payload {
-            Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
-                // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
-                attach_strategies(sql, &mut p);
-                // W593：扫描快照补齐「妖股观测」（live 路径已带，幂等跳过）。
-                if p.get("妖股观测").is_none() {
-                    crate::native_scan::attach_yaogu_observe(sql, symbol, &mut p);
-                }
-                rows.push(p);
-            }
-            _ => {
+        match scan_row_payload(sql, symbol) {
+            Some(p) => rows.push(p),
+            None => {
                 // W576：无数据板块/指数记为跳过，不计失败（个股仍计失败）
                 if is_nodata_nonstock(symbol) {
                     eprintln!("[scan] W576 {} 板块/指数无行情数据，跳过（不计失败）", symbol);
@@ -223,11 +239,7 @@ pub fn build_scan_rows(sql: &SqlClient, kind: &str, limit: Option<usize>)
             }
         }
     }
-    rows.sort_by(|a, b| {
-        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    sort_rows_by_score(&mut rows);
     Ok((rows, failed))
 }
 
@@ -281,21 +293,9 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
     let mut last_tick = std::time::Instant::now();
     let mut last_done: i64 = -1;
     for (i, symbol) in codes.iter().enumerate() {
-        // W577：快照日期落后于最新K线时不得复用，强制 live 现算，避免日期停在 12-04/12-11。
-        let payload = full_snapshot(sql, symbol)
-            .filter(|p| !snapshot_is_stale(sql, symbol, p))
-            .or_else(|| live_full_payload(sql, symbol));
-        match payload {
-            Some(mut p) if !p.get("symbol").and_then(|v| v.as_str()).unwrap_or("").is_empty() => {
-                // W517：附加三浪/250 策略字段（对齐 Python streaming_scan）。
-                attach_strategies(sql, &mut p);
-                // W593：扫描快照补齐「妖股观测」（live 路径已带，幂等跳过）。
-                if p.get("妖股观测").is_none() {
-                    crate::native_scan::attach_yaogu_observe(sql, symbol, &mut p);
-                }
-                rows.push(p);
-            }
-            _ => {
+        match scan_row_payload(sql, symbol) {
+            Some(p) => rows.push(p),
+            None => {
                 if is_nodata_nonstock(symbol) {
                     eprintln!("[scan] W576 {} 板块/指数无行情数据，跳过（不计失败）", symbol);
                 } else {
@@ -312,11 +312,7 @@ pub fn bg_scan(sql: &SqlClient, kind: &str, task_id: &str, limit: Option<usize>)
         }
     }
     bg_log_progress(sql, task_id, total, total, "收尾·写入扫描结果");
-    rows.sort_by(|a, b| {
-        let sa = a.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        let sb = b.get("score").and_then(|v| v.as_f64()).unwrap_or(f64::NEG_INFINITY);
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    sort_rows_by_score(&mut rows);
 
     match persist_scan_ex(sql, kind, total, &rows, limit.map(|n| n as i64)) {
         Ok(job_id) => {

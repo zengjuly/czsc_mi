@@ -171,7 +171,21 @@ pub fn run(args: &[&str]) -> Option<Result<Value, String>> {
         Some(&"rebuild-targets") => Some(Ok(targets())),
         Some(&"rebuild") => {
             let target = arg(args, "--target").unwrap_or("");
-            Some(Ok(run_rebuild(target, args)))
+            let r = run_rebuild(target, args);
+            // W598 第5步：后台台账收尾——Web rebuild/start 先写 running，
+            // 由本 CLI 子进程结束时回写终态（无 --bg-task-id 的手动调用不受影响）。
+            if let Some(tid) = arg(args, "--bg-task-id") {
+                let sql = crate::data::SqlClient::from_env();
+                let ok = r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let err = if ok {
+                    String::new()
+                } else {
+                    r.get("note").and_then(|v| v.as_str()).unwrap_or("重建失败").to_string()
+                };
+                crate::util::bg_log_finish(&sql, tid,
+                    if ok { "done" } else { "error" }, None, 0, &err);
+            }
+            Some(Ok(r))
         }
         _ => None,
     }
