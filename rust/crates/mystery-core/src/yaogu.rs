@@ -15,7 +15,6 @@
 //!   - 宽松：两日量均 < 首板量；收盘价 >= MA5；120日涨幅<30%、距MA250<20%
 //!   - 严格：逐日缩量且最低价 >= MA5；60日振幅<20%、距MA250<10%
 
-use crate::sma;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Default)]
@@ -105,7 +104,6 @@ pub fn compute(bars: &[DailyBar], float_shares: Option<f64>, symbol: &str) -> Va
     let low_price = price < 10.0;
 
     // ---- 大周期趋势（MA60 / MA250）----
-    let ma5 = ma_at(&closes, 5, last);
     let ma60 = ma_at(&closes, 60, last);
     let ma250 = ma_at(&closes, 250, last);
     let ma250_prev = if n >= 251 { ma_at(&closes, 250, last - 10) } else { None };

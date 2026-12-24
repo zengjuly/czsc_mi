@@ -143,9 +143,7 @@ fn symbol_kind_label(code: &str) -> &'static str {
 }
 fn is_false(v: &Value) -> bool { v.as_bool() == Some(false) }
 
-fn as_f64(v: &Value) -> Option<f64> {
-    v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
-}
+fn as_f64(v: &Value) -> Option<f64> { crate::util::as_f64(Some(v)) }
 
 fn num_or_dash(v: &Value) -> Value {
     match v {
@@ -172,12 +170,6 @@ fn py_round1(v: f64) -> f64 {
 }
 
 /// ✅/❌/—（缺失 —，用于年线/主升浪具体条件，原版空串显示为 ''，此处用 '' 保持一致）
-fn flag_empty(v: &Value) -> Value {
-    if is_true(v) { json!("✅") }
-    else if is_false(v) { json!("❌") }
-    else { json!("") }
-}
-
 /// 三浪/250 字符串单元格：None/'' → '-'
 fn cell_str(v: &Value) -> Value {
     match v {
@@ -488,11 +480,11 @@ fn build_row_inner(payload: &Value, idx: usize, board: &str, market_judge: Optio
     let mut yearline_conds: Vec<(&str, Value)> = Vec::new();
     let yc = obj(signal(row), "年线条件");
     for (src, disp) in YEARLINE_DISP.iter() {
-        yearline_conds.push((disp, flag_empty(obj(yc, src))));
+        yearline_conds.push((disp, flag3(obj(yc, src))));
     }
     let mut mainwave_conds: Vec<(&str, Value)> = Vec::new();
     for (src, disp) in MAINWAVE_DISP.iter() {
-        mainwave_conds.push((disp, flag_empty(obj(checklist8(row), src))));
+        mainwave_conds.push((disp, flag3(obj(checklist8(row), src))));
     }
 
     // 按 COLUMNS 顺序构造（用 HashMap 兜底环形查找）

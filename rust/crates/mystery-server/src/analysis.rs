@@ -59,7 +59,7 @@ pub fn analyze_daily(rs: &RowSet, code: &str) -> Result<Value, String> {
         "均线信号": ma("均线信号").map(|x| x as i64).unwrap_or(0),
         "量比": ma("量比").map(r3),
         "RSI": ma("RSI").map(r2),
-        "价格变化率5日": ma("价格变化率5日").map(r4),
+        "价格变化率5日": ma("价格变化率5日").map(crate::util::round4),
         "MACD": macd_info,
     });
 
@@ -93,4 +93,3 @@ pub fn analyze_daily(rs: &RowSet, code: &str) -> Result<Value, String> {
 
 fn r2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
 fn r3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }
-fn r4(x: f64) -> f64 { (x * 10000.0).round() / 10000.0 }

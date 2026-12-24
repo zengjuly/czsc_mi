@@ -10,7 +10,7 @@
 use chrono::{NaiveDate, Utc};
 use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection};
 use serde_json::{json, Map, Value};
-use crate::util::{db_path, env_i64, env_f64, to_thscode};
+use crate::util::{db_path, env_i64, env_f64, to_thscode, round4};
 
 
 fn now_iso() -> String {
@@ -23,16 +23,6 @@ fn cutoff(days: i64) -> String {
 }
 
 /// SQLite 值 → JSON（对齐 Python sqlite3 动态类型 + json.dumps）。
-fn sv(v: &SqlValue) -> Value {
-    match v {
-        SqlValue::Null => Value::Null,
-        SqlValue::Integer(i) => json!(i),
-        SqlValue::Real(f) => json!(f),
-        SqlValue::Text(s) => json!(s),
-        SqlValue::Blob(b) => json!(String::from_utf8_lossy(b).into_owned()),
-    }
-}
-
 fn table_exists(conn: &Connection, name: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
@@ -48,7 +38,7 @@ fn q2v(
     let mapped = st.query_map(params_from_iter(p), |r| {
         let mut row = Vec::with_capacity(ncols);
         for i in 0..ncols {
-            row.push(sv(&r.get::<_, SqlValue>(i)?));
+            row.push(crate::util::sql_value_to_json(&r.get::<_, SqlValue>(i)?));
         }
         Ok(row)
     }).map_err(|e| e.to_string())?;
@@ -199,10 +189,6 @@ fn date_diff_days(a: &str, b: &str) -> i64 {
         (Ok(x), Ok(y)) => (x - y).num_days(),
         _ => 0,
     }
-}
-
-fn round4(x: f64) -> f64 {
-    (x * 10000.0).round() / 10000.0
 }
 
 // ==========================================================================

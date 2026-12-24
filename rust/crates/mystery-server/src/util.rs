@@ -15,8 +15,8 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 pub fn db_path() -> String {
-    std::env::var("MYSTERY_DB_PATH")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/data/db/mystery_cache.db".to_string())
+    let p = env_trim("MYSTERY_DB_PATH");
+    if !p.is_empty() { p } else { "/home/ubuntu/stock/data/db/mystery_cache.db".to_string() }
 }
 
 pub fn env_trim(key: &str) -> String {
@@ -109,4 +109,38 @@ pub fn bg_log_finish(sql: &SqlClient, task_id: &str, status: &str,
             json!(task_id),
         ],
     );
+}
+
+// W598C: 其余跨模块重复小工具唯一实现
+pub fn has_flag(args: &[&str], flag: &str) -> bool {
+    args.iter().any(|s| *s == flag)
+}
+
+pub fn output_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(
+        std::env::var("MYSTERY_OUTPUT_DIR")
+            .unwrap_or_else(|_| "/home/ubuntu/stock/output".into()),
+    )
+}
+
+pub fn sql_value_to_json(v: &rusqlite::types::Value) -> Value {
+    match v {
+        rusqlite::types::Value::Null => Value::Null,
+        rusqlite::types::Value::Integer(i) => json!(i),
+        rusqlite::types::Value::Real(f) => json!(f),
+        rusqlite::types::Value::Text(s) => json!(s),
+        rusqlite::types::Value::Blob(b) => json!(String::from_utf8_lossy(b).into_owned()),
+    }
+}
+
+pub fn as_f64(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+pub fn round4(x: f64) -> f64 {
+    (x * 10000.0).round() / 10000.0
 }

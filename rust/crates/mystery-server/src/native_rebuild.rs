@@ -9,6 +9,7 @@
 
 use serde_json::{json, Value};
 use std::time::Instant;
+use crate::util::{has_flag};
 
 /// (target, label, desc, slow, after_close) — 顺序与 Python REBUILD_TARGETS 一致。
 const TARGETS: &[(&str, &str, &str, bool, bool)] = &[
@@ -24,9 +25,6 @@ const TARGETS: &[(&str, &str, &str, bool, bool)] = &[
 
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
-}
-fn has_flag(args: &[&str], flag: &str) -> bool {
-    args.iter().any(|s| *s == flag)
 }
 fn valid_target(t: &str) -> bool {
     TARGETS.iter().any(|(x, _, _, _, _)| *x == t)

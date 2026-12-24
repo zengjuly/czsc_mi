@@ -19,7 +19,7 @@ use chrono::{Duration, Local, NaiveDateTime};
 use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::process::Command;
-use crate::util::{db_path, norm_priority, tier_of, watchlist_path, py_round, env_i64, env_f64};
+use crate::util::{db_path, norm_priority, tier_of, watchlist_path, py_round, env_i64, env_f64, has_flag};
 
 const MIN_BARS: usize = 40;
 const REWRITE_TAIL: usize = 16;
@@ -29,10 +29,6 @@ const KEEP_60_DAYS: i64 = 40;
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
 }
-fn has_flag(args: &[&str], flag: &str) -> bool {
-    args.iter().any(|s| *s == flag)
-}
-
 /// Python round(x, 4)——banker's rounding，用格式化串贴近。
 // W580_MA_MODE: 读取 Web 运行时配置(minute 组)——对齐 Python runtime_settings.minute_cross_options。
 // 优先 MYSTERY_MIN30_* 环境变量；否则读 minute_override.json(与 native_config/cfg_meta 同路径)。

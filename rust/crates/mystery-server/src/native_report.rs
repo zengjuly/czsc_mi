@@ -7,11 +7,7 @@
 use calamine::{open_workbook, Data, Reader, Xlsx};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-
-fn output_dir() -> PathBuf {
-    PathBuf::from(std::env::var("MYSTERY_OUTPUT_DIR")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/output".into()))
-}
+use crate::util::{output_dir};
 
 /// Data → JSON 值（对齐 openpyxl data_only 的 Python 类型）。
 fn data_to_json(d: &Data) -> Value {

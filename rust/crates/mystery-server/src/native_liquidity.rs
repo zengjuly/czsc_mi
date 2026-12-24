@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::data::{db_code_of, RowSet, SqlClient};
 use mystery_core::liquidity_structure as ls;
+use crate::util::{has_flag};
 
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter()
@@ -20,10 +21,6 @@ fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
         .and_then(|i| args.get(i + 1))
         .copied()
 }
-fn has_flag(args: &[&str], flag: &str) -> bool {
-    args.iter().any(|s| *s == flag)
-}
-
 fn f64_at(rs: &RowSet, row: &[Value], key: &str) -> f64 {
     rs.f64_at(row, key).unwrap_or(0.0)
 }

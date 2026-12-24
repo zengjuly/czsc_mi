@@ -27,10 +27,8 @@ fn read_trim(path: &str) -> Option<String> {
 }
 
 fn env_trim(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let v = crate::util::env_trim(key);
+    if v.is_empty() { None } else { Some(v) }
 }
 
 /// 渠道 webhook 解析，保留各渠道原有优先级：

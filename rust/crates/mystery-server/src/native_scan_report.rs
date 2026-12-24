@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 
 use crate::data::SqlClient;
+use crate::util::{output_dir};
 
 // W563: notify base URL fallback -> O3 (report producer + 443 detail/reports host).
 // Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
@@ -26,11 +27,6 @@ const MAJOR_INDEXES: &[(&str, &str)] = &[
     ("sh.000300", "沪深300"), ("sh.000016", "上证50"), ("sh.000905", "中证500"),
     ("sh.000688", "科创50"), ("sh.000852", "中证1000"),
 ];
-
-fn output_dir() -> PathBuf {
-    PathBuf::from(std::env::var("MYSTERY_OUTPUT_DIR")
-        .unwrap_or_else(|_| "/home/ubuntu/stock/output".into()))
-}
 
 fn date_str() -> String {
     // 与 Python datetime.now().strftime("%Y%m%d") 对齐（本地时区），用 date 命令兜底。

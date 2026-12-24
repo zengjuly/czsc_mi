@@ -16,17 +16,11 @@
 use serde_json::{json, Value};
 
 use crate::data::SqlClient;
+use crate::util::{has_flag};
 
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
 }
-fn has_flag(args: &[&str], flag: &str) -> bool {
-    args.iter().any(|s| *s == flag)
-}
-fn has_opt(args: &[&str], key: &str) -> bool {
-    args.iter().any(|s| *s == key)
-}
-
 // ============================================================================
 // scan：`czsc-mi scan --watchlist|--market [--limit N] [--report] [--no-persist]`
 // 对齐 Python `_cmd_scan` / `_cmd_scan_body`（mystery/apps/cli.py:317）。
@@ -43,7 +37,7 @@ pub fn run_scan(args: &[&str]) -> Result<Value, String> {
 
     // 高级参数：本入口未覆盖，明确报错让包装器/调用方决策（不静默降级）。
     for unsupported in ["--signal", "--resume", "--as-of", "--board", "--bg-task-id"] {
-        if has_opt(args, unsupported) || has_flag(args, unsupported) {
+        if has_flag(args, unsupported) {
             return Err(format!("scan 参数 '{}' 尚未 Rust 原生化，请用 Python CLI", unsupported));
         }
     }

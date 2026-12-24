@@ -56,16 +56,6 @@ fn json_to_sql(v: &Value) -> SqlValue {
 }
 
 /// 把 SQLite 值转成 JSON（对齐 Python json.dumps default 处理 bytes → utf8 replace）。
-fn sql_to_json(v: &SqlValue) -> Value {
-    match v {
-        SqlValue::Null => Value::Null,
-        SqlValue::Integer(i) => json!(i),
-        SqlValue::Real(f) => json!(f),
-        SqlValue::Text(s) => json!(s),
-        SqlValue::Blob(b) => json!(String::from_utf8_lossy(b).into_owned()),
-    }
-}
-
 /// 构造响应体，含 gzip 协商（对齐 _send）。
 fn build_response(headers: &HeaderMap, obj: &Value, code: StatusCode) -> Response {
     let data = serde_json::to_vec(obj).unwrap_or_else(|_| b"{}".to_vec());
@@ -187,7 +177,7 @@ async fn sql_handler(
                         let mut r = Vec::with_capacity(col_names.len());
                         for i in 0..col_names.len() {
                             let v: SqlValue = row.get(i).unwrap_or(SqlValue::Null);
-                            r.push(sql_to_json(&v));
+                            r.push(crate::util::sql_value_to_json(&v));
                         }
                         rows_json.push(Value::Array(r));
                     }
@@ -266,7 +256,7 @@ mod tests {
 
     #[test]
     fn test_sql_to_json_blob() {
-        let v = sql_to_json(&SqlValue::Blob(b"hello".to_vec()));
+        let v = crate::util::sql_value_to_json(&SqlValue::Blob(b"hello".to_vec()));
         assert_eq!(v, json!("hello"));
     }
 

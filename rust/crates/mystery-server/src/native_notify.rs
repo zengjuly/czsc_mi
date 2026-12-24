@@ -19,7 +19,7 @@ use crate::auth;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use crate::util::{env_trim};
+use crate::util::{env_trim, has_flag};
 
 // W563: notify base URL fallback -> O3 (report producer + 443 detail/reports host).
 // Old O2:18601 is stale after split deploy: O2 has no job report (Excel 404),
@@ -42,11 +42,7 @@ fn server_name() -> String {
 }
 
 fn db_path() -> PathBuf {
-    let p = env_trim("MYSTERY_DB_PATH");
-    if !p.is_empty() {
-        return PathBuf::from(p);
-    }
-    PathBuf::from("/home/ubuntu/stock/data/db/mystery_cache.db")
+    PathBuf::from(crate::util::db_path())
 }
 
 fn report_dir() -> PathBuf {
@@ -75,10 +71,6 @@ fn arg(args: &[&str], key: &str) -> Option<String> {
         .position(|s| *s == key)
         .and_then(|i| args.get(i + 1))
         .map(|s| s.to_string())
-}
-
-fn has_flag(args: &[&str], key: &str) -> bool {
-    args.iter().any(|s| *s == key)
 }
 
 // ---------------- 大盘滤网（复刻 core/market_env.py + analyze.market_env_line） ----------------

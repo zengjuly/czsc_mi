@@ -3,6 +3,7 @@
 //! 口径逐字对齐：LOW_RETRACE=0.15、_grade 四层打分、_LEVEL_CN、证据链、结论。
 
 use serde_json::{json, Value};
+use crate::util::{as_f64};
 
 const LOW_RETRACE: f64 = 0.15;
 
@@ -32,14 +33,6 @@ fn grade(low: bool, flat: bool, vol_state: &str, amp_low: bool, stage: &str,
     if score >= 45 { return "medium"; }
     if score >= 20 { return "weak"; }
     "none"
-}
-
-fn as_f64(v: Option<&Value>) -> Option<f64> {
-    match v {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
 }
 
 /// 对齐 accumulation_from_result(d, name=...)。

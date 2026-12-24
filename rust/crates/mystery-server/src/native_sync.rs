@@ -15,7 +15,7 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::process::Command;
-use crate::util::{db_path, to_thscode};
+use crate::util::{db_path, to_thscode, has_flag};
 
 /// 8 只宽基指数（与 mystery.services.index_analysis.MAJOR_INDEXES 同序）。
 const MAJOR_INDEXES: [(&str, &str); 8] = [
@@ -100,10 +100,6 @@ fn date_ms_to_cn(ms: i64) -> String {
 fn arg<'a>(args: &'a [&'a str], key: &str) -> Option<&'a str> {
     args.iter().position(|s| *s == key).and_then(|i| args.get(i + 1)).copied()
 }
-fn has_flag(args: &[&str], flag: &str) -> bool {
-    args.iter().any(|s| *s == flag)
-}
-
 /// 检查库内 8 只指数最新日的最小值（等价 sync_major_indexes 的 db_min 查询）。
 fn db_min_date(conn: &Connection) -> Option<String> {
     let ph = "?,?,?,?,?,?,?,?";
